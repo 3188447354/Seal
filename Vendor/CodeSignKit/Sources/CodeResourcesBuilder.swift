@@ -98,7 +98,7 @@ public final class CodeResourcesBuilder {
             DispatchQueue.concurrentPerform(iterations: batchCount) { offset in
                 let index = batchStart + offset
                 let item = candidateFiles[index]
-                autoreleasepool {
+                Self.withResourcePool {
                     do {
                         let (sha1, sha256) = try Self.hashFile(at: item.url)
                         hashResultsLock.lock()
@@ -159,6 +159,14 @@ public final class CodeResourcesBuilder {
         ]
 
         return try PropertyListSerialization.data(fromPropertyList: plistDict, format: .xml, options: 0)
+    }
+
+    private static func withResourcePool(_ body: () -> Void) {
+        #if canImport(ObjectiveC)
+        autoreleasepool(invoking: body)
+        #else
+        body()
+        #endif
     }
 
     private static func hashFile(at url: URL) throws -> (sha1: Data, sha256: Data) {
