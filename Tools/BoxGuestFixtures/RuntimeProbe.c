@@ -6,6 +6,9 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <libkern/OSCacheControl.h>
+#endif
 
 int seal_box_test_external_plugin(void) {
     char expected[64];
@@ -36,7 +39,11 @@ int seal_box_test_jit(int *system_error) {
         return 1;
     }
     memcpy(memory, instructions, sizeof(instructions));
+#if defined(__APPLE__)
+    sys_icache_invalidate(memory, sizeof(instructions));
+#else
     __builtin___clear_cache((char *)memory, (char *)memory + sizeof(instructions));
+#endif
     if (mprotect(memory, (size_t)page, PROT_READ | PROT_EXEC) != 0) {
         if (system_error) *system_error = errno;
         munmap(memory, (size_t)page);
