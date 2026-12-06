@@ -1,0 +1,394 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Seal 管理台</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f5f6fa,#14151b);--surface:light-dark(#fff,#1e2028);--ink:light-dark(#191c29,#f1f2fa);--muted:light-dark(#596176,#aeb6ca);--line:light-dark(#dde1eb,#363a49);--blue:light-dark(#4446c7,#b0b3ff);--tint:light-dark(#ebebff,#2b2e52);--action:light-dark(#4548c9,#adafff);--on-action:light-dark(#fff,#181a45);font:16px/1.55 system-ui,sans-serif}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink)}a{color:var(--blue);text-underline-offset:.2em}a:focus-visible,button:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible{outline:2px solid var(--blue);outline-offset:3px}
+.shell{max-width:1400px;min-height:100dvh;margin:auto;display:grid;grid-template-columns:224px minmax(0,1fr)}
+aside{position:sticky;top:0;align-self:start;z-index:2;min-height:100dvh;max-height:100dvh;overflow:auto;background:var(--surface);border-inline-end:1px solid var(--line);padding:24px 16px;display:grid;align-content:start;gap:24px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700}.mark{display:grid;place-items:center;width:34px;height:34px;border-radius:11px;background:var(--action);color:var(--on-action)}
+nav{display:grid;gap:4px}nav a{text-decoration:none;color:var(--muted);padding:9px 12px;min-height:44px;border-radius:10px;white-space:nowrap}nav a[aria-current=page]{background:var(--tint);color:var(--blue);font-weight:650}
+main{padding:clamp(18px,4vw,56px);min-width:0}
+header,.row,.actions{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{margin:0 0 24px}header p,h1,h2,p{margin:0}h1{font-size:clamp(1.6rem,4vw,2.35rem);letter-spacing:-.04em}h2{font-size:1.12rem}
+small,.secondary,output{color:var(--muted)}small{display:block}
+.split{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(228px,1fr);gap:18px;align-items:start}.stack{display:grid;gap:16px;min-width:0}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:17px;padding:clamp(14px,3vw,24px);overflow-wrap:anywhere}
+.context{background:var(--tint);border-color:transparent}.version{font-weight:700;font-size:1.9rem;letter-spacing:-.04em}
+label{display:grid;gap:5px;font-size:.9rem;font-weight:550}input,textarea,select,button{font:inherit}input,textarea,select{width:100%;min-width:0;border:1px solid var(--line);border-radius:9px;padding:9px 11px;color:var(--ink);background:var(--bg)}textarea{min-height:110px;resize:vertical}
+button,.button{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:8px 12px;border:1px solid var(--line);border-radius:9px;background:var(--surface);color:var(--ink);text-decoration:none;cursor:pointer;text-align:center}button.main{background:var(--action);color:var(--on-action);border-color:transparent}.actions{justify-content:flex-start}.entry{padding:10px 0;border-bottom:1px solid var(--line)}.entry:last-child{border-bottom:0}.check{display:flex;align-items:center;gap:8px}.check input{width:auto}.body-copy{white-space:pre-wrap}.muteline{border-top:1px solid var(--line);padding-top:12px}.tag{color:var(--blue);font-weight:650;font-size:.8rem}output:empty{display:none}
+[hidden]{display:none!important}
+.donor-avatar{display:grid;place-items:center;width:40px;height:40px;border-radius:50%;background:var(--tint);color:var(--blue);overflow:hidden;flex:none}.donor-avatar img{width:100%;height:100%;object-fit:cover}
+.donor-summary{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:10px;cursor:pointer}.donor-identity{display:flex;gap:10px;align-items:center;min-width:0}.donor-total{white-space:nowrap;font-variant-numeric:tabular-nums}.donor-history{padding-top:12px;display:grid;gap:8px}
+.donor-dialog{width:min(520px,calc(100% - 32px));max-height:calc(100dvh - 32px);padding:0;border:1px solid var(--line);border-radius:19px;background:var(--surface);color:var(--ink);overflow:auto}
+.donor-dialog::backdrop{background:light-dark(#17172b69,#000b)}
+.donor-dialog form{padding:clamp(16px,4vw,26px)}
+.donor-dialog .field-pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.donor-dialog .actions{justify-content:flex-end}
+body:has(.donor-dialog[open]){overflow:hidden}
+@media(max-width:1000px){.shell{grid-template-columns:174px minmax(0,1fr)}.split{grid-template-columns:1fr}}
+@media(max-width:680px){.shell{display:block}aside{min-height:auto;max-height:none;overflow:visible;padding:10px 12px;border-inline-end:0;border-bottom:1px solid var(--line);gap:8px}nav{grid-template-columns:repeat(4,minmax(0,1fr));gap:3px}nav a{text-align:center;padding:10px 2px;font-size:.84rem}header{margin-bottom:16px}main{padding:16px 12px max(20px,env(safe-area-inset-bottom))}.panel{border-radius:13px}.donor-dialog{width:100%;max-width:none;margin:auto 0 0;border-radius:19px 19px 0 0}.donor-dialog form{padding-bottom:max(18px,env(safe-area-inset-bottom))}}
+@media(max-width:380px){.donor-dialog .field-pair{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="shell">
+<aside>
+  <div class="brand"><span class="mark" aria-hidden="true">S</span>Seal 管理台</div>
+  <nav aria-label="管理模块">
+    <a href="#updates">版本更新</a><a href="#notices">公告</a><a href="#giving">捐赠</a><a href="#settings">设置</a>
+  </nav>
+</aside>
+<main>
+<section id="updates">
+<header><h1>版本更新</h1></header>
+<div class="split">
+  <form class="panel stack" id="release-form">
+    <h2>新版本信息</h2>
+    <label>版本号<input id="release-version" required value="1.1.0" pattern="[0-9]+([.][0-9]+){2,3}"></label>
+    <label>网盘资源站入口<input id="release-link" type="url" required placeholder="https://"><small>填写网盘分享页或资源站网页。</small></label>
+    <label>更新说明<textarea id="release-notes" required>优化签名流程与位置搜索。</textarea></label>
+    <div class="actions"><button class="main">保存草稿</button></div>
+    <small>实际发布需在 Mac 签名配置，再到管理台上传发布。</small>
+    <output id="release-result" role="status"></output>
+  </form>
+  <div class="panel context stack" aria-label="更新提示示例">
+    <span class="tag">App 内更新提示</span><div><p class="version" id="release-heading">Seal 1.1.0</p><p class="secondary">新版本现已发布。</p></div>
+    <p class="body-copy" id="release-display"></p><p class="muteline" id="release-destination">前往下载</p>
+  </div>
+</div>
+</section>
+
+<section id="notices" hidden>
+<header><h1>公告</h1></header>
+<div class="split">
+  <div class="panel stack"><div class="row"><h2>公告列表</h2><button id="new-notice" type="button">新增公告</button></div><div id="notice-list"></div></div>
+  <form class="panel stack" id="notice-form">
+    <h2>编辑公告</h2>
+    <label>标题<input id="notice-title" required maxlength="60"></label>
+    <label>正文<textarea id="notice-body" required maxlength="1200"></textarea></label>
+    <label>详情链接（选填）<input id="notice-link" type="url" placeholder="https://"></label>
+    <label class="check"><input id="notice-enabled" type="checkbox">启用公告</label>
+    <small>启用后，Seal 会在打开或回到前台时显示公告弹窗。</small>
+    <div class="actions"><button class="main">保存公告</button><button type="button" id="remove-notice">移除公告</button></div>
+    <output id="notice-result" role="status"></output>
+  </form>
+</div>
+</section>
+
+<section id="giving" hidden>
+<header><h1>捐赠</h1><button type="button" class="main" id="new-donor">新增捐赠</button></header>
+<div class="split">
+  <div class="panel stack">
+    <div class="row"><h2>捐赠记录</h2><span class="secondary" id="donor-total"></span></div>
+    <label>搜索支持者<input id="donor-query" type="search" placeholder="昵称或 QQ 号"></label>
+    <div id="donor-list"></div>
+    <output id="donor-result" role="status"></output>
+  </div>
+  <div class="stack">
+
+    <div class="panel stack">
+      <h2>App 内展示</h2>
+      <label class="check"><input id="show-amount" type="checkbox" checked>显示金额</label>
+      <label class="check"><input id="mask-name" type="checkbox">隐藏部分昵称</label>
+      <p id="donor-display" class="secondary" aria-live="polite"></p>
+    </div>
+  </div>
+</div>
+</section>
+
+<section id="settings" hidden>
+<header><h1>设置</h1></header>
+<div class="split">
+  <form class="panel stack" id="links-form"><h2>客户端入口</h2><label>自动续签快捷指令<input id="shortcut-link" required type="url" placeholder="https://www.icloud.com/shortcuts/…"></label><div class="actions"><button class="main">保存设置</button></div><output id="links-result" role="status"></output></form>
+  <div class="panel stack"><h2>外观</h2><label>显示模式<select id="appearance"><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label></div>
+  <div class="panel stack"><h2>账号</h2><p class="secondary">账户设置由正式后台管理。</p></div>
+</div>
+</section>
+<dialog class="donor-dialog" id="donor-dialog" aria-labelledby="donor-title">
+    <form class="stack" id="donor-form">
+      <div class="row"><h2 id="donor-title">新增捐赠</h2><button id="cancel-donor" type="button">取消</button></div>
+      <div id="donor-fields" class="stack">
+        <label>支持者昵称<input id="donor-name" required maxlength="40"></label>
+        <label>QQ 号（选填）<input id="donor-qq" inputmode="numeric" autocomplete="off" maxlength="12" pattern="[0-9]{5,12}"></label>
+        <div class="row"><div class="donor-identity"><span class="donor-avatar" id="donor-avatar"></span><small id="avatar-status" role="status">输入 QQ 号可加载头像。</small></div><button id="load-avatar" type="button">加载头像</button></div>
+      </div>
+      <div id="payment-fields" class="field-pair">
+        <label>金额（元）<input id="donor-amount" type="number" required min="0.01" max="1000000" step="0.01"></label>
+        <label>到账时间<input id="donor-date" type="datetime-local" required></label>
+      </div>
+      <div class="actions"><button class="main">保存</button></div>
+      <output id="donor-form-result" role="status"></output>
+    </form>
+</dialog>
+</main>
+</div>
+<script>
+'use strict';
+const get = id => document.getElementById(id);
+const appearance = get('appearance');
+try {
+  const saved = localStorage.getItem('seal-admin-appearance');
+  if (saved === 'light' || saved === 'dark') appearance.value = saved;
+} catch {}
+function applyAppearance() {
+  document.documentElement.style.colorScheme = appearance.value === 'system' ? 'light dark' : appearance.value;
+}
+appearance.addEventListener('change', () => {
+  applyAppearance();
+  try { localStorage.setItem('seal-admin-appearance', appearance.value); } catch {}
+});
+applyAppearance();
+const navigation = Array.from(document.querySelectorAll('nav a'));
+function showPage() {
+  const selected = navigation.find(link => link.hash === location.hash) ?? navigation[0];
+  for (const link of navigation) {
+    const active = link === selected;
+    get(link.hash.slice(1)).hidden = !active;
+    if (active) link.setAttribute('aria-current', 'page');
+    else link.removeAttribute('aria-current');
+  }
+
+}
+window.addEventListener('hashchange', showPage);
+showPage();
+
+function renderRelease() {
+  get('release-heading').textContent = 'Seal ' + (get('release-version').value.trim() || '—');
+  get('release-display').textContent = get('release-notes').value;
+  const link = get('release-link').value.trim();
+  get('release-destination').textContent = link ? '前往下载 · ' + link : '前往下载';
+}
+get('release-form').addEventListener('input', renderRelease);
+get('release-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const link = new URL(get('release-link').value);
+  const isWebPage = link.protocol === 'https:' && !link.username && !link.password && !/\.ipa$/i.test(link.pathname);
+  get('release-result').textContent = isWebPage ? '草稿已保存。本次打开期间有效。' : '请填写 HTTPS 网盘分享页或资源站入口。';
+});
+renderRelease();
+
+function button(label, action) {
+  const element = document.createElement('button');
+  element.type = 'button';
+  element.textContent = label;
+  element.addEventListener('click', action);
+  return element;
+}
+const notices = [{title:'服务通知',body:'软件源维护进度将通过公告更新。',link:'',enabled:true}];
+let currentNotice = 0;
+function editNotice(index) {
+  currentNotice = index;
+  const notice = notices[index] ?? {};
+  get('notice-title').value = notice.title ?? '';
+  get('notice-body').value = notice.body ?? '';
+  get('notice-link').value = notice.link ?? '';
+  get('notice-enabled').checked = notice.enabled ?? true;
+  get('remove-notice').disabled = index < 0;
+  get('notice-result').textContent = '';
+}
+function renderNotices() {
+  get('notice-list').replaceChildren(...notices.map((notice, index) => {
+    const row = document.createElement('div');
+    row.className = 'row entry';
+    const title = document.createElement('span');
+    title.textContent = notice.title + (notice.enabled ? ' · 已启用' : ' · 已停用');
+    row.append(title, button('编辑', () => editNotice(index)));
+    return row;
+  }));
+}
+get('new-notice').addEventListener('click', () => { editNotice(-1); get('notice-title').focus(); });
+get('remove-notice').addEventListener('click', () => {
+  if (currentNotice < 0) return;
+  notices.splice(currentNotice, 1);
+  renderNotices();
+  editNotice(notices.length ? 0 : -1);
+  get('notice-result').textContent = '已移除公告。';
+});
+get('notice-form').addEventListener('submit', event => {
+  event.preventDefault();
+  if (currentNotice < 0 && notices.length >= 8) {
+    get('notice-result').textContent = '最多 8 条公告。';
+    return;
+  }
+  const notice = {title:get('notice-title').value.trim(),body:get('notice-body').value.trim(),link:get('notice-link').value.trim(),enabled:get('notice-enabled').checked};
+  if (!notice.title || !notice.body || (notice.link && new URL(notice.link).protocol !== 'https:')) {
+    get('notice-result').textContent = '请填写标题、正文和有效的 HTTPS 链接。';
+    return;
+  }
+  if (currentNotice < 0) currentNotice = notices.length;
+  notices[currentNotice] = notice;
+  renderNotices();
+  editNotice(currentNotice);
+  get('notice-result').textContent = '已保存公告。';
+});
+renderNotices();
+editNotice(0);
+
+const donors = [
+  {name: '小林', qq: '', payments: [{cents: 2000, date: '2026-11-27T10:15'}, {cents: 10000, date: '2026-11-25T16:10'}]},
+  {name: 'Sea', qq: '', payments: [{cents: 2600, date: '2026-11-24T13:30'}]}
+];
+const currency = new Intl.NumberFormat('zh-CN', {style: 'currency', currency: 'CNY'});
+const money = cents => currency.format(cents / 100);
+const sum = donor => donor.payments.reduce((total, item) => total + item.cents, 0);
+let selectedDonor = null;
+let selectedPayment = null;
+let donorMode = 'new';
+const donorDialog = get('donor-dialog');
+
+function nowInShanghai() {
+  const parts = new Intl.DateTimeFormat('sv-SE', {
+    timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
+  }).formatToParts(new Date());
+  const values = Object.fromEntries(parts.map(part => [part.type, part.value]));
+  return values.year + '-' + values.month + '-' + values.day + 'T' + values.hour + ':' + values.minute;
+}
+
+function avatar(container, name, qq, report) {
+  const initial = document.createElement('span');
+  initial.textContent = Array.from(name.trim())[0] || 'Q';
+  container.replaceChildren(initial);
+  if (!/^[0-9]{5,12}$/.test(qq)) {
+    report?.(qq ? '请输入 5–12 位数字 QQ 号。' : '输入 QQ 号可加载头像。');
+    return;
+  }
+  report?.('正在加载头像…');
+  const image = document.createElement('img');
+  image.alt = '';
+  image.referrerPolicy = 'no-referrer';
+  image.onload = () => {
+    if (!initial.isConnected) return;
+    initial.replaceWith(image);
+    report?.('已加载头像。');
+  };
+  image.onerror = () => {
+    if (initial.isConnected) report?.('头像暂未加载，可继续保存。');
+  };
+  image.src = 'https://q1.qlogo.cn/g?b=qq&nk=' + encodeURIComponent(qq) + '&s=640';
+}
+
+function editDonor(mode = 'new', donor = null, payment = null) {
+  donorMode = mode;
+  selectedDonor = donor;
+  selectedPayment = payment;
+  get('donor-title').textContent = {new:'新增捐赠', profile:'编辑支持者', append:'追加捐赠', payment:'编辑单笔捐赠'}[mode];
+  get('donor-fields').hidden = mode === 'append' || mode === 'payment';
+  get('payment-fields').hidden = mode === 'profile';
+  for (const id of ['donor-name', 'donor-qq']) get(id).disabled = get('donor-fields').hidden;
+  for (const id of ['donor-amount', 'donor-date']) get(id).disabled = get('payment-fields').hidden;
+  get('donor-name').value = donor?.name ?? '';
+  get('donor-qq').value = donor?.qq ?? '';
+  get('donor-amount').value = payment ? (payment.cents / 100).toFixed(2) : '';
+  get('donor-date').value = payment?.date ?? nowInShanghai();
+  get('donor-form-result').textContent = '';
+  avatar(get('donor-avatar'), donor?.name ?? '', mode === 'profile' ? donor.qq : '', message => {
+    get('avatar-status').textContent = message;
+  });
+  donorDialog.showModal();
+  get(mode === 'new' || mode === 'profile' ? 'donor-name' : 'donor-amount').focus();
+}
+
+function renderDonors(keepOpen = null) {
+  const query = get('donor-query').value.trim().toLowerCase();
+  get('donor-total').textContent = donors.length + ' 人 · ' + money(donors.reduce((total, donor) => total + sum(donor), 0));
+  const matches = donors.filter(donor => donor.name.toLowerCase().includes(query) || donor.qq.includes(query));
+  get('donor-list').replaceChildren(...matches.map(donor => {
+    const detail = document.createElement('details');
+    detail.className = 'entry';
+    detail.open = donor === keepOpen;
+    const summary = document.createElement('summary');
+    summary.className = 'donor-summary';
+    const identity = document.createElement('span');
+    identity.className = 'donor-identity';
+    const icon = document.createElement('span');
+    icon.className = 'donor-avatar';
+    avatar(icon, donor.name, donor.qq);
+    const name = document.createElement('span');
+    name.textContent = donor.name;
+    identity.append(icon, name);
+    const total = document.createElement('span');
+    total.className = 'donor-total';
+    total.textContent = money(sum(donor));
+    summary.append(identity, total);
+    const history = document.createElement('div');
+    history.className = 'donor-history';
+    const actions = document.createElement('div');
+    actions.className = 'actions';
+    actions.append(button('编辑支持者', () => editDonor('profile', donor)), button('追加捐赠', () => editDonor('append', donor)));
+    history.append(actions);
+    const sorted = [...donor.payments].sort((left, right) => right.date.localeCompare(left.date));
+    for (const payment of sorted) {
+      const line = document.createElement('div');
+      line.className = 'row entry';
+      const label = document.createElement('span');
+      label.textContent = payment.date.replace('T', ' ') + ' · ' + money(payment.cents);
+      line.append(label, button('编辑', () => editDonor('payment', donor, payment)));
+      history.append(line);
+    }
+    detail.append(summary, history);
+    return detail;
+  }));
+  if (!matches.length) get('donor-list').textContent = '未找到支持者。';
+  const donor = keepOpen ?? donors[0];
+  const name = get('mask-name').checked ? Array.from(donor.name)[0] + '＊＊' : donor.name;
+  get('donor-display').textContent = name + (get('show-amount').checked ? ' · ' + money(sum(donor)) : '');
+}
+
+get('load-avatar').addEventListener('click', () => {
+  avatar(get('donor-avatar'), get('donor-name').value, get('donor-qq').value.trim(), message => {
+    get('avatar-status').textContent = message;
+  });
+});
+get('donor-qq').addEventListener('input', () => {
+  avatar(get('donor-avatar'), get('donor-name').value, '');
+  get('avatar-status').textContent = '点击加载新头像。';
+});
+get('new-donor').addEventListener('click', () => editDonor());
+get('cancel-donor').addEventListener('click', () => donorDialog.close());
+get('donor-query').addEventListener('input', () => renderDonors());
+for (const id of ['show-amount', 'mask-name']) get(id).addEventListener('change', () => renderDonors(selectedDonor));
+get('donor-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const status = get('donor-form-result');
+  const name = get('donor-name').value.trim();
+  const qq = get('donor-qq').value.trim();
+  const cents = Math.round(get('donor-amount').valueAsNumber * 100);
+  const date = get('donor-date').value;
+  if (['new', 'profile'].includes(donorMode) && !name) { status.textContent = '请输入昵称。'; return; }
+  const sameQQ = qq && donors.find(donor => donor.qq === qq);
+  if (donorMode === 'profile' && sameQQ && sameQQ !== selectedDonor) {
+    status.textContent = '该 QQ 号已用于另一位支持者。';
+    return;
+  }
+  if (donorMode !== 'profile' && (!(cents > 0) || !date)) {
+    status.textContent = '请填写金额和到账时间。';
+    return;
+  }
+  const donor = selectedDonor || sameQQ || {name, qq, payments: []};
+  if (donorMode === 'profile') Object.assign(donor, {name, qq});
+  else if (selectedPayment) Object.assign(selectedPayment, {cents, date});
+  else donor.payments.unshift({cents, date});
+  if (!donors.includes(donor)) donors.unshift(donor);
+  get('donor-query').value = '';
+  donorDialog.close();
+  renderDonors(donor);
+  get('new-donor').focus({preventScroll:true});
+  get('donor-result').textContent = '已保存。本次打开期间有效。';
+});
+renderDonors();
+
+get('links-form').addEventListener('submit', event => {
+  event.preventDefault();
+  const url = new URL(get('shortcut-link').value);
+  get('links-result').textContent = url.protocol === 'https:' && url.hostname === 'www.icloud.com' &&
+    /^\/shortcuts\/[a-f0-9]{32}$/i.test(url.pathname) && !url.search && !url.hash
+    ? '设置已保存。本次打开期间有效。' : '请填写完整的 iCloud 快捷指令分享链接。';
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,73 @@
+{
+  "entries": [
+    {
+      "code": "SEAL-SIGN-407",
+      "kind": "failure",
+      "confidence": "conditional",
+      "summary": "签名准备阶段发现 IPA 内部 CRC32 校验不一致，文件内容与 ZIP 记录不匹配，可能不完整或已损坏。",
+      "notEvidenceOf": [
+        "不能仅凭此码认定是 Apple ID、签名证书或描述文件问题。",
+        "不能仅凭此码确认损坏由网络切换造成。"
+      ],
+      "actions": [
+        {"title": "从原来源重新完整获取 IPA 后再导入"},
+        {"title": "签名前确保可用空间满足 Seal 的提示"},
+        {"title": "仍失败时导出最新日志并提供 IPA 来源与大小"}
+      ],
+      "supportData": ["IPA 来源与文件大小", "校验失败前后的日志"],
+      "source": ["Seal/Infrastructure/Signing/SigningWorkspace.swift:prepare"]
+    },
+    {
+      "code": "SEAL-SIGN-505",
+      "kind": "failure",
+      "confidence": "confirmed",
+      "evidence": [
+        "Seal 1.0.3.228 日志中 Guoguo 的失败位于 preparingBundle，底层为 NSPOSIXErrorDomain 2；此前没有应用文件准备完成、最终归档或安装阶段记录。源码此前在 SigningWorkspace.prepare 调用前设置 .packaging。"
+      ],
+      "summary": "完整签名所需的原始 IPA 缺失，或签名前的本地解压/应用文件准备失败。该错误发生在最终归档和设备安装之前。",
+      "notEvidenceOf": [
+        "不能据此认定设备隧道、Apple 账户或描述文件异常。",
+        "单凭此码不能确认具体缺失的是原始 IPA 还是归档内部文件；详情中的文件路径用于区分。"
+      ],
+      "actions": [
+        {"title": "重新导入该应用的原始 IPA"},
+        {"title": "仍失败时提供原始 IPA 与最新详细日志"}
+      ],
+      "supportData": ["详情中的文件路径和底层错误", "原始 IPA 来源与文件大小"],
+      "source": ["Seal/Infrastructure/Signing/ApplePortalSigningService.swift:signOnce", "Seal/Infrastructure/Signing/ApplePortalSigningService.swift:ApplePortalSigningFailure.make"]
+    },
+    {
+      "code": "SEAL-IPA-214",
+      "kind": "failure",
+      "confidence": "conditional",
+      "summary": "从文件提供方协调读取 IPA 时，文件读取失败或复制前后大小不一致。",
+      "notEvidenceOf": [
+        "不能仅凭此码认定 ZIP 内部 CRC32 已损坏。",
+        "不能仅凭此码认定是 Apple ID、签名证书或描述文件问题。"
+      ],
+      "actions": [
+        {"title": "在“文件”App 中确认 IPA 已完整下载"},
+        {"title": "重新导入 IPA；仍失败时从原来源重新获取"}
+      ],
+      "supportData": ["IPA 来源与文件大小", "导入失败日志"],
+      "source": ["Seal/Infrastructure/Storage/AppFileStore.swift:copyImportSource"]
+    },
+    {
+      "code": "SEAL-PLUGIN-003",
+      "kind": "failure",
+      "confidence": "conditional",
+      "summary": "签名产物中的插件清单、动态库文件或代码签名未通过核对，Seal 已停止安装该包。",
+      "notEvidenceOf": [
+        "不能仅凭此码认定插件本身支持当前应用或 iOS。",
+        "不能仅凭签名有效认定插件已在应用运行时成功加载。"
+      ],
+      "actions": [
+        {"title": "检查错误详情中列出的插件文件与加载路径"},
+        {"title": "确认插件支持当前应用架构，且所需依赖已包含或为系统库"},
+        {"title": "重新导入原应用与插件后再签名；仍失败时提供最新日志"}
+      ],
+      "supportData": ["签名产物插件路径与代码签名核验日志", "原应用与插件来源"],
+      "source": ["Seal/Infrastructure/Signing/SigningWorkspace.swift:validateSignedArtifact"]
+    }
+  ]
+}

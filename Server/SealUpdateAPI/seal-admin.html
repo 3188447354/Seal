@@ -1,0 +1,497 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Seal 管理台</title>
+<style>
+:root{font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;color:#17233e;background:#f4f6fb;--nav:#141f35;--muted:#5a6982;--line:#dce3ee;--blue:#244fee;--pale:#edf2ff}
+*{box-sizing:border-box}body{margin:0}button,input,select,textarea{font:inherit}button,a{touch-action:manipulation}button{cursor:pointer}button:disabled{cursor:default;opacity:.48}a{color:#1e46d8}button:focus-visible,a:focus-visible,input:focus-visible,textarea:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid #768eff;outline-offset:3px}
+.shell{min-height:100vh;display:grid;grid-template-columns:14.75rem minmax(0,1fr)}aside{background:var(--nav);color:#d9e2fa;padding:1.5rem 1rem;display:flex;flex-direction:column;position:sticky;top:0;height:100dvh;overflow:auto}
+.brand{display:flex;align-items:center;gap:.72rem;padding:0 .55rem;margin-bottom:2.6rem;color:#fff}.brand strong{font-size:1.16rem}.brand small{display:block;margin-top:.15rem;color:#aebbd8;font-size:.8rem}.brand-symbol{width:2.45rem;aspect-ratio:1;border-radius:.78rem;background:#486aff;color:#fff;display:grid;place-items:center;font:bold italic 1.45rem Georgia,serif}
+.nav-label{font-size:.82rem;color:#abb9d8;margin:.8rem .65rem .65rem}.nav{display:grid;gap:.23rem}.nav button{color:inherit;display:flex;align-items:center;gap:.65rem;border:0;background:none;text-align:left;padding:.76rem .67rem;border-radius:.55rem;white-space:nowrap;font-weight:560;font-size:.91rem}.nav button:hover{background:#23324e}.nav button[aria-current]{background:#2d4273;color:white}.nav i{font:normal 1rem system-ui;width:1.2rem;text-align:center;color:#aabfff}.aside-foot{margin-top:auto;padding:1.35rem .65rem .2rem;font-size:.82rem;color:#b7c4df}.aside-foot b{display:block;color:#e0e8fa;margin-bottom:.3rem}
+.workspace{min-width:0}.top{min-height:4.6rem;background:#fff;border-bottom:1px solid var(--line);display:flex;justify-content:space-between;align-items:center;gap:.8rem;padding:.7rem clamp(1rem,3vw,2.65rem)}.crumb{display:flex;gap:.65rem;align-items:baseline;font-size:.9rem;color:var(--muted)}.crumb strong{color:#17233e}.top-actions,.actions{display:flex;gap:.55rem;align-items:center;flex-wrap:wrap}.button{display:inline-flex;align-items:center;justify-content:center;gap:.45rem;border:1px solid #cdd7e7;background:white;color:#233653;border-radius:.55rem;padding:.57rem .88rem;font-weight:650;font-size:.88rem;min-height:2.5rem;text-decoration:none}.button:hover{background:#f0f4fb}.primary{background:var(--blue);border-color:var(--blue);color:white}.primary:hover{background:#183cd2}.danger{color:#a72435}
+main:focus{outline:none}main{max-width:86rem;margin:auto;padding:clamp(1rem,3vw,2.65rem)}h1,h2,h3,p{margin:0}h1{font-size:clamp(1.7rem,3vw,2.2rem);letter-spacing:-.025em}h2{font-size:1.12rem}h3{font-size:1rem}.muted{color:var(--muted);font-size:.9rem;line-height:1.65}.heading{margin-bottom:1.48rem;display:flex;justify-content:space-between;align-items:flex-end;gap:.85rem;flex-wrap:wrap}.heading p{margin-top:.35rem}
+.hero{isolation:isolate;position:relative;overflow:hidden;display:flex;justify-content:space-between;align-items:center;gap:1rem;border-radius:1.05rem;padding:clamp(1.25rem,3vw,2rem);background:linear-gradient(110deg,#1a3489,#274bbc 75%,#315dd4);color:#fff;min-height:11.4rem}.hero::after{content:"";position:absolute;width:22rem;height:22rem;border:1px solid #aabfff4f;border-radius:50%;right:-4.2rem;top:-7.8rem;box-shadow:0 0 0 2.5rem #aabfff23,0 0 0 5rem #aabfff15,0 0 0 7rem #aabfff0c;z-index:-1}.hero h2{font-size:clamp(1.45rem,3vw,2rem);margin:.43rem 0 .45rem}.hero p{color:#e0eaff;max-width:34rem;line-height:1.6}.hero .button{color:#1b378b;flex-shrink:0;position:relative}
+.tag{display:inline-block;font-weight:680;background:#edf2ff;color:#2d4b9a;padding:.16rem .56rem;border-radius:1rem;font-size:.8rem;white-space:nowrap}.hero .tag{color:#f0f4ff;background:#ffffff26}.tag.neutral{background:#edf0f5;color:#4d5d75}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem;margin:1.05rem 0 1.5rem}.card{border:1px solid var(--line);background:white;border-radius:.83rem;padding:1.15rem}.stat{display:grid;gap:.45rem}.stat span{color:var(--muted);font-size:.88rem}.stat strong{font-size:1.36rem;line-height:1.3;overflow-wrap:anywhere}
+.overview-title{margin:1.25rem 0 .65rem}.module-list{padding:0;overflow:hidden}.module-row{background:transparent;display:flex;align-items:center;gap:.85rem;width:100%;border:0;text-align:left;padding:.9rem 1.15rem;color:#1d2c48}.module-row+.module-row{border-top:1px solid #e6ebf4}.module-row:hover{background:#f4f7ff}.module-row>div{flex:1;min-width:0}.module-row b{display:block;margin-bottom:.14rem}.module-icon{background:var(--pale);color:#2446ad;font-size:1rem;font-weight:650;border-radius:.62rem;width:2.3rem;aspect-ratio:1;display:grid;place-items:center}
+.editor{display:grid;grid-template-columns:minmax(0,1fr) minmax(16rem,21rem);gap:1.15rem;align-items:start}.stack{display:grid;gap:1rem}.card-head{display:flex;justify-content:space-between;align-items:center;gap:.65rem;margin-bottom:.8rem}.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.9rem}.field{display:grid;gap:.38rem;color:#283752;align-content:start;font-size:.92rem;font-weight:620;min-width:0}.full{grid-column:1/-1}.field small{color:var(--muted);font-size:.83rem;font-weight:400;line-height:1.55}.field input:not([type=checkbox]),.field select,.field textarea{display:block;width:100%;min-width:0;min-height:2.5rem;border:1px solid #cbd6e7;background:#fcfdff;color:#192840;border-radius:.45rem;padding:.51rem .62rem;font-size:.95rem;font-weight:440}.field textarea{resize:vertical;min-height:5.4rem}.field select{appearance:none;padding-right:1.7rem;background-image:linear-gradient(45deg,transparent 50%,#556981 50%),linear-gradient(135deg,#556981 50%,transparent 50%);background-position:calc(100% - 14px) 50%,calc(100% - 10px) 50%;background-size:4px 4px;background-repeat:no-repeat}.toggle{display:flex;gap:.55rem;align-items:flex-start;min-height:2.4rem}.toggle input{accent-color:var(--blue);width:1.05rem;height:1.05rem;margin:.18rem 0 0}
+.item{border:1px solid #dbe4f2;padding:.9rem;border-radius:.65rem}.item+.item{margin-top:.7rem}.empty{border:1px dashed #cbd6e7;border-radius:.55rem;padding:.85rem}.preview{position:sticky;top:1rem}.preview-body{margin-top:.75rem;padding:.9rem;background:#f5f7fd;border-radius:.7rem;min-height:5.2rem;word-break:break-word}.preview-body p{margin-top:.37rem;white-space:pre-wrap;overflow-wrap:anywhere}.preview-body img{max-width:8rem;width:100%;border-radius:.6rem;margin-top:.6rem}.preview-list{list-style:none;padding:0;margin:.7rem 0 0;display:grid;gap:.45rem}.preview-list li{background:#fff;border:1px solid #e1e7f1;padding:.55rem;border-radius:.45rem;overflow-wrap:anywhere}.preview .actions{margin-top:.85rem}
+.status{position:fixed;bottom:1rem;right:1rem;z-index:5;max-width:min(29rem,calc(100vw - 2rem));background:#172644;color:white;padding:.8rem 1rem;border-radius:.62rem;box-shadow:0 7px 22px #1524493b}.status:empty{display:none}.error{color:#9f2235;margin-top:.7rem}.sr{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+dialog{border:1px solid var(--line);border-radius:.85rem;padding:1.15rem;width:min(31rem,calc(100vw - 2rem));color:#182740}dialog::backdrop{background:#18254075}dialog form{display:grid;gap:.8rem}dialog .actions{justify-content:flex-end}code{font-family:ui-monospace,monospace;font-size:.85em;background:#eaf0fd;border-radius:.24rem;padding:.08rem .22rem}.history-item{display:flex;justify-content:space-between;align-items:center;gap:.6rem;flex-wrap:wrap}.history-item+.history-item{margin-top:.6rem}.details{margin-top:.75rem}.details pre{max-height:18rem;overflow:auto;background:#f3f6fd;border-radius:.55rem;padding:.8rem;font-size:.83rem}.preview-body a{display:inline-block;margin-top:.5rem}.impact{margin-top:.8rem;border-top:1px solid var(--line);padding-top:.65rem}
+@media(max-width:1030px){.editor{grid-template-columns:minmax(0,1fr) minmax(13rem,17rem)}.shell{grid-template-columns:12.5rem minmax(0,1fr)}}
+@media(max-width:740px){.shell{display:block}aside{position:static;height:auto;padding:.75rem .9rem}.brand{margin:0 0 .55rem;padding:0}.brand small,.nav-label,.aside-foot{display:none}.nav{display:flex;overflow-x:auto;scrollbar-width:thin}.nav button{padding:.56rem .68rem}.nav i{display:none}.top{padding:.6rem 1rem;min-height:0}.top-actions .button{font-size:.8rem;padding:.42rem .57rem;min-height:2.25rem}.editor{grid-template-columns:1fr}.preview{position:static}.hero{align-items:flex-start;flex-direction:column}.stats{gap:.55rem}.stat{padding:.65rem}.stat strong{font-size:1.08rem}.grid{gap:.7rem}.crumb span{display:none}}
+@media(max-width:400px){.grid{grid-template-columns:1fr}.module-row{padding:.7rem}.module-row .tag{white-space:normal}.top{flex-wrap:wrap}}
+</style>
+</head>
+<body>
+<div class="shell">
+<aside>
+  <div class="brand"><span class="brand-symbol" aria-hidden="true">S</span><div><strong>Seal 管理台</strong><small>客户端内容与发布</small></div></div>
+  <div class="nav-label">工作台</div>
+  <nav class="nav" id="nav" aria-label="管理模块"></nav>
+  <div class="aside-foot"><b>本地配置</b>草稿和发布记录保存在当前浏览器。</div>
+</aside>
+<div class="workspace">
+  <header class="top"><div class="crumb"><span>工作台</span><strong id="crumb"></strong></div><div class="top-actions">
+    <button class="button" id="import">导入 JSON</button>
+    <button class="button primary" id="export">导出客户端配置</button>
+    <input class="sr" id="importFile" type="file" accept=".json,application/json" tabindex="-1" aria-label="选择配置文件">
+  </div></header>
+  <main id="main" tabindex="-1"></main>
+</div>
+</div>
+<div id="status" class="status" role="status" aria-live="polite"></div>
+<dialog id="confirmation"><form method="dialog"><h2 id="confirmTitle"></h2><p id="confirmMessage" class="muted"></p><div class="actions"><button class="button" value="cancel">取消</button><button class="button primary" value="confirm" id="confirmAction">继续</button></div></form></dialog>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const escapeText = text => String(text ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const clone = value => JSON.parse(JSON.stringify(value));
+const f = (key, label, type = 'text', extra = {}) => ({key, label, type, ...extra});
+const text = (key, label, extra = {}) => f(key, label, 'text', extra);
+const long = (key, label, extra = {}) => f(key, label, 'textarea', {wide:true,...extra});
+const url = (key, label, extra = {}) => f(key, label, 'url', {wide:true,placeholder:'https://',...extra});
+const toggle = (key, label) => f(key,label,'checkbox');
+const select = (key,label,options) => f(key,label,'select',{options});
+const schedule = [f('startsAt','开始时间','datetime-local'),f('endsAt','结束时间','datetime-local')];
+const versionRange = [text('minVersion','最低客户端版本'),text('maxVersion','最高客户端版本')];
+const channels = [['all','全部'],['stable','正式版'],['test','测试版']];
+const sections = {
+  releases:{ label:'版本发布', icon:'↥', hint:'管理正式版、测试版和更新说明。', cards:[
+    {list:'versions', title:'更新版本', item:'版本', schema:[text('version','版本号',{placeholder:'1.0.3.283'}),select('channel','发布渠道',channels.slice(1)),text('title','更新标题',{wide:true}),long('message','更新说明'),url('download_url','IPA 直链'),url('sha256_url','SHA-256 文件链接'),text('sha256','SHA-256 摘要',{wide:true,placeholder:'64 位十六进制摘要'}),f('size','包大小（字节）','number',{min:1}),f('publishedAt','计划发布时间','datetime-local'),toggle('enabled','启用版本')]}
+  ]},
+  announcements:{ label:'公告与消息', icon:'◉', hint:'展示维护、活动或新版提醒。', cards:[
+    {list:'notices', title:'客户端公告', item:'公告', schema:[text('title','标题',{wide:true}),long('body','正文'),select('placement','展示位置',[['home','首页'],['sources','软件源'],['profile','我的'],['modal','启动弹窗']]),select('frequency','展示频率',[['once','当前公告只展示一次'],['daily','每天一次'],['always','持续展示']]),select('channel','发布渠道',channels),toggle('enabled','启用公告'),...schedule,...versionRange,url('link','详情链接')]},
+    {list:'pushTemplates',title:'系统通知模板',item:'通知模板',schema:[text('title','推送标题',{wide:true}),long('body','推送正文'),url('link','点按通知后的详情链接'),select('channel','发布渠道',channels),f('scheduledAt','计划发送时间','datetime-local'),...versionRange,toggle('enabled','导出此通知模板')]}
+  ]},
+  sources:{ label:'软件源与推广', icon:'◇', hint:'管理内置源、推荐源和 Seal 网盘拉新入口。', cards:[
+    {title:'Seal 网盘推广', group:'promotion', schema:[toggle('enabled','启用网盘推广'),text('title','应用行名称',{placeholder:'Seal'}),text('subtitle','应用行说明',{wide:true,placeholder:'可留空'}),url('landingURL','网盘分享链接'),toggle('showInOfficialSource','显示在内置源'),toggle('showInAddedSources','显示在用户添加的源'),...schedule,...versionRange]},
+    {title:'内置官方源', group:'official', schema:[text('name','显示名称'),url('catalogURL','目录地址')]},
+    {list:'recommended', title:'推荐软件源', item:'推荐源', schema:[text('name','源名称'),f('order','排序（从小到大）','number',{min:0}),url('catalogURL','目录地址'),url('iconURL','图标地址'),toggle('enabled','公开显示')]}
+  ]},
+  guides:{ label:'指南与快捷指令', icon:'▤', hint:'更新帮助内容和快捷指令安装入口。', cards:[
+    {title:'Seal 自动续签', group:'shortcut', schema:[url('installURL','iCloud 快捷指令分享链接'),long('instructions','安装指引'),toggle('enabled','展示安装入口'),...versionRange]},
+    {list:'articles', title:'使用指南', item:'指南', schema:[text('title','标题',{wide:true}),long('body','正文'),url('imageURL','配图链接'),url('videoURL','视频链接'),url('link','原文链接'),f('order','排序（从小到大）','number',{min:0}),toggle('enabled','公开显示')]}
+  ]},
+  supporters:{ label:'社区与赞赏', icon:'♡', hint:'维护社区入口、赞赏文案及公开支持名单。', cards:[
+    {title:'社区入口', group:'community', schema:[url('qq','QQ 群链接'),url('telegram','Telegram 链接'),url('wechatArticle','微信公众号文章')]},
+    {title:'赞赏抽屉', group:'reward', schema:[text('title','标题',{wide:true}),text('headline','主要提示',{wide:true}),long('description','补充说明'),url('qrImageURL','赞赏码图片链接'),url('alipayURL','支付宝支付链接')]},
+    {list:'people', title:'特别支持', item:'支持者', schema:[text('name','公开昵称'),f('order','排序（从小到大）','number',{min:0}),url('avatarURL','公开头像链接'),toggle('enabled','显示在名单'),toggle('showTotal','公开赞赏金额'),f('openingTotal','历史累计（元）','number',{min:0,step:0.01})],contributions:true}
+  ]},
+  client:{ label:'客户端配置', icon:'⚙', hint:'管理已接入的入口开关和常见问题。', cards:[
+    {list:'flags', title:'功能开关', item:'开关', schema:[text('key','客户端配置键',{placeholder:'例如 sourcePromotion'}),text('label','后台备注'),select('channel','发布渠道',channels),toggle('enabled','启用开关'),...versionRange]},
+    {list:'faq', title:'常见问题', item:'问题', schema:[text('question','问题',{wide:true}),long('answer','回答'),url('link','补充链接'),f('order','排序（从小到大）','number',{min:0}),toggle('enabled','公开显示')]}
+  ]}
+};
+const contributionFields = [f('amount','金额（元）','number',{min:0.01,step:0.01}),f('at','到账时间','datetime-local')];
+const navItems = [['overview','概览','▦'],...Object.entries(sections).map(([key,entry])=>[key,entry.label,entry.icon]),['history','发布记录','◷']];
+const initial = {
+  releases:{versions:[]},announcements:{notices:[],pushTemplates:[]},
+  sources:{promotion:{enabled:false,title:'Seal',subtitle:'',landingURL:'',showInOfficialSource:true,showInAddedSources:true},official:{name:'Seal 官方源',catalogURL:'https://apps.639745.xyz/appstore'},recommended:[]},
+  guides:{shortcut:{installURL:'https://www.icloud.com/shortcuts/28f86d405c454ab2a5774dc95c12866a',instructions:'',enabled:true},articles:[]},
+  supporters:{community:{qq:'https://qm.qq.com/q/8HfHpTmOzu',telegram:'https://t.me/addlist/vQ5-N-_q0qYzNWNl',wechatArticle:'https://mp.weixin.qq.com/s/q30q8SpERv2yg_vqSU_G_Q'},reward:{title:'感谢支持 Seal',headline:'赞赏后，欢迎留下你的 QQ 号或微信号',description:'我会将你的头像和昵称展示在「特别支持」名单中。',qrImageURL:'',alipayURL:''},people:[]},
+  client:{flags:[],faq:[]}
+};
+const storageKey = 'seal.client-admin.v1';
+const timeZone = 'Asia/Shanghai';
+let canStore = true;
+function load() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(storageKey) || 'null');
+    if (saved?.draft && saved?.published && Array.isArray(saved.history)) {
+      return {draft: normalize(saved.draft),published: normalize(saved.published),history:saved.history.slice(0,30).filter(entry=>Object.hasOwn(sections,entry?.key) && Number.isFinite(Date.parse(entry.at)) && entry.after && typeof entry.after==='object')};
+    }
+  } catch { canStore = false; }
+  return {draft:normalize(initial),published:normalize(initial),history:[]};
+}
+function persist() {
+  if (!canStore) return false;
+  try { localStorage.setItem(storageKey,JSON.stringify(state)); return true; }
+  catch { canStore = false; return false; }
+}
+function cleanFields(value, schema, defaults = {}) {
+  const source = value && typeof value === 'object' ? value : {};
+  return Object.fromEntries(schema.map(field => {
+    const raw = Object.hasOwn(source,field.key) ? source[field.key] : defaults[field.key];
+    let cleaned;
+    if (field.type === 'checkbox') cleaned = raw === true;
+    else if (field.type === 'number') cleaned = typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
+    else if (field.type === 'select') cleaned = field.options.some(([key])=>key===raw) ? raw : field.options[0][0];
+    else cleaned = typeof raw === 'string' ? raw.trim() : '';
+    return [field.key, cleaned];
+  }));
+}
+function normalize(source) {
+  return Object.fromEntries(Object.entries(sections).map(([key,section])=>{
+    const settings = source[key] || {};
+    const result = {};
+    for (const card of section.cards) {
+      if (card.group) result[card.group] = cleanFields(settings[card.group],card.schema,initial[key][card.group]);
+      else result[card.list] = (Array.isArray(settings[card.list]) ? settings[card.list] : []).map(item=>{
+        const cleaned = cleanFields(item,card.schema);
+        if (card.contributions) {
+          cleaned.contributions = (Array.isArray(item?.contributions) ? item.contributions : []).map(value=>cleanFields(value,contributionFields));
+          if (cleaned.openingTotal===null && typeof item?.totalAmount==='number' && Number.isFinite(item.totalAmount)) {
+            cleaned.openingTotal=item.totalAmount;
+          }
+        }
+        return cleaned;
+      });
+    }
+    return [key,result];
+  }));
+}
+const state = load();
+let page = 'overview';
+let statusTimer;
+let onConfirm;
+const equal = (a,b) => JSON.stringify(a) === JSON.stringify(b);
+const dirty = key => !equal(normalize(state.draft)[key],state.published[key]);
+const prettyDate = value => value ? new Intl.DateTimeFormat('zh-CN',{dateStyle:'medium',timeStyle:'short',timeZone}).format(new Date(value)) : '—';
+const currency = value => new Intl.NumberFormat('zh-CN',{style:'currency',currency:'CNY'}).format(value);
+const supporterCents = person => Math.round((person.openingTotal || 0) * 100)
+  + person.contributions.reduce((sum,entry)=>sum+Math.round((entry.amount || 0) * 100),0);
+const supporterTotal = person => supporterCents(person) / 100;
+function flash(message) {
+  $('status').textContent = message;
+  clearTimeout(statusTimer);
+  statusTimer = setTimeout(()=>$('status').textContent='',4400);
+}
+function ask(title,message,label,action) {
+  $('confirmTitle').textContent = title;
+  $('confirmMessage').textContent = message;
+  $('confirmAction').textContent = label;
+  onConfirm = action;
+  $('confirmation').returnValue = '';
+  $('confirmation').showModal();
+}
+$('confirmation').addEventListener('close',()=>{
+  const action = onConfirm;
+  onConfirm = null;
+  if ($('confirmation').returnValue === 'confirm') action?.();
+});
+function https(value) {
+  if (!value) return '';
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol==='https:' && parsed.hostname && !parsed.username && !parsed.password ? parsed.href : '';
+  } catch { return ''; }
+}
+function compareVersion(a,b) {
+  const left = a.split('.').map(Number), right = b.split('.').map(Number);
+  for (let n=0;n<Math.max(left.length,right.length);n++) if ((left[n]||0)!==(right[n]||0)) return (left[n]||0)-(right[n]||0);
+  return 0;
+}
+function errorsFor(key, data) {
+  const errors = [];
+  function check(fields, schema, label) {
+    for (const field of schema) {
+      const value = fields[field.key];
+      if (field.type==='url' && value && !https(value)) errors.push(label+'的「'+field.label+'」需为 HTTPS 链接。');
+      if (field.type==='number' && value!==null && value<field.min) errors.push(label+'的「'+field.label+'」须至少为 '+field.min+'。');
+      if (field.type==='datetime-local' && value && !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)) errors.push(label+'的「'+field.label+'」时间格式无效。');
+    }
+    if (fields.startsAt && fields.endsAt && fields.startsAt>=fields.endsAt) errors.push(label+'的结束时间必须晚于开始时间。');
+    for (const value of [fields.minVersion,fields.maxVersion].filter(Boolean)) {
+      if (!/^\d+(\.\d+){1,3}$/.test(value)) errors.push(label+'的客户端版本格式无效。');
+    }
+    if (fields.minVersion && fields.maxVersion && compareVersion(fields.minVersion,fields.maxVersion)>0) errors.push(label+'的最高版本低于最低版本。');
+  }
+  for (const card of sections[key].cards) {
+    if (card.group) check(data[card.group],card.schema,card.title);
+    else data[card.list].forEach((fields,index)=>{
+      const label=card.item+' '+(index+1);
+      check(fields,card.schema,label);
+      if (card.contributions) fields.contributions.forEach((value,n)=>{
+        check(value,contributionFields,label+'的第 '+(n+1)+' 笔记录');
+        if (!value.at || value.amount===null) errors.push(label+'的第 '+(n+1)+' 笔记录需填写金额和时间。');
+      });
+    });
+  }
+  if (key==='sources' && data.promotion.enabled) {
+    if (!data.promotion.landingURL) errors.push('启用推广需要填写网盘分享链接。');
+    if (!data.promotion.showInOfficialSource && !data.promotion.showInAddedSources) errors.push('请为网盘推广选择至少一个展示范围。');
+  }
+  if (key==='guides' && data.shortcut.enabled && !data.shortcut.installURL) errors.push('启用快捷指令入口需要填写安装链接。');
+  if (key==='releases') {
+    const identities=new Set();
+    for (const entry of data.versions) {
+      if (!/^\d+(\.\d+){1,3}$/.test(entry.version)) errors.push('更新版本需填写 2 至 4 段数字版本号。');
+      const identity=entry.channel+'|'+entry.version;
+      if (identities.has(identity)) errors.push('同一渠道的版本号不能重复。');
+      identities.add(identity);
+      if (entry.enabled && (!https(entry.download_url) || !/^[0-9a-f]{64}$/i.test(entry.sha256) || !(entry.size>0))) errors.push('启用版本需填写 IPA 直链、64 位 SHA-256 摘要和包大小。');
+    }
+  }
+  const required={announcements:{notices:[['title','标题'],['body','正文']],pushTemplates:[['title','推送标题'],['body','推送正文']]},sources:{recommended:[['name','源名称'],['catalogURL','目录地址']]},guides:{articles:[['title','标题']]},supporters:{people:[['name','公开昵称']]},client:{flags:[['key','客户端配置键']],faq:[['question','问题'],['answer','回答']]}};
+  for (const [list,fields] of Object.entries(required[key]||{})) {
+    data[list].forEach(item=>fields.forEach(([field,label])=>{
+      if (item.enabled && !item[field]) errors.push('启用的条目需填写「'+label+'」。');
+    }));
+  }
+  return [...new Set(errors)];
+}
+function route(next, focus = true) {
+  page = navItems.some(([key])=>key===next) ? next : 'overview';
+  if (location.hash !== '#'+page) {
+    try { history.replaceState(null,'','#'+page); }
+    catch { location.hash = page; }
+  }
+  render();
+  if (focus) {
+    window.scrollTo(0,0);
+    $('main').focus({preventScroll:true});
+  }
+}
+function render() {
+  $('nav').innerHTML = navItems.map(([key,label,icon])=>'<button type="button" data-route="'+key+'"'+(key===page?' aria-current="page"':'')+'><i aria-hidden="true">'+icon+'</i>'+label+'</button>').join('');
+  $('crumb').textContent = navItems.find(([key])=>key===page)[1];
+  if (page==='overview') renderOverview();
+  else if (page==='history') renderHistory();
+  else renderEditor();
+}
+function heading(title, description, actions = '') {
+  return '<div class="heading"><div><h1>'+title+'</h1><p class="muted">'+description+'</p></div>'+actions+'</div>';
+}
+function renderOverview() {
+  const active = state.published.releases.versions.filter(entry=>entry.enabled && entry.channel==='stable' && (!entry.publishedAt || Date.parse(entry.publishedAt+'+08:00')<=Date.now())).sort((a,b)=>compareVersion(b.version,a.version))[0];
+  const draftCount = Object.keys(sections).filter(dirty).length;
+  const promo = state.published.sources.promotion;
+  $('main').innerHTML = heading('运营概览','编辑 Seal 的客户端内容，预览后导出配置。')+
+    '<section class="hero"><div><span class="tag">本地管理台</span><h2>Seal 网盘推广</h2><p>集中管理软件源里的 Seal「获取」入口。为内置源和用户添加的源设置同一活动链接。</p></div><button class="button" data-route="sources">管理推广</button></section>'+
+    '<div class="stats"><section class="card stat"><span>已保存的正式版</span><strong>'+escapeText(active?.version||'未配置')+'</strong></section><section class="card stat"><span>有待发布的模块</span><strong>'+draftCount+' 个</strong></section><section class="card stat"><span>网盘推广</span><strong>'+(promo.enabled?'已启用':'已关闭')+'</strong></section></div>'+
+    '<h2 class="overview-title">管理模块</h2><section class="card module-list">'+Object.entries(sections).map(([key,item])=>
+    '<button class="module-row" data-route="'+key+'"><span class="module-icon" aria-hidden="true">'+item.icon+'</span><div><b>'+item.label+'</b><span class="muted">'+item.hint+'</span></div><span class="tag neutral">'+(dirty(key)?'有草稿':'查看')+'</span></button>').join('')+'</section>'+
+    '<p class="muted impact">服务器对接后，客户端可读取你导出的已发布配置。当前页面中的发布和回退在本机生效。</p>';
+}
+function fieldHTML(field,value,path) {
+  const attrs=' data-bind="'+path+'.'+field.key+'"';
+  if(field.type==='checkbox') return '<label class="field toggle"><input type="checkbox"'+attrs+(value?' checked':'')+'><span>'+field.label+'</span></label>';
+  const safeValue=escapeText(value);
+  const input=field.type==='textarea'?'<textarea'+attrs+'>'+safeValue+'</textarea>':
+    field.type==='select'?'<select'+attrs+'>'+field.options.map(([key,label])=>'<option value="'+key+'"'+(key===value?' selected':'')+'>'+label+'</option>').join('')+'</select>':
+    '<input type="'+field.type+'"'+attrs+' value="'+safeValue+'"'+(field.placeholder?' placeholder="'+escapeText(field.placeholder)+'"':'')+(field.min!==undefined?' min="'+field.min+'"':'')+(field.step?' step="'+field.step+'"':'')+' autocomplete="off">';
+  return '<label class="field'+(field.wide?' full':'')+'"><span>'+field.label+'</span>'+input+'</label>';
+}
+function gridHTML(schema,values,path) {
+  return '<div class="grid">'+schema.map(field=>fieldHTML(field,values[field.key],path)).join('')+'</div>';
+}
+function renderEditor() {
+  const key=page, section=sections[key], data=state.draft[key];
+  const editor=section.cards.map(card=>{
+    const body=card.group ? gridHTML(card.schema,data[card.group],key+'.'+card.group) :
+      data[card.list].map((entry,index)=>{
+        const path=key+'.'+card.list+'.'+index;
+        let content=gridHTML(card.schema,entry,path);
+        if (card.contributions) {
+          const total=supporterTotal(entry);
+          content+='<div class="card-head impact"><h3>到账记录 · '+currency(total)+'</h3><button class="button" data-add="'+path+'.contributions">追加记录</button></div>'+
+            entry.contributions.map((value,n)=>'<div class="item"><div class="card-head"><span class="muted">记录 '+(n+1)+'</span><button class="button danger" data-del="'+path+'.contributions.'+n+'">移除</button></div>'+gridHTML(contributionFields,value,path+'.contributions.'+n)+'</div>').join('');
+        }
+        return '<div class="item"><div class="card-head"><h3>'+card.item+' '+(index+1)+'</h3><button class="button danger" data-del="'+path+'">移除</button></div>'+content+'</div>';
+      }).join('') || '<div class="empty muted">暂无'+card.item+'。可添加第一项。</div>';
+    return '<section class="card"><div class="card-head"><h2>'+card.title+'</h2>'+(card.list?'<button class="button" data-add="'+key+'.'+card.list+'">添加'+card.item+'</button>':'')+'</div>'+body+'</section>';
+  }).join('');
+  $('main').innerHTML = heading(section.label,section.hint,'<div class="actions"><span id="dirtyTag" class="tag neutral"></span><button class="button" id="saveDraft">保存草稿</button><button class="button primary" id="publish">发布到本地</button></div>')+
+    '<div class="editor"><div class="stack">'+editor+'<p class="muted">计划时间按北京时间（UTC+8）填写。接入服务器后，由客户端执行所配置的生效条件。</p></div>'+
+    '<aside class="card preview" aria-label="客户端预览" style="height:auto;color:inherit;padding:1.15rem;overflow:visible"><h2>客户端预览</h2><div id="preview"></div></aside></div><div id="errors" class="error" tabindex="-1" role="alert"></div>';
+  $('saveDraft').addEventListener('click',()=>flash(persist()?'草稿已保存。':'浏览器无法保存草稿，请保留页面或导出。'));
+  $('publish').addEventListener('click',()=>publish(key));
+  updateEditor();
+}
+function updateEditor() {
+  if (!sections[page] || !$('dirtyTag')) return;
+  $('dirtyTag').textContent=dirty(page)?'待发布':'与本地发布一致';
+  $('publish').disabled=!dirty(page);
+  renderPreview(page);
+}
+function displayLink(value,label) {
+  const address=https(value);
+  return address?'<a href="'+escapeText(address)+'" target="_blank" rel="noopener noreferrer">'+label+'</a>':'';
+}
+function renderPreview(key) {
+  const data=normalize(state.draft)[key];
+  let title='', description='', extra='', list=[];
+  if(key==='sources'){
+    const item=data.promotion;
+    title=item.title||'Seal';
+    description=(item.subtitle ? item.subtitle+'\n' : '')+(item.enabled?[item.showInOfficialSource?'内置源':'',item.showInAddedSources?'添加源':''].filter(Boolean).join('、')||'未选择展示范围':'推广未启用');
+    extra=displayLink(item.landingURL,'测试「获取」跳转');
+  }else if(key==='supporters'){
+    title=data.reward.title||'赞赏作者';
+    description=[data.reward.headline,data.reward.description].filter(Boolean).join('\n');
+    const image=https(data.reward.qrImageURL);
+    extra=(image?'<img src="'+escapeText(image)+'" alt="赞赏码预览" referrerpolicy="no-referrer">':'')+displayLink(data.reward.alipayURL,'测试支付宝链接');
+    list=data.people.filter(item=>item.enabled).map(item=>item.name+(item.showTotal?' · '+currency(supporterTotal(item)):''));
+  }else if(key==='releases'){
+    const item=data.versions.find(entry=>entry.enabled)||data.versions[0];
+    title=item?.title||item?.version||'版本更新';
+    description=item?.message||'添加版本和更新说明后查看效果。';
+    extra=displayLink(item?.download_url,'测试 IPA 链接');
+  }else if(key==='announcements'){
+    const item=data.notices.find(entry=>entry.enabled)||data.pushTemplates.find(entry=>entry.enabled)||data.notices[0]||data.pushTemplates[0];
+    title=item?.title||'客户端公告';
+    description=item?.body||'添加公告后查看效果。';
+    extra=displayLink(item?.link,'测试公告链接');
+  }else if(key==='guides'){
+    title='Seal 自动续签';
+    description=data.shortcut.instructions||'快捷指令安装入口';
+    extra=displayLink(data.shortcut.installURL,'测试安装链接');
+    list=data.articles.filter(item=>item.enabled).map(item=>item.title);
+  }else{
+    title='客户端配置';
+    description=data.flags.filter(item=>item.enabled).length+' 个启用的功能开关';
+    list=data.faq.filter(item=>item.enabled).map(item=>item.question);
+  }
+  $('preview').innerHTML='<div class="preview-body"><h3>'+escapeText(title)+'</h3><p class="muted">'+escapeText(description)+'</p>'+extra+
+    (list.length?'<ul class="preview-list">'+list.map(item=>'<li>'+escapeText(item)+'</li>').join('')+'</ul>':'')+'</div>';
+}
+function snapshot(key,kind,next) {
+  state.history.unshift({key,kind,at:new Date().toISOString(),before:clone(state.published[key]),after:clone(next)});
+  state.history=state.history.slice(0,30);
+  state.published[key]=clone(next);
+}
+function publish(key) {
+  const data=normalize(state.draft)[key];
+  const errors=errorsFor(key,data);
+  if(errors.length){
+    $('errors').innerHTML='<ul>'+errors.map(error=>'<li>'+escapeText(error)+'</li>').join('')+'</ul>';
+    $('errors').focus();
+    return;
+  }
+  ask('发布「'+sections[key].label+'」','保存为本地已发布版本，可随后导出客户端配置。','确认发布',()=>{
+    snapshot(key,'发布',data);
+    state.draft[key]=clone(data);
+    const stored=persist();
+    renderEditor();
+    flash(stored?'已保存本地发布。可导出客户端配置。':'已更新当前会话。请导出配置以保留内容。');
+  });
+}
+function jsonHistory(value) {
+  return escapeText(JSON.stringify(value,null,2));
+}
+function renderHistory() {
+  $('main').innerHTML=heading('发布记录','查看本地发布的内容与历史快照。','<button class="button" id="backup">备份后台数据</button>')+
+    (state.history.length?state.history.map((entry,index)=>'<article class="card history-item"><div><h2>'+sections[entry.key].label+' · '+escapeText(entry.kind)+'</h2><p class="muted">'+escapeText(prettyDate(entry.at))+'</p></div><div class="actions"><button class="button" data-rollback="'+index+'" data-snapshot="before">恢复发布前</button><button class="button" data-rollback="'+index+'" data-snapshot="after">回退到此版本</button></div><details class="details full" style="width:100%"><summary>查看发布内容</summary><pre>'+jsonHistory(entry.after)+'</pre></details></article>').join(''):
+      '<div class="card muted">还没有发布记录。发布任意模块后，记录会显示在这里。</div>');
+  $('backup').addEventListener('click',()=>{
+    downloadJSON('seal-admin-backup.json',{schemaVersion:1,timeZone,kind:'admin-backup',exportedAt:new Date().toISOString(),...state});
+    flash('已下载后台备份，包含草稿、到账记录及发布历史。');
+  });
+}
+function atPath(path) { return path.split('.').reduce((value,key)=>value[key],state.draft); }
+$('main').addEventListener('input',event=>{
+  const el=event.target;
+  const binding=el.dataset.bind;
+  if(!binding)return;
+  const end=binding.lastIndexOf('.');
+  atPath(binding.slice(0,end))[binding.slice(end+1)]=el.type==='checkbox'?el.checked:el.type==='number'?(el.value===''?null:el.valueAsNumber):el.value;
+  persist();
+  if ($('errors')) $('errors').textContent='';
+  updateEditor();
+});
+$('main').addEventListener('change',event=>{
+  const binding=event.target.dataset.bind;
+  if(binding?.startsWith('supporters.people.') && (binding.includes('.contributions.') || binding.endsWith('.openingTotal'))) {
+    const item=atPath(binding.split('.').slice(0,3).join('.'));
+    const container=event.target.closest('.item');
+    const supporter= binding.includes('.contributions.') ? container?.parentElement : container;
+    const title=supporter?.querySelector('.impact h3');
+    if(title) title.textContent='到账记录 · '+currency(supporterTotal(item));
+  }
+});
+document.addEventListener('click',event=>{
+  const button=event.target.closest('button');
+  if(!button)return;
+  const {route:next,add,del,rollback}=button.dataset;
+  if(next){route(next);return;}
+  if(add){
+    const [section,list]=add.split('.');
+    const card=sections[section].cards.find(value=>value.list===list);
+    const item=add.endsWith('.contributions')?cleanFields({},contributionFields):cleanFields({},card.schema);
+    if(!add.endsWith('.contributions') && card.contributions) item.contributions=[];
+    atPath(add).push(item);
+    persist();
+    renderEditor();
+    const prefix=add+'.'+(atPath(add).length-1)+'.';
+    $('main').querySelector('[data-bind^="'+prefix+'"]')?.focus();
+  }else if(del){
+    const index=del.lastIndexOf('.');
+    ask('移除草稿中的这项内容？','已导出的配置仍可保留这项内容。','移除',()=>{
+      atPath(del.slice(0,index)).splice(Number(del.slice(index+1)),1);
+      persist();renderEditor();
+    });
+  }else if(rollback!==undefined){
+    const entry=state.history[Number(rollback)];
+    ask('回退「'+sections[entry.key].label+'」','回退会新增一条本地发布记录，同时载入该版本的草稿。','确认回退',()=>{
+      const version=button.dataset.snapshot==='before' ? entry.before : entry.after;
+      const restored=normalize({...state.published,[entry.key]:version})[entry.key];
+      snapshot(entry.key,'回退',restored);
+      state.draft[entry.key]=clone(restored);
+      persist();renderHistory();flash('已回退。可导出更新后的配置。');
+    });
+  }
+});
+function downloadJSON(filename,value) {
+  const data=new Blob([JSON.stringify(value,null,2)+'\n'],{type:'application/json;charset=utf-8'});
+  const address=URL.createObjectURL(data);
+  const a=document.createElement('a');
+  a.href=address;a.download=filename;
+  document.body.append(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(address),30000);
+}
+function publicConfig() {
+  const published=clone(state.published);
+  published.supporters.people=published.supporters.people.filter(person=>person.enabled).map(person=>{
+    const {contributions,openingTotal,showTotal,...publicFields}=person;
+    return {...publicFields,showTotal,...(showTotal?{totalAmount:supporterTotal(person)}:{})};
+  });
+  published.client.flags=published.client.flags.map(({label,...publicFields})=>publicFields);
+  return {schemaVersion:1,timeZone,exportedAt:new Date().toISOString(),sections:published};
+}
+$('export').addEventListener('click',()=>{
+  downloadJSON('seal-client-config.json',publicConfig());
+  const count=Object.keys(sections).filter(dirty).length;
+  flash(count?'已导出已发布配置。尚有 '+count+' 个模块的草稿。':'已导出已发布配置。');
+});
+$('import').addEventListener('click',()=>$('importFile').click());
+$('importFile').addEventListener('change',async event=>{
+  const file=event.target.files[0];
+  event.target.value='';
+  if(!file)return;
+  try{
+    if(file.size>5*1024*1024)throw Error('配置文件超过 5 MB。');
+    const imported=JSON.parse(await file.text());
+    if(imported?.schemaVersion!==1 || imported.timeZone!==timeZone) throw Error('请选择管理台导出的配置文件。');
+    if(imported.kind==='admin-backup'){
+      if(!imported.draft||!imported.published||!Array.isArray(imported.history)) throw Error('后台备份格式无效。');
+      const next={draft:normalize(imported.draft),published:normalize(imported.published),history:imported.history
+        .slice(0,30).filter(entry=>Object.hasOwn(sections,entry?.key) && Number.isFinite(Date.parse(entry.at)) && entry.after && typeof entry.after==='object')};
+      for (const key of Object.keys(sections)) {
+        if(errorsFor(key,next.published[key]).length) throw Error('备份中的已发布配置有无效字段。');
+      }
+      ask('恢复后台备份？','当前浏览器的草稿、已发布配置和历史将替换为备份内容。','恢复备份',()=>{
+        Object.assign(state,next);
+        persist();render();flash('后台备份已恢复。');
+      });
+      return;
+    }
+    if(typeof imported.sections!=='object'||imported.sections===null) throw Error('请选择管理台导出的配置文件。');
+    const keys=Object.keys(sections).filter(key=>Object.hasOwn(imported.sections,key)&&imported.sections[key]&&typeof imported.sections[key]==='object'&&!Array.isArray(imported.sections[key]));
+    if(!keys.length)throw Error('文件没有可导入的模块。');
+    const normalized=normalize(imported.sections);
+    ask('导入 '+keys.length+' 个模块？','导入会替换这些模块的草稿，已发布的配置可继续使用。','导入草稿',()=>{
+      for(const key of keys)state.draft[key]=normalized[key];
+      persist();render();flash('已导入草稿，可逐个预览和发布。');
+    });
+  } catch(error){flash(error.message||'配置导入失败。');}
+});
+window.addEventListener('hashchange',()=>route(location.hash.slice(1)));
+route(location.hash.slice(1),false);
+if(!canStore) flash('当前浏览器无法保存本地配置。');
+</script>
+</body>
+</html>

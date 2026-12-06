@@ -1,0 +1,40 @@
+{
+  "entries": [
+    {
+      "code": "SEAL-PROFILE-363",
+      "kind": "diagnostic",
+      "confidence": "conditional",
+      "summary": "只更新描述文件前的设备端身份核验未确认；Seal 仍会继续注入并在注入后读回验证。",
+      "notEvidenceOf": ["描述文件注入失败", "不能仅凭此码认定当前应用需要完整重签。"],
+      "actions": [
+        {"title": "等待本次续签完成，以最终结果和后续读回验证为准"},
+        {"title": "若最终失败，再按最终错误码处理"},
+        {"title": "持续出现时导出日志"}
+      ],
+      "supportData": ["该码后续的 SEAL-PROFILE-354 或最终续签结果", "设备通道诊断"],
+      "source": [
+        "Seal/Core/Signing/SigningCoordinator.swift:signAndInstall",
+        "Seal/Infrastructure/Renewal/ProfileOnlyProvisioningProfileInstaller.swift:installAndVerify"
+      ]
+    },
+    {
+      "code": "SEAL-PROFILE-357",
+      "kind": "failure",
+      "confidence": "conditional",
+      "summary": "旧版设备描述文件队列行为：前一项原生调用未返回时，后续续签被提前拒绝。当前版本会等待同一 misagent 服务释放后继续；此码用于解读旧日志。",
+      "notEvidenceOf": [
+        "不表示本项描述文件已注入或续签成功。",
+        "不表示 Apple ID 或签名证书失效。"
+      ],
+      "actions": [
+        {"title": "查看对应版本的续签结果"},
+        {"title": "升级到当前版本后重试续签"},
+        {"title": "如持续出现，导出诊断日志检查设备连接"}
+      ],
+      "supportData": ["同一轮的 SEAL-PROFILE-352 / SEAL-PROFILE-353", "设备通道诊断"],
+      "source": [
+        "Seal/Infrastructure/Renewal/ProfileOnlyProvisioningProfileInstaller.swift:installAndVerify"
+      ]
+    }
+  ]
+}

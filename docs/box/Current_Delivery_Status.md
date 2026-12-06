@@ -1,0 +1,27 @@
+# Box 当前交付状态（未完成）
+
+本目录为累计源码快照，不是完成版或可发布 IPA。此前已交付的归档、导入、数据管理、插件文件管理、代码清理及资源优化均保留。LiveContainer 及两个子模块位于 `upstream/LiveContainer`，未接入生产启动目标。
+
+## 当前阻塞
+
+- `Seal/Features/Box/BoxLibraryView.swift` 仍位于 `#if DEBUG`，运行设置只执行准备检查，没有真实 Guest 启动入口。
+- `upstream/LiveContainer/LiveProcess/main.m` 使用上游独立扩展入口和进程级运行机制；其 `Info.plist`、`LiveProcess.entitlements` 与 Seal 的生产权限配置不同。不能直接复制其配置并认为隔离成立。
+- `Tools/BoxRuntimeProbe` 是预编译独立扩展测试，不是动态 IPA 加载器。
+- 当前执行环境 Linux，无 Xcode/iPhoneOS SDK、签名安装和未越狱真机。无生产运行成功证据；精确子模块 gitlink 尚未核实。
+
+## 四项核心验收
+
+| 项目 | Seal 生产状态 |
+|---|---|
+| Guest Loader | 未完成 |
+| JIT 原生运行 | 未完成 |
+| JIT-Less 原生运行 | 未完成 |
+| dylib 实际运行时加载 | 未完成 |
+
+不得通过编译、参考源码存在、Linux 测试夹具通过或 UI 状态替代上述验收。安全发布门保持关闭。不应为获得启动成功而向 Guest 开放 Seal 的账户、签名私钥或配对文件。
+
+## 本次快照校验
+
+重新运行 `python3 Tools/BoxRuntimeLab/runtime_lab.py check`、`python3 Tools/BoxRuntimeLab/test_source.py`（7 项通过）、`bash Tools/BoxRuntimeLab/test_host.sh`（3 轮宿主夹具通过）。仅验证归档完整性和宿主测试行为，不验证 iOS。
+
+详见 `Box_Acceptance_Report.md` 与 `Tools/BoxRuntimeLab/README.md`。本次合并交付未新增生产运行引擎代码。

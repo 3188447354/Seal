@@ -1,0 +1,252 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$repo_root"
+source Scripts/lib/release-config.sh
+source Scripts/lib/xcode-build.sh
+
+# Every distributable package is built from the same optimized Release config.
+if [[ -n "${SEAL_IPA_CONFIGURATION:-}" && "$SEAL_IPA_CONFIGURATION" != "Release" ]]; then
+  echo "IPA 分发包统一使用 Release 构建；Debug 仅用于 Xcode 本地调试运行。" >&2
+  exit 2
+fi
+if [[ -n "${SEAL_LOOPBACK_TLS_CONFIG:-}" ]]; then
+  echo "禁止向分发 IPA 注入本地安装 TLS 私钥。" >&2
+  exit 2
+fi
+configuration="Release"
+version="$(seal_release_version "$repo_root")"
+build_number="$(seal_build_number "$repo_root")"
+if [[ -n "${SEAL_TEST_VERSION:-}" ]]; then
+  display_name="${SEAL_TEST_DISPLAY_NAME:-Seal 测试版}"
+else
+  display_name="${SEAL_DISPLAY_NAME:-Seal}"
+fi
+derived_data="${SEAL_DERIVED_DATA:-$repo_root/build/DerivedData}"
+product="$derived_data/Build/Products/${configuration}-iphoneos/Seal.app"
+if [[ -n "${SEAL_TEST_VERSION:-}" ]]; then
+  default_output_dir="$repo_root/build/Seal 更新包/测试包"
+else
+  default_output_dir="$repo_root/build/Seal 更新包"
+fi
+output_dir="${SEAL_OUTPUT_DIR:-$default_output_dir}"
+if [[ -n "${SEAL_TEST_VERSION:-}" ]]; then
+  generate_update_manifest="${SEAL_GENERATE_UPDATE_MANIFEST:-0}"
+  if [[ "$generate_update_manifest" != "0" ]]; then
+    echo "测试包不得生成线上更新清单；请使用 SEAL_GENERATE_UPDATE_MANIFEST=0。" >&2
+    exit 2
+  fi
+else
+  generate_update_manifest="${SEAL_GENERATE_UPDATE_MANIFEST:-1}"
+fi
+if [[ "$generate_update_manifest" != "0" && "$generate_update_manifest" != "1" ]]; then
+  echo "SEAL_GENERATE_UPDATE_MANIFEST 只能是 0 或 1。" >&2
+  exit 2
+fi
+final_ipa=""
+final_checksum=""
+final_manifest="$output_dir/latest.json"
+public_base="${SEAL_PUBLIC_BASE_URL:-https://zs.mjorb.eu.cc}"
+
+# Fail before compiling if local Anisette resources cannot be packaged.
+anisette_src="$repo_root/Seal/Resources/Anisette"
+for library in libCoreADI.so libstoreservicescore.so; do
+  if [[ ! -s "$anisette_src/$library" ]]; then
+    echo "::error::Required Anisette library is missing or empty: $library" >&2
+    exit 1
+  fi
+done
+
+mkdir -p "$repo_root/build" "$output_dir"
+work_dir="$(mktemp -d "$repo_root/build/.seal-package.XXXXXX")"
+trap 'rm -rf "$work_dir"' EXIT
+archive="$work_dir/Seal.ipa"
+
+if [[ "${SEAL_USE_EXISTING_RELEASE_PRODUCT:-0}" != "1" && "${SEAL_SKIP_XCODEGEN:-0}" != "1" ]]; then
+  if ! command -v xcodegen >/dev/null 2>&1; then
+    echo "error: xcodegen is required to regenerate Seal.xcodeproj from project.yml" >&2
+    exit 1
+  fi
+  xcodegen generate
+fi
+
+if [[ "${SEAL_USE_EXISTING_RELEASE_PRODUCT:-0}" != "1" ]]; then
+  bash Scripts/ensure-rustbridge.sh
+    seal_xcodebuild_release "$repo_root" "$derived_data" "$build_number" "$version" "$display_name"
+fi
+
+test -d "$product"
+mkdir -p "$work_dir/package/Payload"
+# Both paths are under build/ on the same filesystem. APFS clones avoid
+# duplicating the uncompressed app while the verified package is staged.
+cp -cR "$product" "$work_dir/package/Payload/Seal.app"
+
+# Keep test bundles and unexpected components out of every distribution package.
+# Remove only known test artifacts from this staging copy, never from build products.
+python3 - "$work_dir/package/Payload/Seal.app" <<'PYTHON'
+import pathlib, shutil, sys
+app = pathlib.Path(sys.argv[1])
+# Unsigned distribution must use canonical IDs; signing tools append their own team ID.
+import plistlib
+main_info = app / "Info.plist"
+with main_info.open("rb") as f:
+    main = plistlib.load(f)
+old_id = main["CFBundleIdentifier"]
+base_id = main.get("SealOriginalBundleIdentifier", "com.mjorb.seal")
+if base_id != "com.mjorb.seal" or not (old_id == base_id or old_id.startswith(base_id + ".")):
+    raise SystemExit("Unexpected Seal bundle identity")
+main["CFBundleIdentifier"] = base_id
+with main_info.open("wb") as f:
+    plistlib.dump(main, f, fmt=plistlib.FMT_BINARY, sort_keys=False)
+clip_info = app / "PlugIns" / "SealLiveActivity.appex" / "Info.plist"
+with clip_info.open("rb") as f:
+    extension = plistlib.load(f)
+if extension.get("CFBundleIdentifier") != old_id + ".LiveActivity":
+    raise SystemExit("Unexpected Live Activity bundle identity")
+extension["CFBundleIdentifier"] = base_id + ".LiveActivity"
+with clip_info.open("wb") as f:
+    plistlib.dump(extension, f, fmt=plistlib.FMT_BINARY, sort_keys=False)
+tunnel_info = app / "PlugIns" / "SealTunnel.appex" / "Info.plist"
+with tunnel_info.open("rb") as f:
+    tunnel = plistlib.load(f)
+if tunnel.get("CFBundleIdentifier") != old_id + ".SealTunnel":
+    raise SystemExit("Unexpected SealTunnel bundle identity")
+tunnel["CFBundleIdentifier"] = base_id + ".SealTunnel"
+with tunnel_info.open("wb") as f:
+    plistlib.dump(tunnel, f, fmt=plistlib.FMT_BINARY, sort_keys=False)
+plugins = app / "PlugIns"
+if plugins.is_dir():
+    for item in plugins.iterdir():
+        if item.name.endswith((".xctest", ".xctest.dSYM")):
+            if item.is_symlink():
+                item.unlink()
+            elif item.is_dir():
+                shutil.rmtree(item)
+            else:
+                item.unlink()
+    allowed = {"SealLiveActivity.appex", "SealTunnel.appex"}
+    unexpected = [item.name for item in plugins.iterdir() if item.name not in allowed]
+    if unexpected:
+        raise SystemExit("Unexpected app components: " + ", ".join(unexpected))
+if any(path.name.endswith((".xctest", ".xctest.dSYM")) for path in app.rglob("*")):
+    raise SystemExit("Test bundle remains inside packaged app")
+PYTHON
+
+# SideStore and other signers read capability requests from the Mach-O. Seed the
+# shared group using only a local ad-hoc signature on each executable. The actual
+# install still needs signing identities and profiles that authorize the group.
+widget_entitlements="$repo_root/SealLiveActivity/SealWidgets.entitlements"
+for binary in Seal PlugIns/SealLiveActivity.appex/SealLiveActivity; do
+  packaged_binary="$work_dir/package/Payload/Seal.app/$binary"
+  entitlement_binary="$work_dir/$(basename "$binary")"
+  cp -p "$packaged_binary" "$entitlement_binary"
+  /usr/bin/codesign --force --sign - --timestamp=none --generate-entitlement-der \
+    --entitlements "$widget_entitlements" "$entitlement_binary"
+  mv "$entitlement_binary" "$packaged_binary"
+done
+
+# Xcode treats .so as Mach-O binaries and skips them in resources; package the
+# local Anisette libraries explicitly so every build uses the same identity source.
+anisette_dst="$work_dir/package/Payload/Seal.app/Anisette"
+mkdir -p "$anisette_dst"
+cp "$anisette_src/libCoreADI.so" "$anisette_dst/"
+cp "$anisette_src/libstoreservicescore.so" "$anisette_dst/"
+
+(cd "$work_dir/package" && /usr/bin/zip -qry "$archive" Payload)
+staged_sha="$(shasum -a 256 "$archive" | awk '{print $1}')"
+staged_name="Seal-${version}-${staged_sha:0:12}.ipa"
+archive="$work_dir/$staged_name"
+mv "$work_dir/Seal.ipa" "$archive"
+final_ipa="$output_dir/$staged_name"
+final_checksum="$final_ipa.sha256"
+(cd "$work_dir" && shasum -a 256 "$staged_name" > "$staged_name.sha256")
+bash Scripts/verify-ipa.sh "$archive"
+
+# Check the actual app and extension metadata before replacing the last good package.
+python3 - "$archive" "$version" "$build_number" "$display_name" <<'PYTHON'
+import plistlib, sys, zipfile
+ipa, expected_version, expected_build, expected_display_name = sys.argv[1:]
+with zipfile.ZipFile(ipa) as package:
+    app_path = "Payload/Seal.app/Info.plist"
+    app_info = plistlib.loads(package.read(app_path))
+    if app_info.get("CFBundleDisplayName") != expected_display_name:
+        raise SystemExit(
+            f"{app_path} display name is {app_info.get('CFBundleDisplayName')!r}; "
+            f"expected {expected_display_name!r}"
+        )
+    for path in (
+        app_path,
+        "Payload/Seal.app/PlugIns/SealLiveActivity.appex/Info.plist",
+        "Payload/Seal.app/PlugIns/SealTunnel.appex/Info.plist",
+    ):
+        info = app_info if path == app_path else plistlib.loads(package.read(path))
+        actual = (info.get("CFBundleShortVersionString"), info.get("CFBundleVersion"))
+        expected = (expected_version, expected_build)
+        if actual != expected:
+            raise SystemExit(f"{path} has version/build {actual}; expected {expected}")
+PYTHON
+
+if [[ "$generate_update_manifest" == "1" ]]; then
+python3 - "$work_dir/latest.json" "$version" "$staged_name" "$staged_sha" "$archive" "$public_base" "$repo_root/RELEASE_NOTES.md" <<'PYTHON'
+import datetime, json, pathlib, sys
+
+manifest_path, version, package_name, sha256, ipa_path, public_base, notes_path = sys.argv[1:]
+notes = pathlib.Path(notes_path).read_text(encoding="utf-8").splitlines()
+if not notes or notes[0].strip() != f"# {version}":
+    raise SystemExit("RELEASE_NOTES.md version changed during the build")
+message = []
+for line in notes[1:]:
+    if line.startswith("# "):
+        break
+    if line.startswith("- "):
+        message.append(line[2:].strip())
+if not message:
+    raise SystemExit("RELEASE_NOTES.md has no update notes for this version")
+base = public_base.rstrip("/")
+manifest = {
+    "schema_version": 1,
+    "available": True,
+    "version": version,
+    "title": f"Seal {version}",
+    "message": "\n".join(message),
+    "download_url": f"{base}/data/packages/{package_name}",
+    "sha256_url": f"{base}/data/packages/{package_name}.sha256",
+    "size": pathlib.Path(ipa_path).stat().st_size,
+    "sha256": sha256,
+    "published_at": datetime.datetime.now(datetime.timezone.utc).replace(microsecond=0).isoformat(),
+}
+pathlib.Path(manifest_path).write_text(
+    json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+PYTHON
+fi
+
+# Keep only the latest successful package in the one documented delivery folder.
+# Cleanup happens only after compilation, packaging, IPA checks, and version checks pass.
+for existing in "$output_dir"/Seal_*.ipa "$output_dir"/Seal_*.ipa.sha256 \
+                "$output_dir"/Seal-*.ipa "$output_dir"/Seal-*.ipa.sha256 \
+                "$output_dir"/Seal-*.json "$output_dir"/latest.json; do
+  if [[ -f "$existing" ]]; then
+    rm -f "$existing"
+  fi
+done
+if [[ "$output_dir" == "$default_output_dir" ]]; then
+  for existing in "$repo_root/build"/Seal_*.ipa "$repo_root/build"/Seal_*.ipa.sha256 \
+                  "$repo_root/build"/Seal-*.ipa "$repo_root/build"/Seal-*.ipa.sha256; do
+    if [[ -f "$existing" ]]; then
+      rm -f "$existing"
+    fi
+  done
+fi
+mv "$archive" "$final_ipa"
+mv "$work_dir/$(basename "$final_checksum")" "$final_checksum"
+if [[ "$generate_update_manifest" == "1" ]]; then
+  mv "$work_dir/latest.json" "$final_manifest"
+fi
+
+echo "构建完成：${display_name} ${version}（构建号 ${build_number}，Release 优化）"
+echo "IPA：$final_ipa"
+echo "SHA-256：$final_checksum"
+if [[ "$generate_update_manifest" == "1" ]]; then
+  echo "更新清单：$final_manifest"
+fi

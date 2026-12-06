@@ -1,0 +1,5 @@
+module SealArchive [system] {
+    header "SealArchive.h"
+    link "archive"
+    export *
+}

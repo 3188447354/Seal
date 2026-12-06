@@ -1,0 +1,62 @@
+// swift-interface-format-version: 1.0
+// swift-compiler-version: Apple Swift version 6.2.4 effective-5.10 (swiftlang-6.2.4.1.4 clang-1700.6.4.2)
+// swift-module-flags: -target arm64-apple-ios17.4-simulator -enable-objc-interop -enable-library-evolution -swift-version 5 -enforce-exclusivity=checked -O -enable-experimental-feature DebugDescriptionMacro -enable-bare-slash-regex -module-name StikJIT
+// swift-module-flags-ignorable: -no-verify-emitted-module-interface -formal-cxx-interoperability-mode=off -interface-compiler-version 6.2.4
+import Foundation
+import Swift
+import _Concurrency
+import _StringProcessing
+import _SwiftConcurrencyShims
+public struct DDIPaths : Swift.Sendable {
+  public var imagePath: Swift.String
+  public var trustcachePath: Swift.String
+  public var manifestPath: Swift.String
+  public var cryptexInfoPath: Swift.String
+  public var rootHashPath: Swift.String
+  #if compiler(>=5.3) && $NonescapableTypes
+  public init(imagePath: Swift.String, trustcachePath: Swift.String, manifestPath: Swift.String, cryptexInfoPath: Swift.String? = nil, rootHashPath: Swift.String? = nil)
+  #endif
+  public static func `default`(in directory: Foundation.URL) -> DDIPaths
+}
+public enum StikJITError : Swift.Error, Foundation.LocalizedError {
+  case unsupportedOnSimulator
+  #if compiler(>=5.3) && $NonescapableTypes
+  public var errorDescription: Swift.String? {
+    get
+  }
+  #endif
+  public static func == (a: StikJIT.StikJITError, b: StikJIT.StikJITError) -> Swift.Bool
+  public func hash(into hasher: inout Swift.Hasher)
+  public var hashValue: Swift.Int {
+    get
+  }
+}
+public enum StikJIT {
+  public enum Script : Swift.Sendable {
+    case universal
+    case legacy
+    case custom(Foundation.URL)
+    case customBase64(Swift.String)
+  }
+  public struct Configuration : Swift.Sendable {
+    public var deviceAddress: Swift.String
+    public var rsdPort: Swift.UInt16
+    public var automaticallyDiscoverRSDPort: Swift.Bool
+    public var connectionTimeout: Foundation.TimeInterval
+    #if compiler(>=5.3) && $NonescapableTypes
+    public init(deviceAddress: Swift.String = "10.7.0.1", rsdPort: Swift.UInt16 = 49152, automaticallyDiscoverRSDPort: Swift.Bool? = nil, connectionTimeout: Foundation.TimeInterval = 5)
+    #endif
+    public static var `default`: Configuration {
+      get
+    }
+  }
+  public enum PreparationStage : Swift.Sendable {
+    case checkingReachability, checkingDDI
+    case downloadingDDI(fraction: Swift.Double, status: Swift.String)
+    case mountingDDI(fraction: Swift.Double)
+    case verifyingDDI, ready
+  }
+  public static func enableJIT(targetPID: Swift.Int32, pairingFile: Foundation.URL, ddiPaths: DDIPaths, configuration: Configuration = .default, script: Script = .universal, forceScript: Swift.Bool = false, preparationProgress: @escaping (PreparationStage) -> Swift.Void = { _ in }, progress: @escaping (Swift.String) -> Swift.Void = { _ in }) throws
+}
+extension StikJIT.StikJITError : Swift.Equatable {}
+extension StikJIT.StikJITError : Swift.Hashable {}

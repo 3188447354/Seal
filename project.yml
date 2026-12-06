@@ -1,0 +1,419 @@
+name: Seal
+options:
+  createIntermediateGroups: true
+  developmentLanguage: zh-Hans
+  # ⚠️ 最低支持 = iOS 17.4（2026-09-24 用户指令：「16.0-17.3.1 禁止使用」）。
+  #    17.4 是 Apple 引入 `CoreDeviceProxy`（远程配对）的那一版 ⇒ 这是**唯一**一条
+  #    不依赖电脑配对的安装链路。部署目标在本文件的 7 个声明位置必须同步：
+  #    根配置 + 6 个 target；另有 `Config/Base.xcconfig` 与三份 workflow 断言
+  #    需要同步（R69 检查全部位置）。
+  #    ⚠️ 漏改 workflow 断言 ⇒ `build-package` 直接红；守卫 R69 已钉住一致性。
+  #    ⚠️ 配对助手的「< 17.4 ⇒ Lockdown」分流**刻意保留**（Lockdown 代码不删）。
+  deploymentTarget:
+    iOS: "17.4"
+configs:
+  Debug: debug
+  Release: release
+configFiles:
+  Debug: Config/Debug.xcconfig
+  Release: Config/Release.xcconfig
+packages:
+  SealOfficialSource:
+    path: Modules/SealOfficialSource
+  ZIPFoundation:
+    path: Vendor/ZIPFoundation
+  AltSign:
+    # Seal carries targeted AltSign protocol fixes under `upstream/AltSign`.
+    # Building the remote pinned revision silently excludes those fixes even
+    # though their paths trigger CI, so this must be a local package source.
+    path: upstream/AltSign
+  AnisetteKit:
+    # ⚠️ **改成 vendor 路径**（2026-09-19）—— 原因见 `Vendor/SideSign/Package.swift` 的注释：
+    # `SideSign` 声明的是 `branch: "main"`，与这里原来的固定 revision 冲突 ⇒ SwiftPM 解析失败 ✗。
+    # 上游自己在注释里就是用本地路径的 ✓。原 revision：`081200ec0cfcecc1fd7ef0dd8c5ddc62bd040c88`
+    path: Vendor/AnisetteKit
+  SideSign:
+    # ★ **上游（SideStore）的重签层** —— 它内部调用 `CodeSignKit` 完成真正的签名 ✓
+    # 依赖也全部 vendor 到 `Vendor/`（见 `Vendor/SideSign/Package.swift` ✓）
+    path: Vendor/SideSign
+  Crypto:
+    url: https://github.com/apple/swift-crypto
+    exactVersion: 4.5.2
+  Minimuxer:
+    path: Vendor/Minimuxer
+  StikJIT:
+    path: Vendor/StikJIT
+  # ⚠️ **`RorkSign` 已移除**（2026-09-19）—— 签名器换成了上游 SideStore 的
+  # `SideSign` + `CodeSignKit` ✓（用户死命令：「签名器不一样你就换」✓）。
+  # `Vendor/rork-sign` 目录也已删除 ✓。
+targets:
+  Seal:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.4"
+    sources:
+      - path: Seal
+        excludes:
+          - "Resources/Anisette/*.so"
+      # 与 Live Activity 扩展共享的属性定义。放在 `Shared/` 而不是 `Seal/` 下，
+      # 是为了将来启用扩展时两个 target 都能引用同一个文件、且扩展不必用 `../` 跨出仓库根。
+      - path: Shared
+      - path: Vendor/StikDebugScripts
+        type: folder
+        buildPhase: resources
+    resources:
+      - path: Seal/Resources/Anisette
+      - path: Seal/Resources/ThirdPartyNotices.txt
+      - path: Seal/Resources/LicenseTexts/AGPL-3.0.txt
+      - path: Seal/Resources/LicenseTexts/Apache-2.0.txt
+      - path: Seal/Resources/LicenseTexts/GPL-2.0.txt
+      - path: Seal/Resources/LicenseTexts/GPL-3.0.txt
+      - path: Seal/Resources/LicenseTexts/LGPL-2.1.txt
+      - path: Seal/Resources/LicenseTexts/MIT.txt
+      - path: Seal/Resources/LicenseTexts/NOTICE-swift-asn1.txt
+      - path: Seal/Resources/LicenseTexts/NOTICE-swift-crypto.txt
+      - path: Seal/Resources/LicenseTexts/zlib.txt
+      - path: Seal/Resources/LicenseTexts/MPL-2.0.txt
+      - path: Seal/Resources/LicenseTexts/ElleKit.txt
+      - path: Seal/Resources/SealElleKit.sealruntime
+    dependencies:
+      - package: SealOfficialSource
+      - package: ZIPFoundation
+      - package: AltSign
+        product: AltSign-Static
+      - package: AnisetteKit
+      - package: Minimuxer
+      - package: SideSign
+        product: SideSign
+      - package: StikJIT
+        product: StikJIT
+      - package: Crypto
+        product: Crypto
+      - package: Crypto
+        product: CryptoExtras
+      - target: DeviceSupport
+      # ⚠️ **Live Activity 扩展**（2026-10-16 启用）。
+      #
+      # 配对码要输进**系统设置**，进设置就得离开 Seal；镜像到灵动岛后输码时一直看得见，
+      # 点一下还能跳回 Seal（`seal://pairing`）。ActivityKit 的视图只能住在 widget
+      # 扩展里，所以这个 target 是必需的，不是可选装饰。
+      #
+      # 启用它同时要满足三件事（缺一即整包无产物或装了不显示）：
+      #   ① 这里嵌入 + 主 App 声明 `NSSupportsLiveActivities`（见下方 info.properties）；
+      #   ② 扩展的 `Info.plist` 与 `TARGETED_DEVICE_FAMILY` 必须与
+      #      `upstream/AltStore/AltWidget` 那份可用配置对齐（不要手写 UIDeviceFamily）；
+      #   ③ `Scripts/verify-ipa.sh` 的扩展闸门要放行它 —— 已改成**白名单**
+      #      （只认这一个 widget 扩展，其它扩展仍拒收），而不是原来的一刀切。
+      #
+      # 代价：扩展会占用免费 Apple ID 每周 10 个 App ID 名额中的 1 个。
+      - target: SealLiveActivity
+        embed: true
+      - target: SealTunnel
+        embed: true
+    info:
+      path: Seal/Resources/Info.plist
+      properties:
+        CFBundleDevelopmentRegion: zh-Hans
+        CFBundleLocalizations:
+          - zh-Hans
+        CFBundleDisplayName: "$(SEAL_DISPLAY_NAME)"
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        SealOriginalBundleIdentifier: com.mjorb.seal
+        CFBundleURLTypes:
+          - CFBundleURLName: com.mjorb.seal
+            CFBundleURLSchemes:
+              - seal
+              - sidestore
+              - stikjit
+              - stikdebug
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: IPA Archive
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Owner
+            LSItemContentTypes:
+              - com.apple.itunes.ipa
+              - public.zip-archive
+              - public.data
+        LSSupportsOpeningDocumentsInPlace: true
+        UIFileSharingEnabled: true
+        # 后台保活（「不打开 App 的后台自动续签」三层里的第 ① 层）。
+        # `BackgroundKeepAliveService` 使用静音音频维持后台续签。
+        # ⚠️ **仍不加 `fetch`** —— 那是「系统自己找机会刷」那条路（需要
+        #    `UIApplicationDelegate.performFetchWithCompletionHandler`），本项目**还没有**
+        #    AppDelegate；声明了却不处理只会让系统白唤醒、并让排查时误以为有这条路径。
+        #    要加时**两件事一起做**（声明 ＋ 处理回调）。`processing` 同理（需 BGTaskScheduler）。
+        # ⚠️ `UIBackgroundModes` 是 **Info.plist 键、不是 entitlement** ⇒ 侧载签名拿得到
+        #    （上游 SideStore 自己就是侧载 App，一直用它）。
+        UIBackgroundModes:
+          - audio
+          - location
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: com.apple.itunes.ipa
+            UTTypeDescription: iOS App Archive
+            UTTypeConformsTo:
+              - public.zip-archive
+              - public.data
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - ipa
+              public.mime-type:
+                - application/octet-stream
+                - application/x-itunes-ipa
+          - UTTypeIdentifier: com.mjorb.seal.pairing-file
+            UTTypeDescription: Device Pairing File
+            UTTypeConformsTo:
+              - public.data
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - mobiledevicepairing
+        ITSAppUsesNonExemptEncryption: false
+        NSLocationWhenInUseUsageDescription: Seal 使用精确位置核对模拟坐标与恢复结果。模拟期间切到后台时，也会继续核对设备位置。
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoadsInWebContent: true
+          NSExceptionDomains:
+            "103.236.52.42":
+              NSExceptionAllowsInsecureHTTPLoads: true
+        NSLocalNetworkUsageDescription: Seal 使用本地网络发布设备配对服务，并连接此设备安装应用。
+        # 🔴 浏览 Bonjour 服务**必须**声明服务类型（iOS 14+）。缺了它 `NWBrowser`
+        #    不报错、只是**永远没有结果** —— 端口自愈会静默失效，日志上也看不出来。
+        #    这里只列 `RemotePairingPortDiscovery` 真正会浏览的三个
+        #    （`RemotePairingPortPolicy.serviceTypes`；守卫 R95 钉住两边一致）。
+        NSBonjourServices:
+          - _remotepairing._tcp
+          - _remotepairing-pairable-host._tcp
+          - _remotepairing-manual-pairing._tcp
+        NSPhotoLibraryAddUsageDescription: Seal 需要访问相册以保存赞赏码图片。
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        # 配对码镜像到灵动岛 / 锁屏。
+        # 配对码要输进**系统设置**，进设置就得离开 Seal；镜像到灵动岛后输码时一直看得见，
+        # 点一下还能跳回 Seal（`seal://pairing`）。
+        # ⚠️ 缺这个键 ⇒ `Activity.request` 抛错、灵动岛永不出现，且**没有任何日志**。
+        #    它必须与 `targets.Seal.dependencies` 里的 `SealLiveActivity` 同时存在或同时移除。
+        NSSupportsLiveActivities: true
+        ALTAppGroups:
+          - group.com.mjorb.seal.widgets
+    settings:
+      base:
+        SWIFT_INCLUDE_PATHS: "$(inherited) $(SRCROOT)/Vendor/SealArchive"
+        PRODUCT_BUNDLE_IDENTIFIER: com.mjorb.seal
+        PRODUCT_NAME: Seal
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: Seal/Resources/Seal.entitlements
+        # Xcode 16+ Debug 构建默认把代码拆进 <Name>.debug.dylib（预览调试用）。
+        # 侧载分发场景第三方签名工具常漏签根目录 dylib → 白图标+秒闪退。关闭之。
+        ENABLE_DEBUG_DYLIB: NO
+      configs:
+        Debug:
+          # 本地 Xcode Run 更新当前 Team 对应的安装身份；Release 保持规范 ID，
+          # 由 Seal 的正式签名流程自行追加 Team ID，避免重复追加。
+          DEVELOPMENT_TEAM: 3432ZHJUF9
+          PRODUCT_BUNDLE_IDENTIFIER: com.mjorb.seal.$(DEVELOPMENT_TEAM)
+        Release:
+          # The packet-tunnel entitlement is restricted and is only requested
+          # for distribution profiles that explicitly grant it. Unsigned IPA
+          # packaging is unaffected; personal-ID runtime never starts the tunnel.
+          CODE_SIGN_ENTITLEMENTS: Seal/Resources/SealEnterprise.entitlements
+  # 配对码的 Live Activity 界面。**必须**是独立 target：ActivityKit 的视图只能住在
+  # widget 扩展里，放进主 App 会编译通过但永远不显示。
+  SealLiveActivity:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.4"
+    sources:
+      - path: SealLiveActivity
+      - path: Shared/PairingActivityAttributes.swift
+      - path: Shared/SealWidgetSnapshot.swift
+      - path: Shared/SealWidgetBackgrounds.swift
+      - path: Shared/SigningWidgetCard.swift
+    dependencies:
+      - package: SideSign
+        product: SideSign
+    resources:
+      # 与主 App 共用真实 Seal 品牌图标，避免 Live Activity 退化成 SF Symbol。
+      - path: SealLiveActivity/Assets.xcassets
+      - path: SealLiveActivity/Resources/SealBrandIcon.png
+    info:
+      path: SealLiveActivity/Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ALTAppGroups:
+          - group.com.mjorb.seal.widgets
+        # 🔴 **`NSExtension` 必须写在这里，不能只写在源文件里**（2026-10-16 实测定位）。
+        #
+        # XcodeGen 的 `info: path:` **不是**「在源文件基础上补齐」，而是照 `properties`
+        # **重新生成**一份 plist。源 `SealLiveActivity/Info.plist` 里写着的
+        # `NSExtension` 因此被整个丢掉 —— 直接把产物拆开用 `plistlib` 解析可见：
+        #     NSExtension 存在: False
+        #     UIDeviceFamily = [1]          ✓（由 TARGETED_DEVICE_FAMILY 注入）
+        #     CFBundlePackageType = XPC!    ✓
+        #     MinimumOSVersion = 17.4       ✓
+        # 其余键都在，**只有 `NSExtension` 没了**。
+        #
+        # 这一个原因解释了此前三轮失败的全部现象：
+        #   ① 系统不把它当扩展 ⇒ 安装期即被拒（`Invalid placeholder attributes`）；
+        #   ② 就算装上也**永远不会显示灵动岛** —— 没有 `NSExtensionPointIdentifier`，
+        #      系统根本不知道这是 widget 扩展，而且**没有任何报错**。
+        #
+        # ⚠️ 只有 `com.apple.widgetkit-extension` 才会被当作承载 Live Activity 的扩展。
+        #    写成别的会装得上但灵动岛不出现。
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        # ⚠️ 本 target 的配置**照 `upstream/AltStore/AltWidget` 抄** ——
+        # 它是本仓库里唯一实测能装配的 widget 扩展。
+        #
+        # 踩过的坑（2026-10-16，两轮模拟器安装报 Invalid placeholder attributes）：
+        # 我曾在 Info.plist 里手写 `UIDeviceFamily` 数组。正常扩展的这个键由
+        # `TARGETED_DEVICE_FAMILY` 构建设置**注入**，手写会与它冲突。
+        # ⇒ plist 里一律用 `$(...)` 构建变量，且**不手写 UIDeviceFamily**。
+        #
+        # `TARGETED_DEVICE_FAMILY = 1`（只 iPhone）与上游 AltWidget 一致 ——
+        # 宿主是 `1,2`，扩展刻意窄一档。
+        TARGETED_DEVICE_FAMILY: "1"
+        # ⚠️ 扩展的 Bundle ID **必须以主 App 的为前缀**：爱思助手自签带扩展的 IPA 时，
+        #    扩展 ID 不是主 App ID 的前缀会直接报 `AppexBundleIDNotPrefixed` 并**拒绝安装整个包**
+        #    （不是静默跳过扩展）。`com.mjorb.seal.LiveActivity` 满足该规则。
+        #    代价：扩展会占用免费 Apple ID 每周 10 个 App ID 名额中的 1 个。
+        PRODUCT_BUNDLE_IDENTIFIER: com.mjorb.seal.LiveActivity
+        PRODUCT_NAME: SealLiveActivity
+        CODE_SIGN_ENTITLEMENTS: SealLiveActivity/SealWidgets.entitlements
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_STYLE: Automatic
+        SKIP_INSTALL: YES
+        # 与主 App 同样关掉：扩展里的 Debug dylib 更容易被第三方签名工具漏签。
+        ENABLE_DEBUG_DYLIB: NO
+      configs:
+        Debug:
+          # 扩展 ID 也必须留在宿主 ID 前缀下，且与本地 Debug 宿主使用同一 Team。
+          DEVELOPMENT_TEAM: 3432ZHJUF9
+          PRODUCT_BUNDLE_IDENTIFIER: com.mjorb.seal.$(DEVELOPMENT_TEAM).LiveActivity
+  SealTunnel:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.4"
+    sources:
+      - path: SealTunnel
+    info:
+      path: SealTunnel/Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.networkextension.packet-tunnel
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).SealPacketTunnelProvider
+    settings:
+      base:
+        TARGETED_DEVICE_FAMILY: "1"
+        PRODUCT_BUNDLE_IDENTIFIER: com.mjorb.seal.SealTunnel
+        PRODUCT_NAME: SealTunnel
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_STYLE: Automatic
+        SKIP_INSTALL: YES
+        ENABLE_DEBUG_DYLIB: NO
+        CODE_SIGN_ENTITLEMENTS: SealTunnel/SealTunnelDevelopment.entitlements
+      configs:
+        Debug:
+          DEVELOPMENT_TEAM: 3432ZHJUF9
+          PRODUCT_BUNDLE_IDENTIFIER: com.mjorb.seal.$(DEVELOPMENT_TEAM).SealTunnel
+        Release:
+          CODE_SIGN_ENTITLEMENTS: SealTunnel/SealTunnel.entitlements
+  DeviceSupport:
+    type: library.static
+    platform: iOS
+    deploymentTarget: "17.4"
+    dependencies:
+      - package: AltSign
+        product: OpenSSL
+    sources:
+      - path: Vendor/DeviceSupport/libimobiledevice/src
+      - path: Vendor/DeviceSupport/libimobiledevice/common
+      - path: Vendor/DeviceSupport/libimobiledevice-glue/src
+      - path: Vendor/DeviceSupport/libplist/src
+      - path: Vendor/DeviceSupport/libplist/libcnary
+      - path: Vendor/DeviceSupport/libusbmuxd/src/libusbmuxd.c
+    settings:
+      base:
+        PRODUCT_NAME: imobiledevice
+        EXECUTABLE_PREFIX: lib
+        SKIP_INSTALL: YES
+        GCC_C_LANGUAGE_STANDARD: gnu11
+        CLANG_CXX_LANGUAGE_STANDARD: c++14
+        GCC_ENABLE_CPP_EXCEPTIONS: YES
+        GCC_ENABLE_CPP_RTTI: YES
+        GCC_WARN_INHIBIT_ALL_WARNINGS: YES
+        GCC_PREPROCESSOR_DEFINITIONS:
+          - $(inherited)
+          - HAVE_CONFIG_H=1
+          - HAVE_OPENSSL=1
+          - HAVE_STPNCPY=1
+          - HAVE_STPCPY=1
+          - HAVE_VASPRINTF=1
+          - HAVE_ASPRINTF=1
+          - HAVE_GETIFADDRS=1
+          - HAVE_STRNDUP=1
+        HEADER_SEARCH_PATHS:
+          - $(PROJECT_DIR)/Vendor/DeviceSupport
+          - $(PROJECT_DIR)/Vendor/DeviceSupport/libplist/include
+          - $(PROJECT_DIR)/Vendor/DeviceSupport/libplist/src
+          - $(PROJECT_DIR)/Vendor/DeviceSupport/libplist/libcnary/include
+          - $(PROJECT_DIR)/Vendor/DeviceSupport/libimobiledevice
+          - $(PROJECT_DIR)/Vendor/DeviceSupport/libimobiledevice/include
+          - $(PROJECT_DIR)/Vendor/DeviceSupport/libimobiledevice/src
+          - $(PROJECT_DIR)/Vendor/DeviceSupport/libusbmuxd/include
+          - $(PROJECT_DIR)/Vendor/DeviceSupport/libimobiledevice-glue/include
+  SealTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "17.4"
+    sources:
+      - path: SealTests
+    dependencies:
+      - target: Seal
+      - package: ZIPFoundation
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.mjorb.seal.tests
+        GENERATE_INFOPLIST_FILE: YES
+  SealUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "17.4"
+    sources:
+      - path: SealUITests
+    dependencies:
+      - target: Seal
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.mjorb.seal.uitests
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  # Xcode applies the test action's coverage setting even to a plain build.
+  SealRelease:
+    build:
+      targets:
+        Seal: all
+    archive:
+      config: Release
+  Seal:
+    build:
+      targets:
+        Seal: all
+        SealTests: [test]
+        SealUITests: [test]
+    test:
+      gatherCoverageData: true
+      targets:
+        - SealTests
+        - SealUITests

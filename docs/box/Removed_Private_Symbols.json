@@ -1,0 +1,82 @@
+[
+  {
+    "file": "Seal/Infrastructure/Installation/DeviceInstalledAppScanner.swift",
+    "symbol": "logJITScanFailure",
+    "lines": 9
+  },
+  {
+    "file": "Seal/Infrastructure/Storage/AppFileStore.swift",
+    "symbol": "exportDirectory",
+    "lines": 7
+  },
+  {
+    "file": "Seal/Core/Signing/SigningCoordinator.swift",
+    "symbol": "persistAccountState",
+    "lines": 12
+  },
+  {
+    "file": "Seal/Core/Apps/InstalledAppScanner.swift",
+    "symbol": "booleanValue",
+    "lines": 5
+  },
+  {
+    "file": "Seal/Core/Sources/AppSourceModels.swift",
+    "symbol": "ComparableAppVersion",
+    "lines": 24
+  },
+  {
+    "file": "Seal/Core/Sources/AppSourceModels.swift",
+    "symbol": "compareAppVersions",
+    "lines": 36
+  },
+  {
+    "file": "Seal/Core/Import/ImportWorkflow.swift",
+    "symbol": "existingPendingImportRecord",
+    "lines": 12
+  },
+  {
+    "file": "Seal/Features/Apps/BatchRefreshView.swift",
+    "symbol": "currentStageTitle",
+    "lines": 9
+  },
+  {
+    "file": "Seal/Features/Apps/ImportedAppRow.swift",
+    "symbol": "hasPendingSelfUpdate",
+    "lines": 14
+  },
+  {
+    "file": "Seal/Features/Apps/ImportedAppRow.swift",
+    "symbol": "signedValidityColor",
+    "lines": 8
+  },
+  {
+    "file": "Seal/Features/Apps/ImportedAppRow.swift",
+    "symbol": "signedValidityText",
+    "lines": 7
+  },
+  {
+    "file": "Seal/Features/Apps/ImportedAppRow.swift",
+    "symbol": "signedValidity",
+    "lines": 6
+  },
+  {
+    "file": "Seal/Features/Apps/AppDetailView.swift",
+    "symbol": "entitlementSummary",
+    "lines": 5
+  },
+  {
+    "file": "Seal/Features/Apps/AppSigningSheet.swift",
+    "symbol": "validityColor",
+    "lines": 9
+  },
+  {
+    "file": "Seal/Features/Apps/AppSigningSheet.swift",
+    "symbol": "summarySerialRow",
+    "lines": 22
+  },
+  {
+    "file": "Seal/Features/Apps/AppsViewModel.swift",
+    "symbol": "exportFileName",
+    "lines": 6
+  }
+]

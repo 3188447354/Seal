@@ -1,0 +1,34 @@
+{
+  "fishhook": {
+    "archiveSHA256": "bf475fd9ac59d5551df5b6748da03d07a127711d07ea5cec6e1bc4607ef48b8a",
+    "commit": "c9e910db5a56dafc7e8e05798dfcb783f5329567",
+    "files": {
+      "fishhook/CODE_OF_CONDUCT.md": "d24e750bed1c9ec5afe4d321182106cf61e8fddc6036d86e4a111c3b23398e59",
+      "fishhook/CONTRIBUTING.md": "3cb784194a3d254e29f309d9293d3f820613aac4de7098e04206ff39ba96f766",
+      "fishhook/LICENSE": "0d6de56134ac05ffce391c697bb046c83cab012a4670114e1f0847ecf59b2c2e",
+      "fishhook/README.md": "ec83efa3e85eaebe40851a73434fc2c30938d69df7df144e7c628c6d811596b7",
+      "fishhook/fishhook.c": "e9e552fd3319211ea8e908b7f8c659e85da30edc14ee95db0a9eedcf08c1aaab",
+      "fishhook/fishhook.h": "3b2fe57a17abec3ab190942c02f549c336c38f003707fda9a02f0791df19ddd2",
+      "fishhook/fishhook.podspec": "0ab80a53e30534506f3abc00d56fb720758604394a60c935f908ef141d81e633"
+    },
+    "gitlinkVerified": false
+  },
+  "litehook": {
+    "archiveSHA256": "763530843b6621535a6203c470d8bf4ab55a460cccf27fa4fa0052507bfec86c",
+    "commit": "a7e9f599d7f0b3d77008ad62bf10cb10dab6eca9",
+    "files": {
+      "litehook/.gitignore": "48abe069bcd51d1086651b6fbb69ba4034be55dad794ee70be7162d79733a180",
+      "litehook/LICENSE": "71ffc1209596eb77eff56181cda92ff11291b20b50b6307529896b7c2afcfb98",
+      "litehook/README.md": "23e97c84669b806d43bda3bcdf3d5296963dc36f01f2a691c3de0e0539af793c",
+      "litehook/Tests/Makefile": "02bf018361aa6323b24450ea72ec4bc0c9e249eb7bc642ab83a7217640c8a7fc",
+      "litehook/Tests/entitlements.plist": "65f0dfd19de702cfe58b843f385280fb7632ab36b9126000e30619bd3938616c",
+      "litehook/Tests/main.c": "fb16412d7d33853236bdd907914be6f1827b810984be331735b20be4613ccf76",
+      "litehook/Tests/upload.sh": "e0491d26f43bbfe7810a11dc77b72bfac3e1756e62bd51d4aaa76440b069d669",
+      "litehook/external/include/dyld_cache_format.h": "85a306402b90cf62c380a8d15fcaa8e7c87bb8c1d691247f696a9350243284b6",
+      "litehook/external/include/fixup-chains.h": "17db8c0939e96cbba9f0f4078340101b7ca49b8b6aafae34c9fe981b36791021",
+      "litehook/src/litehook.c": "830910d2eed2e500423985863bd05fbe882a0e3593a26e9ebf1f760b4b02c434",
+      "litehook/src/litehook.h": "dad2d0af69ca56d3efe74cf22752b70d64f939f21cd56cfc40d3f3f62643f56d"
+    },
+    "gitlinkVerified": false
+  }
+}

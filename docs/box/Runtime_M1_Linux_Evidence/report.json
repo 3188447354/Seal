@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "source_mode": "archive",
+  "platform": "Linux",
+  "production_runtime_verified": false,
+  "device_verified": false,
+  "stages": [
+    {
+      "stage": "source_integrity",
+      "command": [
+        "/opt/pyvenv/bin/python3",
+        "/mnt/data/boxwork/Seal/Tools/BoxRuntimeLab/runtime_lab.py",
+        "check"
+      ],
+      "log": "source_integrity.log",
+      "status": "passed",
+      "exit_code": 0,
+      "products": []
+    },
+    {
+      "stage": "source_tests",
+      "command": [
+        "/opt/pyvenv/bin/python3",
+        "/mnt/data/boxwork/Seal/Tools/BoxRuntimeLab/test_source.py"
+      ],
+      "log": "source_tests.log",
+      "status": "passed",
+      "exit_code": 0,
+      "products": []
+    },
+    {
+      "stage": "ci_evidence_tests",
+      "command": [
+        "/opt/pyvenv/bin/python3",
+        "/mnt/data/boxwork/Seal/Tools/BoxRuntimeLab/test_ci_build.py"
+      ],
+      "log": "ci_evidence_tests.log",
+      "status": "passed",
+      "exit_code": 0,
+      "products": []
+    },
+    {
+      "stage": "xcode_version",
+      "status": "blocked",
+      "reason": "macOS/Xcode required"
+    },
+    {
+      "stage": "upstream_build",
+      "status": "blocked",
+      "reason": "macOS/Xcode required"
+    },
+    {
+      "stage": "probe_project",
+      "status": "blocked",
+      "reason": "macOS/Xcode required"
+    },
+    {
+      "stage": "probe_build",
+      "status": "blocked",
+      "reason": "macOS/Xcode required"
+    },
+    {
+      "stage": "guest_fixtures",
+      "status": "blocked",
+      "reason": "macOS/Xcode required"
+    }
+  ]
+}

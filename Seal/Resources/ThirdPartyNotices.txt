@@ -1,0 +1,74 @@
+Seal includes the components listed below. Applicable open-source license texts
+and notices are shipped with the app and available under Settings > Components
+and Licenses. Apple corecrypto's original terms are included below.
+
+BSD-3-Clause
+ElleKit — Copyright (c) 2022 Évelyne Bélanger. See the bundled ElleKit.txt.
+https://github.com/tealbathingsuit/ellekit
+
+MIT
+AltSign (original upstream specification declares MIT; Seal uses a modified fork)
+https://github.com/rileytestut/AltSign/blob/master/AltSign.podspec
+https://github.com/sunuannian1/AltSign
+ZIPFoundation — Copyright (c) 2017-2025 Thomas Zoechling
+https://github.com/weichsel/ZIPFoundation
+libdeflate — Copyright 2016 Eric Biggers; Copyright 2024 Google LLC
+https://github.com/SideStore/libdeflate
+
+Apache-2.0
+OpenSSL
+https://github.com/krzyzanowskim/OpenSSL
+swift-crypto — see the bundled NOTICE-swift-crypto.txt
+https://github.com/apple/swift-crypto
+swift-asn1 — see the bundled NOTICE-swift-asn1.txt
+https://github.com/apple/swift-asn1
+
+GPL-3.0
+SideSign
+https://github.com/SideStore/SideSign
+
+AGPL-3.0
+AnisetteKit, Minimuxer, CodeSignKit, GSACryptoKit, and ldid
+https://github.com/mahee96/AnisetteKit
+https://github.com/SideStore/minimuxer
+https://github.com/mahee96/CodeSignKit
+https://github.com/mahee96/GSACryptoKit
+https://github.com/SideStore/ldid
+
+GPL-2.0
+Unicorn Engine
+https://github.com/unicorn-engine/unicorn
+
+LGPL-2.1
+libimobiledevice, libimobiledevice-glue, libplist, and libusbmuxd
+https://github.com/libimobiledevice/libimobiledevice
+https://github.com/libimobiledevice/libimobiledevice-glue
+https://github.com/libimobiledevice/libplist
+https://github.com/libimobiledevice/libusbmuxd
+
+zlib License
+minizip-ng
+https://github.com/zlib-ng/minizip-ng
+
+Apple corecrypto — restricted source in the AltSign NativeBridge
+The current fork includes Apple corecrypto headers and bridge code. Apple's
+default terms restrict this source to internal security verification and prohibit
+redistribution. This notice is not permission to redistribute it. Resolve the
+source before public distribution or obtain written permission from Apple.
+https://github.com/apple/corecrypto/blob/main/License.txt
+
+StikJIT 2.0.1 (MPL-2.0)
+Seal embeds the StikJIT framework and includes its upstream Swift sources and
+JIT scripts. Upstream revision: b3e01a30ded4cd0b27cf1b6bd42f123bbdf49c3a.
+The MPL-2.0 license is included at LicenseTexts/MPL-2.0.txt.
+https://github.com/StikDebug/StikJIT
+
+StikDebug 3.1.10 scripts (AGPL-3.0)
+Seal bundles unmodified universal.js, legacy.js, Geode.js, and maciOS.js.
+Corresponding source: https://github.com/StikDebug/StikDebug/tree/8f0439cd0cc08fa934525223d654fdcf4e8cee68/StikDebug/Scripts
+
+Wax local OTA listener and manifest helpers
+Copyright 2026 Local IPA Signer contributors
+Source: https://github.com/dylldev/wax-signer
+License: Apache-2.0 (LicenseTexts/Apache-2.0.txt)
+Modified for Seal to use its own install transaction and TLS configuration.

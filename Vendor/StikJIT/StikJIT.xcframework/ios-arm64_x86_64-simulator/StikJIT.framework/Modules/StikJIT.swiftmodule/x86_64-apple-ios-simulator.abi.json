@@ -1,0 +1,2016 @@
+{
+  "ABIRoot": {
+    "kind": "Root",
+    "name": "StikJIT",
+    "printedName": "StikJIT",
+    "children": [
+      {
+        "kind": "Import",
+        "name": "Foundation",
+        "printedName": "Foundation",
+        "declKind": "Import",
+        "moduleName": "StikJIT"
+      },
+      {
+        "kind": "TypeDecl",
+        "name": "DDIPaths",
+        "printedName": "DDIPaths",
+        "children": [
+          {
+            "kind": "Var",
+            "name": "imagePath",
+            "printedName": "imagePath",
+            "children": [
+              {
+                "kind": "TypeNominal",
+                "name": "String",
+                "printedName": "Swift.String",
+                "usr": "s:SS"
+              }
+            ],
+            "declKind": "Var",
+            "usr": "s:7StikJIT8DDIPathsV9imagePathSSvp",
+            "mangledName": "$s7StikJIT8DDIPathsV9imagePathSSvp",
+            "moduleName": "StikJIT",
+            "declAttributes": [
+              "HasStorage",
+              "AccessControl"
+            ],
+            "hasStorage": true,
+            "accessors": [
+              {
+                "kind": "Accessor",
+                "name": "Get",
+                "printedName": "Get()",
+                "children": [
+                  {
+                    "kind": "TypeNominal",
+                    "name": "String",
+                    "printedName": "Swift.String",
+                    "usr": "s:SS"
+                  }
+                ],
+                "declKind": "Accessor",
+                "usr": "s:7StikJIT8DDIPathsV9imagePathSSvg",
+                "mangledName": "$s7StikJIT8DDIPathsV9imagePathSSvg",
+                "moduleName": "StikJIT",
+                "implicit": true,
+                "accessorKind": "get"
+              },
+              {
+                "kind": "Accessor",
+                "name": "Set",
+                "printedName": "Set()",
+                "children": [
+                  {
+                    "kind": "TypeNominal",
+                    "name": "Void",
+                    "printedName": "()"
+                  },
+                  {
+                    "kind": "TypeNominal",
+                    "name": "String",
+                    "printedName": "Swift.String",
+                    "usr": "s:SS"
+                  }
+                ],
+                "declKind": "Accessor",
+                "usr": "s:7StikJIT8DDIPathsV9imagePathSSvs",
+                "mangledName": "$s7StikJIT8DDIPathsV9imagePathSSvs",
+                "moduleName": "StikJIT",
+                "implicit": true,
+                "accessorKind": "set"
+              },
+              {
+                "kind": "Accessor",
+                "name": "Modify",
+                "printedName": "Modify()",
+                "children": [
+                  {
+                    "kind": "TypeNominal",
+                    "name": "Void",
+                    "printedName": "()"
+                  }
+                ],
+                "declKind": "Accessor",
+                "usr": "s:7StikJIT8DDIPathsV9imagePathSSvM",
+                "mangledName": "$s7StikJIT8DDIPathsV9imagePathSSvM",
+                "moduleName": "StikJIT",
+                "implicit": true,
+                "accessorKind": "_modify"
+              }
+            ]
+          },
+          {
+            "kind": "Var",
+            "name": "trustcachePath",
+            "printedName": "trustcachePath",
+            "children": [
+              {
+                "kind": "TypeNominal",
+                "name": "String",
+                "printedName": "Swift.String",
+                "usr": "s:SS"
+              }
+            ],
+            "declKind": "Var",
+            "usr": "s:7StikJIT8DDIPathsV14trustcachePathSSvp",
+            "mangledName": "$s7StikJIT8DDIPathsV14trustcachePathSSvp",
+            "moduleName": "StikJIT",
+            "declAttributes": [
+              "HasStorage",
+              "AccessControl"
+            ],
+            "hasStorage": true,
+            "accessors": [
+              {
+                "kind": "Accessor",
+                "name": "Get",
+                "printedName": "Get()",
+                "children": [
+                  {
+                    "kind": "TypeNominal",
+                    "name": "String",
+                    "printedName": "Swift.String",
+                    "usr": "s:SS"
+                  }
+                ],
+                "declKind": "Accessor",
+                "usr": "s:7StikJIT8DDIPathsV14trustcachePathSSvg",
+                "mangledName": "$s7StikJIT8DDIPathsV14trustcachePathSSvg",
+                "moduleName": "StikJIT",
+                "implicit": true,
+                "accessorKind": "get"
+              },
+              {
+                "kind": "Accessor",
+                "name": "Set",
+                "printedName": "Set()",
+                "children": [
+                  {
+                    "kind": "TypeNominal",
+                    "name": "Void",
+                    "printedName": "()"
+                  },
+                  {
+                    "kind": "TypeNominal",
+                    "name": "String",
+                    "printedName": "Swift.String",
+                    "usr": "s:SS"
+                  }
+                ],
+                "declKind": "Accessor",
+                "usr": "s:7StikJIT8DDIPathsV14trustcachePathSSvs",
+                "mangledName": "$s7StikJIT8DDIPathsV14trustcachePathSSvs",
+                "moduleName": "StikJIT",
+                "implicit": true,
+                "accessorKind": "set"
+              },
+              {
+                "kind": "Accessor",
+                "name": "Modify",
+                "printedName": "Modify()",
+                "children": [
+                  {
+                    "kind": "TypeNominal",
+                    "name": "Void",
+                    "printedName": "()"
+                  }
+                ],
+                "declKind": "Accessor",
+                "usr": "s:7StikJIT8DDIPathsV14trustcachePathSSvM",
+                "mangledName": "$s7StikJIT8DDIPathsV14trustcachePathSSvM",
+                "moduleName": "StikJIT",
+                "implicit": true,
+                "accessorKind": "_modify"
+              }
+            ]
+          },
+          {
+            "kind": "Var",
+            "name": "manifestPath",
+            "printedName": "manifestPath",
+            "children": [
+              {
+                "kind": "TypeNominal",
+                "name": "String",
+                "printedName": "Swift.String",
+                "usr": "s:SS"
+              }
+            ],
+            "declKind": "Var",
+            "usr": "s:7StikJIT8DDIPathsV12manifestPathSSvp",
+            "mangledName": "$s7StikJIT8DDIPathsV12manifestPathSSvp",
+            "moduleName": "StikJIT",
+            "declAttributes": [
+              "HasStorage",
+              "AccessControl"
+            ],
+            "hasStorage": true,
+            "accessors": [
+              {
+                "kind": "Accessor",
+                "name": "Get",
+                "printedName": "Get()",
+                "children": [
+                  {
+                    "kind": "TypeNominal",
+                    "name": "String",
+                    "printedName": "Swift.String",
+                    "usr": "s:SS"
+                  }
+                ],
+                "declKind": "Accessor",
+                "usr": "s:7StikJIT8DDIPathsV12manifestPathSSvg",
+                "mangledName": "$s7StikJIT8DDIPathsV12manifestPathSSvg",
+                "moduleName": "StikJIT",
+                "implicit": true,
+                "accessorKind": "get"
+              },
+              {
+                "kind": "Accessor",
+                "name": "Set",
+                "printedName": "Set()",
+                "children": [
+                  {
+                    "kind": "TypeNominal",
+                    "name": "Void",
+                    "printedName": "()"
+                  },
+                  {
+                    "kind": "TypeNominal",
+                    "name": "String",
+                    "printedName": "Swift.String",
+                    "usr": "s:SS"
+                  }
+                ],
+                "declKind": "Accessor",
+                "usr": "s:7StikJIT8DDIPathsV12manifestPathSSvs",
+                "mangledName": "$s7StikJIT8DDIPathsV12manifestPathSSvs",
+                "moduleName": "StikJIT",
+                "implicit": true,
+                "accessorKind": "set"
+              },
+              {
+                "kind": "Accessor",
+                "name": "Modify",
+                "printedName": "Modify()",
+                "children": [
+                  {
+                    "kind": "TypeNominal",
+                    "name": "Void",
+                    "printedName": "()"
+                  }
+                ],
+                "declKind": "Accessor",
+                "usr": "s:7StikJIT8DDIPathsV12manifestPathSSvM",
+                "mangledName": "$s7StikJIT8DDIPathsV12manifestPathSSvM",
+                "moduleName": "StikJIT",
+                "implicit": true,
+                "accessorKind": "_modify"
+              }
+            ]
+          },
+          {
+            "kind": "Var",
+            "name": "cryptexInfoPath",
+            "printedName": "cryptexInfoPath",
+            "children": [
+              {
+                "kind": "TypeNominal",
+                "name": "String",
+                "printedName": "Swift.String",
+                "usr": "s:SS"
+              }
+            ],
+            "declKind": "Var",
+            "usr": "s:7StikJIT8DDIPathsV15cryptexInfoPathSSvp",
+            "mangledName": "$s7StikJIT8DDIPathsV15cryptexInfoPathSSvp",
+            "moduleName": "StikJIT",
+            "declAttributes": [
+              "HasStorage",
+              "AccessControl"
+            ],
+            "hasStorage": true,
+            "accessors": [
+              {
+                "kind": "Accessor",
+                "name": "Get",
+                "printedName": "Get()",
+                "children": [
+                  {
+                    "kind": "TypeNominal",
+                    "name": "String",
+                    "printedName": "Swift.String",
+                    "usr": "s:SS"
+                  }
+                ],
+                "declKind": "Accessor",
+                "usr": "s:7StikJIT8DDIPathsV15cryptexInfoPathSSvg",
+                "mangledName": "$s7StikJIT8DDIPathsV15cryptexInfoPathSSvg",
+                "moduleName": "StikJIT",
+                "implicit": true,
+                "accessorKind": "get"
+              },
+              {
+                "kind": "Accessor",
+                "name": "Set",
+                "printedName": "Set()",
+                "children": [
+                  {
+                    "kind": "TypeNominal",
+                    "name": "Void",
+                    "printedName": "()"
+                  },
+                  {
+                    "kind": "TypeNominal",
+                    "name": "String",
+                    "printedName": "Swift.String",
+                    "usr": "s:SS"
+                  }
+                ],
+                "declKind": "Accessor",
+                "usr": "s:7StikJIT8DDIPathsV15cryptexInfoPathSSvs",
+                "mangledName": "$s7StikJIT8DDIPathsV15cryptexInfoPathSSvs",
+                "moduleName": "StikJIT",
+                "implicit": true,
+                "accessorKind": "set"
+              },
+              {
+                "kind": "Accessor",
+                "name": "Modify",
+                "printedName": "Modify()",
+                "children": [
+                  {
+                    "kind": "TypeNominal",
+                    "name": "Void",
+                    "printedName": "()"
+                  }
+                ],
+                "declKind": "Accessor",
+                "usr": "s:7StikJIT8DDIPathsV15cryptexInfoPathSSvM",
+                "mangledName": "$s7StikJIT8DDIPathsV15cryptexInfoPathSSvM",
+                "moduleName": "StikJIT",
+                "implicit": true,
+                "accessorKind": "_modify"
+              }
+            ]
+          },
+          {
+            "kind": "Var",
+            "name": "rootHashPath",
+            "printedName": "rootHashPath",
+            "children": [
+              {
+                "kind": "TypeNominal",
+                "name": "String",
+                "printedName": "Swift.String",
+                "usr": "s:SS"
+              }
+            ],
+            "declKind": "Var",
+            "usr": "s:7StikJIT8DDIPathsV12rootHashPathSSvp",
+            "mangledName": "$s7StikJIT8DDIPathsV12rootHashPathSSvp",
+            "moduleName": "StikJIT",
+            "declAttributes": [
+              "HasStorage",
+              "AccessControl"
+            ],
+            "hasStorage": true,
+            "accessors": [
+              {
+                "kind": "Accessor",
+                "name": "Get",
+                "printedName": "Get()",
+                "children": [
+                  {
+                    "kind": "TypeNominal",
+                    "name": "String",
+                    "printedName": "Swift.String",
+                    "usr": "s:SS"
+                  }
+                ],
+                "declKind": "Accessor",
+                "usr": "s:7StikJIT8DDIPathsV12rootHashPathSSvg",
+                "mangledName": "$s7StikJIT8DDIPathsV12rootHashPathSSvg",
+                "moduleName": "StikJIT",
+                "implicit": true,
+                "accessorKind": "get"
+              },
+              {
+                "kind": "Accessor",
+                "name": "Set",
+                "printedName": "Set()",
+                "children": [
+                  {
+                    "kind": "TypeNominal",
+                    "name": "Void",
+                    "printedName": "()"
+                  },
+                  {
+                    "kind": "TypeNominal",
+                    "name": "String",
+                    "printedName": "Swift.String",
+                    "usr": "s:SS"
+                  }
+                ],
+                "declKind": "Accessor",
+                "usr": "s:7StikJIT8DDIPathsV12rootHashPathSSvs",
+                "mangledName": "$s7StikJIT8DDIPathsV12rootHashPathSSvs",
+                "moduleName": "StikJIT",
+                "implicit": true,
+                "accessorKind": "set"
+              },
+              {
+                "kind": "Accessor",
+                "name": "Modify",
+                "printedName": "Modify()",
+                "children": [
+                  {
+                    "kind": "TypeNominal",
+                    "name": "Void",
+                    "printedName": "()"
+                  }
+                ],
+                "declKind": "Accessor",
+                "usr": "s:7StikJIT8DDIPathsV12rootHashPathSSvM",
+                "mangledName": "$s7StikJIT8DDIPathsV12rootHashPathSSvM",
+                "moduleName": "StikJIT",
+                "implicit": true,
+                "accessorKind": "_modify"
+              }
+            ]
+          },
+          {
+            "kind": "Constructor",
+            "name": "init",
+            "printedName": "init(imagePath:trustcachePath:manifestPath:cryptexInfoPath:rootHashPath:)",
+            "children": [
+              {
+                "kind": "TypeNominal",
+                "name": "DDIPaths",
+                "printedName": "StikJIT.DDIPaths",
+                "usr": "s:7StikJIT8DDIPathsV"
+              },
+              {
+                "kind": "TypeNominal",
+                "name": "String",
+                "printedName": "Swift.String",
+                "usr": "s:SS"
+              },
+              {
+                "kind": "TypeNominal",
+                "name": "String",
+                "printedName": "Swift.String",
+                "usr": "s:SS"
+              },
+              {
+                "kind": "TypeNominal",
+                "name": "String",
+                "printedName": "Swift.String",
+                "usr": "s:SS"
+              },
+              {
+                "kind": "TypeNominal",
+                "name": "Optional",
+                "printedName": "Swift.String?",
+                "children": [
+                  {
+                    "kind": "TypeNominal",
+                    "name": "String",
+                    "printedName": "Swift.String",
+                    "usr": "s:SS"
+                  }
+                ],
+                "hasDefaultArg": true,
+                "usr": "s:Sq"
+              },
+              {
+                "kind": "TypeNominal",
+                "name": "Optional",
+                "printedName": "Swift.String?",
+                "children": [
+                  {
+                    "kind": "TypeNominal",
+                    "name": "String",
+                    "printedName": "Swift.String",
+                    "usr": "s:SS"
+                  }
+                ],
+                "hasDefaultArg": true,
+                "usr": "s:Sq"
+              }
+            ],
+            "declKind": "Constructor",
+            "usr": "s:7StikJIT8DDIPathsV9imagePath010trustcacheE008manifestE0011cryptexInfoE008rootHashE0ACSS_S3SSgAItcfc",
+            "mangledName": "$s7StikJIT8DDIPathsV9imagePath010trustcacheE008manifestE0011cryptexInfoE008rootHashE0ACSS_S3SSgAItcfc",
+            "moduleName": "StikJIT",
+            "declAttributes": [
+              "AccessControl"
+            ],
+            "init_kind": "Designated"
+          },
+          {
+            "kind": "Function",
+            "name": "default",
+            "printedName": "default(in:)",
+            "children": [
+              {
+                "kind": "TypeNominal",
+                "name": "DDIPaths",
+                "printedName": "StikJIT.DDIPaths",
+                "usr": "s:7StikJIT8DDIPathsV"
+              },
+              {
+                "kind": "TypeNominal",
+                "name": "URL",
+                "printedName": "Foundation.URL",
+                "usr": "s:10Foundation3URLV"
+              }
+            ],
+            "declKind": "Func",
+            "usr": "s:7StikJIT8DDIPathsV7default2inAC10Foundation3URLV_tFZ",
+            "mangledName": "$s7StikJIT8DDIPathsV7default2inAC10Foundation3URLV_tFZ",
+            "moduleName": "StikJIT",
+            "static": true,
+            "declAttributes": [
+              "AccessControl"
+            ],
+            "funcSelfKind": "NonMutating"
+          }
+        ],
+        "declKind": "Struct",
+        "usr": "s:7StikJIT8DDIPathsV",
+        "mangledName": "$s7StikJIT8DDIPathsV",
+        "moduleName": "StikJIT",
+        "declAttributes": [
+          "AccessControl"
+        ],
+        "conformances": [
+          {
+            "kind": "Conformance",
+            "name": "Copyable",
+            "printedName": "Copyable",
+            "usr": "s:s8CopyableP",
+            "mangledName": "$ss8CopyableP"
+          },
+          {
+            "kind": "Conformance",
+            "name": "Escapable",
+            "printedName": "Escapable",
+            "usr": "s:s9EscapableP",
+            "mangledName": "$ss9EscapableP"
+          },
+          {
+            "kind": "Conformance",
+            "name": "Sendable",
+            "printedName": "Sendable",
+            "usr": "s:s8SendableP",
+            "mangledName": "$ss8SendableP"
+          },
+          {
+            "kind": "Conformance",
+            "name": "SendableMetatype",
+            "printedName": "SendableMetatype",
+            "usr": "s:s16SendableMetatypeP",
+            "mangledName": "$ss16SendableMetatypeP"
+          }
+        ]
+      },
+      {
+        "kind": "TypeDecl",
+        "name": "StikJITError",
+        "printedName": "StikJITError",
+        "children": [
+          {
+            "kind": "Var",
+            "name": "unsupportedOnSimulator",
+            "printedName": "unsupportedOnSimulator",
+            "children": [
+              {
+                "kind": "TypeFunc",
+                "name": "Function",
+                "printedName": "(StikJIT.StikJITError.Type) -> StikJIT.StikJITError",
+                "children": [
+                  {
+                    "kind": "TypeNominal",
+                    "name": "StikJITError",
+                    "printedName": "StikJIT.StikJITError",
+                    "usr": "s:7StikJIT0A8JITErrorO"
+                  },
+                  {
+                    "kind": "TypeNominal",
+                    "name": "Metatype",
+                    "printedName": "StikJIT.StikJITError.Type",
+                    "children": [
+                      {
+                        "kind": "TypeNominal",
+                        "name": "StikJITError",
+                        "printedName": "StikJIT.StikJITError",
+                        "usr": "s:7StikJIT0A8JITErrorO"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ],
+            "declKind": "EnumElement",
+            "usr": "s:7StikJIT0A8JITErrorO22unsupportedOnSimulatoryA2CmF",
+            "mangledName": "$s7StikJIT0A8JITErrorO22unsupportedOnSimulatoryA2CmF",
+            "moduleName": "StikJIT"
+          },
+          {
+            "kind": "Var",
+            "name": "errorDescription",
+            "printedName": "errorDescription",
+            "children": [
+              {
+                "kind": "TypeNominal",
+                "name": "Optional",
+                "printedName": "Swift.String?",
+                "children": [
+                  {
+                    "kind": "TypeNominal",
+                    "name": "String",
+                    "printedName": "Swift.String",
+                    "usr": "s:SS"
+                  }
+                ],
+                "usr": "s:Sq"
+              }
+            ],
+            "declKind": "Var",
+            "usr": "s:7StikJIT0A8JITErrorO16errorDescriptionSSSgvp",
+            "mangledName": "$s7StikJIT0A8JITErrorO16errorDescriptionSSSgvp",
+            "moduleName": "StikJIT",
+            "declAttributes": [
+              "AccessControl"
+            ],
+            "accessors": [
+              {
+                "kind": "Accessor",
+                "name": "Get",
+                "printedName": "Get()",
+                "children": [
+                  {
+                    "kind": "TypeNominal",
+                    "name": "Optional",
+                    "printedName": "Swift.String?",
+                    "children": [
+                      {
+                        "kind": "TypeNominal",
+                        "name": "String",
+                        "printedName": "Swift.String",
+                        "usr": "s:SS"
+                      }
+                    ],
+                    "usr": "s:Sq"
+                  }
+                ],
+                "declKind": "Accessor",
+                "usr": "s:7StikJIT0A8JITErrorO16errorDescriptionSSSgvg",
+                "mangledName": "$s7StikJIT0A8JITErrorO16errorDescriptionSSSgvg",
+                "moduleName": "StikJIT",
+                "accessorKind": "get"
+              }
+            ]
+          },
+          {
+            "kind": "Function",
+            "name": "==",
+            "printedName": "==(_:_:)",
+            "children": [
+              {
+                "kind": "TypeNominal",
+                "name": "Bool",
+                "printedName": "Swift.Bool",
+                "usr": "s:Sb"
+              },
+              {
+                "kind": "TypeNominal",
+                "name": "StikJITError",
+                "printedName": "StikJIT.StikJITError",
+                "usr": "s:7StikJIT0A8JITErrorO"
+              },
+              {
+                "kind": "TypeNominal",
+                "name": "StikJITError",
+                "printedName": "StikJIT.StikJITError",
+                "usr": "s:7StikJIT0A8JITErrorO"
+              }
+            ],
+            "declKind": "Func",
+            "usr": "s:7StikJIT0A8JITErrorO2eeoiySbAC_ACtFZ",
+            "mangledName": "$s7StikJIT0A8JITErrorO2eeoiySbAC_ACtFZ",
+            "moduleName": "StikJIT",
+            "static": true,
+            "implicit": true,
+            "funcSelfKind": "NonMutating"
+          },
+          {
+            "kind": "Var",
+            "name": "hashValue",
+            "printedName": "hashValue",
+            "children": [
+              {
+                "kind": "TypeNominal",
+                "name": "Int",
+                "printedName": "Swift.Int",
+                "usr": "s:Si"
+              }
+            ],
+            "declKind": "Var",
+            "usr": "s:7StikJIT0A8JITErrorO9hashValueSivp",
+            "mangledName": "$s7StikJIT0A8JITErrorO9hashValueSivp",
+            "moduleName": "StikJIT",
+            "implicit": true,
+            "accessors": [
+              {
+                "kind": "Accessor",
+                "name": "Get",
+                "printedName": "Get()",
+                "children": [
+                  {
+                    "kind": "TypeNominal",
+                    "name": "Int",
+                    "printedName": "Swift.Int",
+                    "usr": "s:Si"
+                  }
+                ],
+                "declKind": "Accessor",
+                "usr": "s:7StikJIT0A8JITErrorO9hashValueSivg",
+                "mangledName": "$s7StikJIT0A8JITErrorO9hashValueSivg",
+                "moduleName": "StikJIT",
+                "implicit": true,
+                "accessorKind": "get"
+              }
+            ]
+          },
+          {
+            "kind": "Function",
+            "name": "hash",
+            "printedName": "hash(into:)",
+            "children": [
+              {
+                "kind": "TypeNominal",
+                "name": "Void",
+                "printedName": "()"
+              },
+              {
+                "kind": "TypeNominal",
+                "name": "Hasher",
+                "printedName": "Swift.Hasher",
+                "paramValueOwnership": "InOut",
+                "usr": "s:s6HasherV"
+              }
+            ],
+            "declKind": "Func",
+            "usr": "s:7StikJIT0A8JITErrorO4hash4intoys6HasherVz_tF",
+            "mangledName": "$s7StikJIT0A8JITErrorO4hash4intoys6HasherVz_tF",
+            "moduleName": "StikJIT",
+            "implicit": true,
+            "funcSelfKind": "NonMutating"
+          }
+        ],
+        "declKind": "Enum",
+        "usr": "s:7StikJIT0A8JITErrorO",
+        "mangledName": "$s7StikJIT0A8JITErrorO",
+        "moduleName": "StikJIT",
+        "declAttributes": [
+          "AccessControl"
+        ],
+        "conformances": [
+          {
+            "kind": "Conformance",
+            "name": "Copyable",
+            "printedName": "Copyable",
+            "usr": "s:s8CopyableP",
+            "mangledName": "$ss8CopyableP"
+          },
+          {
+            "kind": "Conformance",
+            "name": "Escapable",
+            "printedName": "Escapable",
+            "usr": "s:s9EscapableP",
+            "mangledName": "$ss9EscapableP"
+          },
+          {
+            "kind": "Conformance",
+            "name": "Equatable",
+            "printedName": "Equatable",
+            "usr": "s:SQ",
+            "mangledName": "$sSQ"
+          },
+          {
+            "kind": "Conformance",
+            "name": "Hashable",
+            "printedName": "Hashable",
+            "usr": "s:SH",
+            "mangledName": "$sSH"
+          },
+          {
+            "kind": "Conformance",
+            "name": "Error",
+            "printedName": "Error",
+            "usr": "s:s5ErrorP",
+            "mangledName": "$ss5ErrorP"
+          },
+          {
+            "kind": "Conformance",
+            "name": "LocalizedError",
+            "printedName": "LocalizedError",
+            "usr": "s:10Foundation14LocalizedErrorP",
+            "mangledName": "$s10Foundation14LocalizedErrorP"
+          },
+          {
+            "kind": "Conformance",
+            "name": "Sendable",
+            "printedName": "Sendable",
+            "usr": "s:s8SendableP",
+            "mangledName": "$ss8SendableP"
+          },
+          {
+            "kind": "Conformance",
+            "name": "SendableMetatype",
+            "printedName": "SendableMetatype",
+            "usr": "s:s16SendableMetatypeP",
+            "mangledName": "$ss16SendableMetatypeP"
+          }
+        ]
+      },
+      {
+        "kind": "TypeDecl",
+        "name": "StikJIT",
+        "printedName": "StikJIT",
+        "children": [
+          {
+            "kind": "TypeDecl",
+            "name": "Script",
+            "printedName": "Script",
+            "children": [
+              {
+                "kind": "Var",
+                "name": "universal",
+                "printedName": "universal",
+                "children": [
+                  {
+                    "kind": "TypeFunc",
+                    "name": "Function",
+                    "printedName": "(StikJIT.StikJIT.Script.Type) -> StikJIT.StikJIT.Script",
+                    "children": [
+                      {
+                        "kind": "TypeNominal",
+                        "name": "Script",
+                        "printedName": "StikJIT.StikJIT.Script",
+                        "usr": "s:7StikJITAAO6ScriptO"
+                      },
+                      {
+                        "kind": "TypeNominal",
+                        "name": "Metatype",
+                        "printedName": "StikJIT.StikJIT.Script.Type",
+                        "children": [
+                          {
+                            "kind": "TypeNominal",
+                            "name": "Script",
+                            "printedName": "StikJIT.StikJIT.Script",
+                            "usr": "s:7StikJITAAO6ScriptO"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ],
+                "declKind": "EnumElement",
+                "usr": "s:7StikJITAAO6ScriptO9universalyA2DmF",
+                "mangledName": "$s7StikJITAAO6ScriptO9universalyA2DmF",
+                "moduleName": "StikJIT"
+              },
+              {
+                "kind": "Var",
+                "name": "legacy",
+                "printedName": "legacy",
+                "children": [
+                  {
+                    "kind": "TypeFunc",
+                    "name": "Function",
+                    "printedName": "(StikJIT.StikJIT.Script.Type) -> StikJIT.StikJIT.Script",
+                    "children": [
+                      {
+                        "kind": "TypeNominal",
+                        "name": "Script",
+                        "printedName": "StikJIT.StikJIT.Script",
+                        "usr": "s:7StikJITAAO6ScriptO"
+                      },
+                      {
+                        "kind": "TypeNominal",
+                        "name": "Metatype",
+                        "printedName": "StikJIT.StikJIT.Script.Type",
+                        "children": [
+                          {
+                            "kind": "TypeNominal",
+                            "name": "Script",
+                            "printedName": "StikJIT.StikJIT.Script",
+                            "usr": "s:7StikJITAAO6ScriptO"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ],
+                "declKind": "EnumElement",
+                "usr": "s:7StikJITAAO6ScriptO6legacyyA2DmF",
+                "mangledName": "$s7StikJITAAO6ScriptO6legacyyA2DmF",
+                "moduleName": "StikJIT"
+              },
+              {
+                "kind": "Var",
+                "name": "custom",
+                "printedName": "custom",
+                "children": [
+                  {
+                    "kind": "TypeFunc",
+                    "name": "Function",
+                    "printedName": "(StikJIT.StikJIT.Script.Type) -> (Foundation.URL) -> StikJIT.StikJIT.Script",
+                    "children": [
+                      {
+                        "kind": "TypeFunc",
+                        "name": "Function",
+                        "printedName": "(Foundation.URL) -> StikJIT.StikJIT.Script",
+                        "children": [
+                          {
+                            "kind": "TypeNominal",
+                            "name": "Script",
+                            "printedName": "StikJIT.StikJIT.Script",
+                            "usr": "s:7StikJITAAO6ScriptO"
+                          },
+                          {
+                            "kind": "TypeNominal",
+                            "name": "URL",
+                            "printedName": "Foundation.URL",
+                            "usr": "s:10Foundation3URLV"
+                          }
+                        ]
+                      },
+                      {
+                        "kind": "TypeNominal",
+                        "name": "Metatype",
+                        "printedName": "StikJIT.StikJIT.Script.Type",
+                        "children": [
+                          {
+                            "kind": "TypeNominal",
+                            "name": "Script",
+                            "printedName": "StikJIT.StikJIT.Script",
+                            "usr": "s:7StikJITAAO6ScriptO"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ],
+                "declKind": "EnumElement",
+                "usr": "s:7StikJITAAO6ScriptO6customyAD10Foundation3URLVcADmF",
+                "mangledName": "$s7StikJITAAO6ScriptO6customyAD10Foundation3URLVcADmF",
+                "moduleName": "StikJIT"
+              },
+              {
+                "kind": "Var",
+                "name": "customBase64",
+                "printedName": "customBase64",
+                "children": [
+                  {
+                    "kind": "TypeFunc",
+                    "name": "Function",
+                    "printedName": "(StikJIT.StikJIT.Script.Type) -> (Swift.String) -> StikJIT.StikJIT.Script",
+                    "children": [
+                      {
+                        "kind": "TypeFunc",
+                        "name": "Function",
+                        "printedName": "(Swift.String) -> StikJIT.StikJIT.Script",
+                        "children": [
+                          {
+                            "kind": "TypeNominal",
+                            "name": "Script",
+                            "printedName": "StikJIT.StikJIT.Script",
+                            "usr": "s:7StikJITAAO6ScriptO"
+                          },
+                          {
+                            "kind": "TypeNominal",
+                            "name": "String",
+                            "printedName": "Swift.String",
+                            "usr": "s:SS"
+                          }
+                        ]
+                      },
+                      {
+                        "kind": "TypeNominal",
+                        "name": "Metatype",
+                        "printedName": "StikJIT.StikJIT.Script.Type",
+                        "children": [
+                          {
+                            "kind": "TypeNominal",
+                            "name": "Script",
+                            "printedName": "StikJIT.StikJIT.Script",
+                            "usr": "s:7StikJITAAO6ScriptO"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ],
+                "declKind": "EnumElement",
+                "usr": "s:7StikJITAAO6ScriptO12customBase64yADSScADmF",
+                "mangledName": "$s7StikJITAAO6ScriptO12customBase64yADSScADmF",
+                "moduleName": "StikJIT"
+              }
+            ],
+            "declKind": "Enum",
+            "usr": "s:7StikJITAAO6ScriptO",
+            "mangledName": "$s7StikJITAAO6ScriptO",
+            "moduleName": "StikJIT",
+            "declAttributes": [
+              "AccessControl"
+            ],
+            "conformances": [
+              {
+                "kind": "Conformance",
+                "name": "Copyable",
+                "printedName": "Copyable",
+                "usr": "s:s8CopyableP",
+                "mangledName": "$ss8CopyableP"
+              },
+              {
+                "kind": "Conformance",
+                "name": "Escapable",
+                "printedName": "Escapable",
+                "usr": "s:s9EscapableP",
+                "mangledName": "$ss9EscapableP"
+              },
+              {
+                "kind": "Conformance",
+                "name": "Sendable",
+                "printedName": "Sendable",
+                "usr": "s:s8SendableP",
+                "mangledName": "$ss8SendableP"
+              },
+              {
+                "kind": "Conformance",
+                "name": "SendableMetatype",
+                "printedName": "SendableMetatype",
+                "usr": "s:s16SendableMetatypeP",
+                "mangledName": "$ss16SendableMetatypeP"
+              }
+            ]
+          },
+          {
+            "kind": "TypeDecl",
+            "name": "Configuration",
+            "printedName": "Configuration",
+            "children": [
+              {
+                "kind": "Var",
+                "name": "deviceAddress",
+                "printedName": "deviceAddress",
+                "children": [
+                  {
+                    "kind": "TypeNominal",
+                    "name": "String",
+                    "printedName": "Swift.String",
+                    "usr": "s:SS"
+                  }
+                ],
+                "declKind": "Var",
+                "usr": "s:7StikJITAAO13ConfigurationV13deviceAddressSSvp",
+                "mangledName": "$s7StikJITAAO13ConfigurationV13deviceAddressSSvp",
+                "moduleName": "StikJIT",
+                "declAttributes": [
+                  "HasStorage",
+                  "AccessControl"
+                ],
+                "hasStorage": true,
+                "accessors": [
+                  {
+                    "kind": "Accessor",
+                    "name": "Get",
+                    "printedName": "Get()",
+                    "children": [
+                      {
+                        "kind": "TypeNominal",
+                        "name": "String",
+                        "printedName": "Swift.String",
+                        "usr": "s:SS"
+                      }
+                    ],
+                    "declKind": "Accessor",
+                    "usr": "s:7StikJITAAO13ConfigurationV13deviceAddressSSvg",
+                    "mangledName": "$s7StikJITAAO13ConfigurationV13deviceAddressSSvg",
+                    "moduleName": "StikJIT",
+                    "implicit": true,
+                    "accessorKind": "get"
+                  },
+                  {
+                    "kind": "Accessor",
+                    "name": "Set",
+                    "printedName": "Set()",
+                    "children": [
+                      {
+                        "kind": "TypeNominal",
+                        "name": "Void",
+                        "printedName": "()"
+                      },
+                      {
+                        "kind": "TypeNominal",
+                        "name": "String",
+                        "printedName": "Swift.String",
+                        "usr": "s:SS"
+                      }
+                    ],
+                    "declKind": "Accessor",
+                    "usr": "s:7StikJITAAO13ConfigurationV13deviceAddressSSvs",
+                    "mangledName": "$s7StikJITAAO13ConfigurationV13deviceAddressSSvs",
+                    "moduleName": "StikJIT",
+                    "implicit": true,
+                    "accessorKind": "set"
+                  },
+                  {
+                    "kind": "Accessor",
+                    "name": "Modify",
+                    "printedName": "Modify()",
+                    "children": [
+                      {
+                        "kind": "TypeNominal",
+                        "name": "Void",
+                        "printedName": "()"
+                      }
+                    ],
+                    "declKind": "Accessor",
+                    "usr": "s:7StikJITAAO13ConfigurationV13deviceAddressSSvM",
+                    "mangledName": "$s7StikJITAAO13ConfigurationV13deviceAddressSSvM",
+                    "moduleName": "StikJIT",
+                    "implicit": true,
+                    "accessorKind": "_modify"
+                  }
+                ]
+              },
+              {
+                "kind": "Var",
+                "name": "rsdPort",
+                "printedName": "rsdPort",
+                "children": [
+                  {
+                    "kind": "TypeNominal",
+                    "name": "UInt16",
+                    "printedName": "Swift.UInt16",
+                    "usr": "s:s6UInt16V"
+                  }
+                ],
+                "declKind": "Var",
+                "usr": "s:7StikJITAAO13ConfigurationV7rsdPorts6UInt16Vvp",
+                "mangledName": "$s7StikJITAAO13ConfigurationV7rsdPorts6UInt16Vvp",
+                "moduleName": "StikJIT",
+                "declAttributes": [
+                  "HasStorage",
+                  "AccessControl"
+                ],
+                "hasStorage": true,
+                "accessors": [
+                  {
+                    "kind": "Accessor",
+                    "name": "Get",
+                    "printedName": "Get()",
+                    "children": [
+                      {
+                        "kind": "TypeNominal",
+                        "name": "UInt16",
+                        "printedName": "Swift.UInt16",
+                        "usr": "s:s6UInt16V"
+                      }
+                    ],
+                    "declKind": "Accessor",
+                    "usr": "s:7StikJITAAO13ConfigurationV7rsdPorts6UInt16Vvg",
+                    "mangledName": "$s7StikJITAAO13ConfigurationV7rsdPorts6UInt16Vvg",
+                    "moduleName": "StikJIT",
+                    "implicit": true,
+                    "accessorKind": "get"
+                  },
+                  {
+                    "kind": "Accessor",
+                    "name": "Set",
+                    "printedName": "Set()",
+                    "children": [
+                      {
+                        "kind": "TypeNominal",
+                        "name": "Void",
+                        "printedName": "()"
+                      },
+                      {
+                        "kind": "TypeNominal",
+                        "name": "UInt16",
+                        "printedName": "Swift.UInt16",
+                        "usr": "s:s6UInt16V"
+                      }
+                    ],
+                    "declKind": "Accessor",
+                    "usr": "s:7StikJITAAO13ConfigurationV7rsdPorts6UInt16Vvs",
+                    "mangledName": "$s7StikJITAAO13ConfigurationV7rsdPorts6UInt16Vvs",
+                    "moduleName": "StikJIT",
+                    "implicit": true,
+                    "accessorKind": "set"
+                  },
+                  {
+                    "kind": "Accessor",
+                    "name": "Modify",
+                    "printedName": "Modify()",
+                    "children": [
+                      {
+                        "kind": "TypeNominal",
+                        "name": "Void",
+                        "printedName": "()"
+                      }
+                    ],
+                    "declKind": "Accessor",
+                    "usr": "s:7StikJITAAO13ConfigurationV7rsdPorts6UInt16VvM",
+                    "mangledName": "$s7StikJITAAO13ConfigurationV7rsdPorts6UInt16VvM",
+                    "moduleName": "StikJIT",
+                    "implicit": true,
+                    "accessorKind": "_modify"
+                  }
+                ]
+              },
+              {
+                "kind": "Var",
+                "name": "automaticallyDiscoverRSDPort",
+                "printedName": "automaticallyDiscoverRSDPort",
+                "children": [
+                  {
+                    "kind": "TypeNominal",
+                    "name": "Bool",
+                    "printedName": "Swift.Bool",
+                    "usr": "s:Sb"
+                  }
+                ],
+                "declKind": "Var",
+                "usr": "s:7StikJITAAO13ConfigurationV28automaticallyDiscoverRSDPortSbvp",
+                "mangledName": "$s7StikJITAAO13ConfigurationV28automaticallyDiscoverRSDPortSbvp",
+                "moduleName": "StikJIT",
+                "declAttributes": [
+                  "HasStorage",
+                  "AccessControl"
+                ],
+                "hasStorage": true,
+                "accessors": [
+                  {
+                    "kind": "Accessor",
+                    "name": "Get",
+                    "printedName": "Get()",
+                    "children": [
+                      {
+                        "kind": "TypeNominal",
+                        "name": "Bool",
+                        "printedName": "Swift.Bool",
+                        "usr": "s:Sb"
+                      }
+                    ],
+                    "declKind": "Accessor",
+                    "usr": "s:7StikJITAAO13ConfigurationV28automaticallyDiscoverRSDPortSbvg",
+                    "mangledName": "$s7StikJITAAO13ConfigurationV28automaticallyDiscoverRSDPortSbvg",
+                    "moduleName": "StikJIT",
+                    "implicit": true,
+                    "accessorKind": "get"
+                  },
+                  {
+                    "kind": "Accessor",
+                    "name": "Set",
+                    "printedName": "Set()",
+                    "children": [
+                      {
+                        "kind": "TypeNominal",
+                        "name": "Void",
+                        "printedName": "()"
+                      },
+                      {
+                        "kind": "TypeNominal",
+                        "name": "Bool",
+                        "printedName": "Swift.Bool",
+                        "usr": "s:Sb"
+                      }
+                    ],
+                    "declKind": "Accessor",
+                    "usr": "s:7StikJITAAO13ConfigurationV28automaticallyDiscoverRSDPortSbvs",
+                    "mangledName": "$s7StikJITAAO13ConfigurationV28automaticallyDiscoverRSDPortSbvs",
+                    "moduleName": "StikJIT",
+                    "implicit": true,
+                    "accessorKind": "set"
+                  },
+                  {
+                    "kind": "Accessor",
+                    "name": "Modify",
+                    "printedName": "Modify()",
+                    "children": [
+                      {
+                        "kind": "TypeNominal",
+                        "name": "Void",
+                        "printedName": "()"
+                      }
+                    ],
+                    "declKind": "Accessor",
+                    "usr": "s:7StikJITAAO13ConfigurationV28automaticallyDiscoverRSDPortSbvM",
+                    "mangledName": "$s7StikJITAAO13ConfigurationV28automaticallyDiscoverRSDPortSbvM",
+                    "moduleName": "StikJIT",
+                    "implicit": true,
+                    "accessorKind": "_modify"
+                  }
+                ]
+              },
+              {
+                "kind": "Var",
+                "name": "connectionTimeout",
+                "printedName": "connectionTimeout",
+                "children": [
+                  {
+                    "kind": "TypeNominal",
+                    "name": "Double",
+                    "printedName": "Swift.Double",
+                    "usr": "s:Sd"
+                  }
+                ],
+                "declKind": "Var",
+                "usr": "s:7StikJITAAO13ConfigurationV17connectionTimeoutSdvp",
+                "mangledName": "$s7StikJITAAO13ConfigurationV17connectionTimeoutSdvp",
+                "moduleName": "StikJIT",
+                "declAttributes": [
+                  "HasStorage",
+                  "AccessControl"
+                ],
+                "hasStorage": true,
+                "accessors": [
+                  {
+                    "kind": "Accessor",
+                    "name": "Get",
+                    "printedName": "Get()",
+                    "children": [
+                      {
+                        "kind": "TypeNominal",
+                        "name": "Double",
+                        "printedName": "Swift.Double",
+                        "usr": "s:Sd"
+                      }
+                    ],
+                    "declKind": "Accessor",
+                    "usr": "s:7StikJITAAO13ConfigurationV17connectionTimeoutSdvg",
+                    "mangledName": "$s7StikJITAAO13ConfigurationV17connectionTimeoutSdvg",
+                    "moduleName": "StikJIT",
+                    "implicit": true,
+                    "accessorKind": "get"
+                  },
+                  {
+                    "kind": "Accessor",
+                    "name": "Set",
+                    "printedName": "Set()",
+                    "children": [
+                      {
+                        "kind": "TypeNominal",
+                        "name": "Void",
+                        "printedName": "()"
+                      },
+                      {
+                        "kind": "TypeNominal",
+                        "name": "Double",
+                        "printedName": "Swift.Double",
+                        "usr": "s:Sd"
+                      }
+                    ],
+                    "declKind": "Accessor",
+                    "usr": "s:7StikJITAAO13ConfigurationV17connectionTimeoutSdvs",
+                    "mangledName": "$s7StikJITAAO13ConfigurationV17connectionTimeoutSdvs",
+                    "moduleName": "StikJIT",
+                    "implicit": true,
+                    "accessorKind": "set"
+                  },
+                  {
+                    "kind": "Accessor",
+                    "name": "Modify",
+                    "printedName": "Modify()",
+                    "children": [
+                      {
+                        "kind": "TypeNominal",
+                        "name": "Void",
+                        "printedName": "()"
+                      }
+                    ],
+                    "declKind": "Accessor",
+                    "usr": "s:7StikJITAAO13ConfigurationV17connectionTimeoutSdvM",
+                    "mangledName": "$s7StikJITAAO13ConfigurationV17connectionTimeoutSdvM",
+                    "moduleName": "StikJIT",
+                    "implicit": true,
+                    "accessorKind": "_modify"
+                  }
+                ]
+              },
+              {
+                "kind": "Constructor",
+                "name": "init",
+                "printedName": "init(deviceAddress:rsdPort:automaticallyDiscoverRSDPort:connectionTimeout:)",
+                "children": [
+                  {
+                    "kind": "TypeNominal",
+                    "name": "Configuration",
+                    "printedName": "StikJIT.StikJIT.Configuration",
+                    "usr": "s:7StikJITAAO13ConfigurationV"
+                  },
+                  {
+                    "kind": "TypeNominal",
+                    "name": "String",
+                    "printedName": "Swift.String",
+                    "hasDefaultArg": true,
+                    "usr": "s:SS"
+                  },
+                  {
+                    "kind": "TypeNominal",
+                    "name": "UInt16",
+                    "printedName": "Swift.UInt16",
+                    "hasDefaultArg": true,
+                    "usr": "s:s6UInt16V"
+                  },
+                  {
+                    "kind": "TypeNominal",
+                    "name": "Optional",
+                    "printedName": "Swift.Bool?",
+                    "children": [
+                      {
+                        "kind": "TypeNominal",
+                        "name": "Bool",
+                        "printedName": "Swift.Bool",
+                        "usr": "s:Sb"
+                      }
+                    ],
+                    "hasDefaultArg": true,
+                    "usr": "s:Sq"
+                  },
+                  {
+                    "kind": "TypeNominal",
+                    "name": "Double",
+                    "printedName": "Swift.Double",
+                    "hasDefaultArg": true,
+                    "usr": "s:Sd"
+                  }
+                ],
+                "declKind": "Constructor",
+                "usr": "s:7StikJITAAO13ConfigurationV13deviceAddress7rsdPort28automaticallyDiscoverRSDPort17connectionTimeoutADSS_s6UInt16VSbSgSdtcfc",
+                "mangledName": "$s7StikJITAAO13ConfigurationV13deviceAddress7rsdPort28automaticallyDiscoverRSDPort17connectionTimeoutADSS_s6UInt16VSbSgSdtcfc",
+                "moduleName": "StikJIT",
+                "declAttributes": [
+                  "AccessControl"
+                ],
+                "init_kind": "Designated"
+              },
+              {
+                "kind": "Var",
+                "name": "default",
+                "printedName": "default",
+                "children": [
+                  {
+                    "kind": "TypeNominal",
+                    "name": "Configuration",
+                    "printedName": "StikJIT.StikJIT.Configuration",
+                    "usr": "s:7StikJITAAO13ConfigurationV"
+                  }
+                ],
+                "declKind": "Var",
+                "usr": "s:7StikJITAAO13ConfigurationV7defaultADvpZ",
+                "mangledName": "$s7StikJITAAO13ConfigurationV7defaultADvpZ",
+                "moduleName": "StikJIT",
+                "static": true,
+                "declAttributes": [
+                  "AccessControl"
+                ],
+                "accessors": [
+                  {
+                    "kind": "Accessor",
+                    "name": "Get",
+                    "printedName": "Get()",
+                    "children": [
+                      {
+                        "kind": "TypeNominal",
+                        "name": "Configuration",
+                        "printedName": "StikJIT.StikJIT.Configuration",
+                        "usr": "s:7StikJITAAO13ConfigurationV"
+                      }
+                    ],
+                    "declKind": "Accessor",
+                    "usr": "s:7StikJITAAO13ConfigurationV7defaultADvgZ",
+                    "mangledName": "$s7StikJITAAO13ConfigurationV7defaultADvgZ",
+                    "moduleName": "StikJIT",
+                    "static": true,
+                    "accessorKind": "get"
+                  }
+                ]
+              }
+            ],
+            "declKind": "Struct",
+            "usr": "s:7StikJITAAO13ConfigurationV",
+            "mangledName": "$s7StikJITAAO13ConfigurationV",
+            "moduleName": "StikJIT",
+            "declAttributes": [
+              "AccessControl"
+            ],
+            "conformances": [
+              {
+                "kind": "Conformance",
+                "name": "Copyable",
+                "printedName": "Copyable",
+                "usr": "s:s8CopyableP",
+                "mangledName": "$ss8CopyableP"
+              },
+              {
+                "kind": "Conformance",
+                "name": "Escapable",
+                "printedName": "Escapable",
+                "usr": "s:s9EscapableP",
+                "mangledName": "$ss9EscapableP"
+              },
+              {
+                "kind": "Conformance",
+                "name": "Sendable",
+                "printedName": "Sendable",
+                "usr": "s:s8SendableP",
+                "mangledName": "$ss8SendableP"
+              },
+              {
+                "kind": "Conformance",
+                "name": "SendableMetatype",
+                "printedName": "SendableMetatype",
+                "usr": "s:s16SendableMetatypeP",
+                "mangledName": "$ss16SendableMetatypeP"
+              }
+            ]
+          },
+          {
+            "kind": "TypeDecl",
+            "name": "PreparationStage",
+            "printedName": "PreparationStage",
+            "children": [
+              {
+                "kind": "Var",
+                "name": "checkingReachability",
+                "printedName": "checkingReachability",
+                "children": [
+                  {
+                    "kind": "TypeFunc",
+                    "name": "Function",
+                    "printedName": "(StikJIT.StikJIT.PreparationStage.Type) -> StikJIT.StikJIT.PreparationStage",
+                    "children": [
+                      {
+                        "kind": "TypeNominal",
+                        "name": "PreparationStage",
+                        "printedName": "StikJIT.StikJIT.PreparationStage",
+                        "usr": "s:7StikJITAAO16PreparationStageO"
+                      },
+                      {
+                        "kind": "TypeNominal",
+                        "name": "Metatype",
+                        "printedName": "StikJIT.StikJIT.PreparationStage.Type",
+                        "children": [
+                          {
+                            "kind": "TypeNominal",
+                            "name": "PreparationStage",
+                            "printedName": "StikJIT.StikJIT.PreparationStage",
+                            "usr": "s:7StikJITAAO16PreparationStageO"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ],
+                "declKind": "EnumElement",
+                "usr": "s:7StikJITAAO16PreparationStageO20checkingReachabilityyA2DmF",
+                "mangledName": "$s7StikJITAAO16PreparationStageO20checkingReachabilityyA2DmF",
+                "moduleName": "StikJIT"
+              },
+              {
+                "kind": "Var",
+                "name": "checkingDDI",
+                "printedName": "checkingDDI",
+                "children": [
+                  {
+                    "kind": "TypeFunc",
+                    "name": "Function",
+                    "printedName": "(StikJIT.StikJIT.PreparationStage.Type) -> StikJIT.StikJIT.PreparationStage",
+                    "children": [
+                      {
+                        "kind": "TypeNominal",
+                        "name": "PreparationStage",
+                        "printedName": "StikJIT.StikJIT.PreparationStage",
+                        "usr": "s:7StikJITAAO16PreparationStageO"
+                      },
+                      {
+                        "kind": "TypeNominal",
+                        "name": "Metatype",
+                        "printedName": "StikJIT.StikJIT.PreparationStage.Type",
+                        "children": [
+                          {
+                            "kind": "TypeNominal",
+                            "name": "PreparationStage",
+                            "printedName": "StikJIT.StikJIT.PreparationStage",
+                            "usr": "s:7StikJITAAO16PreparationStageO"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ],
+                "declKind": "EnumElement",
+                "usr": "s:7StikJITAAO16PreparationStageO11checkingDDIyA2DmF",
+                "mangledName": "$s7StikJITAAO16PreparationStageO11checkingDDIyA2DmF",
+                "moduleName": "StikJIT"
+              },
+              {
+                "kind": "Var",
+                "name": "downloadingDDI",
+                "printedName": "downloadingDDI",
+                "children": [
+                  {
+                    "kind": "TypeFunc",
+                    "name": "Function",
+                    "printedName": "(StikJIT.StikJIT.PreparationStage.Type) -> (Swift.Double, Swift.String) -> StikJIT.StikJIT.PreparationStage",
+                    "children": [
+                      {
+                        "kind": "TypeFunc",
+                        "name": "Function",
+                        "printedName": "(Swift.Double, Swift.String) -> StikJIT.StikJIT.PreparationStage",
+                        "children": [
+                          {
+                            "kind": "TypeNominal",
+                            "name": "PreparationStage",
+                            "printedName": "StikJIT.StikJIT.PreparationStage",
+                            "usr": "s:7StikJITAAO16PreparationStageO"
+                          },
+                          {
+                            "kind": "TypeNominal",
+                            "name": "Tuple",
+                            "printedName": "(fraction: Swift.Double, status: Swift.String)",
+                            "children": [
+                              {
+                                "kind": "TypeNominal",
+                                "name": "Double",
+                                "printedName": "Swift.Double",
+                                "usr": "s:Sd"
+                              },
+                              {
+                                "kind": "TypeNominal",
+                                "name": "String",
+                                "printedName": "Swift.String",
+                                "usr": "s:SS"
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "kind": "TypeNominal",
+                        "name": "Metatype",
+                        "printedName": "StikJIT.StikJIT.PreparationStage.Type",
+                        "children": [
+                          {
+                            "kind": "TypeNominal",
+                            "name": "PreparationStage",
+                            "printedName": "StikJIT.StikJIT.PreparationStage",
+                            "usr": "s:7StikJITAAO16PreparationStageO"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ],
+                "declKind": "EnumElement",
+                "usr": "s:7StikJITAAO16PreparationStageO14downloadingDDIyADSd_SStcADmF",
+                "mangledName": "$s7StikJITAAO16PreparationStageO14downloadingDDIyADSd_SStcADmF",
+                "moduleName": "StikJIT"
+              },
+              {
+                "kind": "Var",
+                "name": "mountingDDI",
+                "printedName": "mountingDDI",
+                "children": [
+                  {
+                    "kind": "TypeFunc",
+                    "name": "Function",
+                    "printedName": "(StikJIT.StikJIT.PreparationStage.Type) -> (Swift.Double) -> StikJIT.StikJIT.PreparationStage",
+                    "children": [
+                      {
+                        "kind": "TypeFunc",
+                        "name": "Function",
+                        "printedName": "(Swift.Double) -> StikJIT.StikJIT.PreparationStage",
+                        "children": [
+                          {
+                            "kind": "TypeNominal",
+                            "name": "PreparationStage",
+                            "printedName": "StikJIT.StikJIT.PreparationStage",
+                            "usr": "s:7StikJITAAO16PreparationStageO"
+                          },
+                          {
+                            "kind": "TypeNominal",
+                            "name": "Tuple",
+                            "printedName": "(fraction: Swift.Double)",
+                            "children": [
+                              {
+                                "kind": "TypeNominal",
+                                "name": "Double",
+                                "printedName": "Swift.Double",
+                                "usr": "s:Sd"
+                              }
+                            ]
+                          }
+                        ]
+                      },
+                      {
+                        "kind": "TypeNominal",
+                        "name": "Metatype",
+                        "printedName": "StikJIT.StikJIT.PreparationStage.Type",
+                        "children": [
+                          {
+                            "kind": "TypeNominal",
+                            "name": "PreparationStage",
+                            "printedName": "StikJIT.StikJIT.PreparationStage",
+                            "usr": "s:7StikJITAAO16PreparationStageO"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ],
+                "declKind": "EnumElement",
+                "usr": "s:7StikJITAAO16PreparationStageO11mountingDDIyADSd_tcADmF",
+                "mangledName": "$s7StikJITAAO16PreparationStageO11mountingDDIyADSd_tcADmF",
+                "moduleName": "StikJIT"
+              },
+              {
+                "kind": "Var",
+                "name": "verifyingDDI",
+                "printedName": "verifyingDDI",
+                "children": [
+                  {
+                    "kind": "TypeFunc",
+                    "name": "Function",
+                    "printedName": "(StikJIT.StikJIT.PreparationStage.Type) -> StikJIT.StikJIT.PreparationStage",
+                    "children": [
+                      {
+                        "kind": "TypeNominal",
+                        "name": "PreparationStage",
+                        "printedName": "StikJIT.StikJIT.PreparationStage",
+                        "usr": "s:7StikJITAAO16PreparationStageO"
+                      },
+                      {
+                        "kind": "TypeNominal",
+                        "name": "Metatype",
+                        "printedName": "StikJIT.StikJIT.PreparationStage.Type",
+                        "children": [
+                          {
+                            "kind": "TypeNominal",
+                            "name": "PreparationStage",
+                            "printedName": "StikJIT.StikJIT.PreparationStage",
+                            "usr": "s:7StikJITAAO16PreparationStageO"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ],
+                "declKind": "EnumElement",
+                "usr": "s:7StikJITAAO16PreparationStageO12verifyingDDIyA2DmF",
+                "mangledName": "$s7StikJITAAO16PreparationStageO12verifyingDDIyA2DmF",
+                "moduleName": "StikJIT"
+              },
+              {
+                "kind": "Var",
+                "name": "ready",
+                "printedName": "ready",
+                "children": [
+                  {
+                    "kind": "TypeFunc",
+                    "name": "Function",
+                    "printedName": "(StikJIT.StikJIT.PreparationStage.Type) -> StikJIT.StikJIT.PreparationStage",
+                    "children": [
+                      {
+                        "kind": "TypeNominal",
+                        "name": "PreparationStage",
+                        "printedName": "StikJIT.StikJIT.PreparationStage",
+                        "usr": "s:7StikJITAAO16PreparationStageO"
+                      },
+                      {
+                        "kind": "TypeNominal",
+                        "name": "Metatype",
+                        "printedName": "StikJIT.StikJIT.PreparationStage.Type",
+                        "children": [
+                          {
+                            "kind": "TypeNominal",
+                            "name": "PreparationStage",
+                            "printedName": "StikJIT.StikJIT.PreparationStage",
+                            "usr": "s:7StikJITAAO16PreparationStageO"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ],
+                "declKind": "EnumElement",
+                "usr": "s:7StikJITAAO16PreparationStageO5readyyA2DmF",
+                "mangledName": "$s7StikJITAAO16PreparationStageO5readyyA2DmF",
+                "moduleName": "StikJIT"
+              }
+            ],
+            "declKind": "Enum",
+            "usr": "s:7StikJITAAO16PreparationStageO",
+            "mangledName": "$s7StikJITAAO16PreparationStageO",
+            "moduleName": "StikJIT",
+            "declAttributes": [
+              "AccessControl"
+            ],
+            "conformances": [
+              {
+                "kind": "Conformance",
+                "name": "Copyable",
+                "printedName": "Copyable",
+                "usr": "s:s8CopyableP",
+                "mangledName": "$ss8CopyableP"
+              },
+              {
+                "kind": "Conformance",
+                "name": "Escapable",
+                "printedName": "Escapable",
+                "usr": "s:s9EscapableP",
+                "mangledName": "$ss9EscapableP"
+              },
+              {
+                "kind": "Conformance",
+                "name": "Sendable",
+                "printedName": "Sendable",
+                "usr": "s:s8SendableP",
+                "mangledName": "$ss8SendableP"
+              },
+              {
+                "kind": "Conformance",
+                "name": "SendableMetatype",
+                "printedName": "SendableMetatype",
+                "usr": "s:s16SendableMetatypeP",
+                "mangledName": "$ss16SendableMetatypeP"
+              }
+            ]
+          },
+          {
+            "kind": "Function",
+            "name": "enableJIT",
+            "printedName": "enableJIT(targetPID:pairingFile:ddiPaths:configuration:script:forceScript:preparationProgress:progress:)",
+            "children": [
+              {
+                "kind": "TypeNominal",
+                "name": "Void",
+                "printedName": "()"
+              },
+              {
+                "kind": "TypeNominal",
+                "name": "Int32",
+                "printedName": "Swift.Int32",
+                "usr": "s:s5Int32V"
+              },
+              {
+                "kind": "TypeNominal",
+                "name": "URL",
+                "printedName": "Foundation.URL",
+                "usr": "s:10Foundation3URLV"
+              },
+              {
+                "kind": "TypeNominal",
+                "name": "DDIPaths",
+                "printedName": "StikJIT.DDIPaths",
+                "usr": "s:7StikJIT8DDIPathsV"
+              },
+              {
+                "kind": "TypeNominal",
+                "name": "Configuration",
+                "printedName": "StikJIT.StikJIT.Configuration",
+                "hasDefaultArg": true,
+                "usr": "s:7StikJITAAO13ConfigurationV"
+              },
+              {
+                "kind": "TypeNominal",
+                "name": "Script",
+                "printedName": "StikJIT.StikJIT.Script",
+                "hasDefaultArg": true,
+                "usr": "s:7StikJITAAO6ScriptO"
+              },
+              {
+                "kind": "TypeNominal",
+                "name": "Bool",
+                "printedName": "Swift.Bool",
+                "hasDefaultArg": true,
+                "usr": "s:Sb"
+              },
+              {
+                "kind": "TypeFunc",
+                "name": "Function",
+                "printedName": "(StikJIT.StikJIT.PreparationStage) -> ()",
+                "children": [
+                  {
+                    "kind": "TypeNominal",
+                    "name": "Void",
+                    "printedName": "()"
+                  },
+                  {
+                    "kind": "TypeNominal",
+                    "name": "PreparationStage",
+                    "printedName": "StikJIT.StikJIT.PreparationStage",
+                    "usr": "s:7StikJITAAO16PreparationStageO"
+                  }
+                ],
+                "hasDefaultArg": true
+              },
+              {
+                "kind": "TypeFunc",
+                "name": "Function",
+                "printedName": "(Swift.String) -> ()",
+                "children": [
+                  {
+                    "kind": "TypeNominal",
+                    "name": "Void",
+                    "printedName": "()"
+                  },
+                  {
+                    "kind": "TypeNominal",
+                    "name": "String",
+                    "printedName": "Swift.String",
+                    "usr": "s:SS"
+                  }
+                ],
+                "hasDefaultArg": true
+              }
+            ],
+            "declKind": "Func",
+            "usr": "s:7StikJITAAO06enableB09targetPID11pairingFile8ddiPaths13configuration6script11forceScript19preparationProgress8progressys5Int32V_10Foundation3URLVAA8DDIPathsVAB13ConfigurationVAB0M0OSbyAB16PreparationStageOcySSctKFZ",
+            "mangledName": "$s7StikJITAAO06enableB09targetPID11pairingFile8ddiPaths13configuration6script11forceScript19preparationProgress8progressys5Int32V_10Foundation3URLVAA8DDIPathsVAB13ConfigurationVAB0M0OSbyAB16PreparationStageOcySSctKFZ",
+            "moduleName": "StikJIT",
+            "static": true,
+            "declAttributes": [
+              "AccessControl"
+            ],
+            "throwing": true,
+            "funcSelfKind": "NonMutating"
+          }
+        ],
+        "declKind": "Enum",
+        "usr": "s:7StikJITAAO",
+        "mangledName": "$s7StikJITAAO",
+        "moduleName": "StikJIT",
+        "declAttributes": [
+          "AccessControl"
+        ],
+        "conformances": [
+          {
+            "kind": "Conformance",
+            "name": "Copyable",
+            "printedName": "Copyable",
+            "usr": "s:s8CopyableP",
+            "mangledName": "$ss8CopyableP"
+          },
+          {
+            "kind": "Conformance",
+            "name": "Escapable",
+            "printedName": "Escapable",
+            "usr": "s:s9EscapableP",
+            "mangledName": "$ss9EscapableP"
+          }
+        ]
+      }
+    ],
+    "json_format_version": 8
+  },
+  "ConstValues": [
+    {
+      "filePath": "\/tmp\/StikJIT-sim\/SimulatorStub\/StikJIT.swift",
+      "kind": "StringLiteral",
+      "offset": 1691,
+      "length": 10,
+      "value": "\"10.7.0.1\""
+    },
+    {
+      "filePath": "\/tmp\/StikJIT-sim\/SimulatorStub\/StikJIT.swift",
+      "kind": "IntegerLiteral",
+      "offset": 1733,
+      "length": 5,
+      "value": "49152"
+    },
+    {
+      "filePath": "\/tmp\/StikJIT-sim\/SimulatorStub\/StikJIT.swift",
+      "kind": "IntegerLiteral",
+      "offset": 1841,
+      "length": 1,
+      "value": "5"
+    },
+    {
+      "filePath": "\/tmp\/StikJIT-sim\/SimulatorStub\/StikJIT.swift",
+      "kind": "BooleanLiteral",
+      "offset": 2644,
+      "length": 5,
+      "value": "false"
+    }
+  ]
+}
