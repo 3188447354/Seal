@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   import-source:
-    if: github.event.repository.private && (github.event_name == 'workflow_dispatch' || github.event.release.tag_name == 'seal-import')
+    if: github.event.repository.private && (github.event_name == 'workflow_dispatch' || github.event.release.tag_name == 'Seal-import')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -20,7 +20,7 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"
-          gh release download seal-import --repo "$GITHUB_REPOSITORY" --pattern Seal_Git_Import_Verified.bundle
+          gh release download Seal-import --repo "$GITHUB_REPOSITORY" --pattern "_Git_._" --output Seal_Git_Import_Verified.bundle
           echo "4470ef73e3802e5032f07ffe4d738573628261400a70444678d7fd426d8007b5  Seal_Git_Import_Verified.bundle" | sha256sum --check
           git clone --branch main Seal_Git_Import_Verified.bundle seal-import
           cd seal-import
