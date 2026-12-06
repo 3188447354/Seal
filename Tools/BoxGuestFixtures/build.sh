@@ -54,11 +54,11 @@ PLIST
     if [[ "$kind" == UIKit ]]; then
         xcrun --sdk iphoneos clang -target arm64-apple-ios17.4 -isysroot "$sdk" \
             -c "$fixture_dir/RuntimeProbe.c" -o "$stage/RuntimeProbe.o"
-        xcrun swiftc -parse-as-library -sdk "$sdk" -target arm64-apple-ios17.4 \
+        xcrun --sdk iphoneos swiftc -parse-as-library -sdk "$sdk" -target arm64-apple-ios17.4 \
             -import-objc-header "$fixture_dir/RuntimeProbe.h" "$stage/RuntimeProbe.o" \
             "$fixture_dir/$kind.swift" -o "$app_dir/$app"
     else
-        xcrun swiftc -parse-as-library -sdk "$sdk" -target arm64-apple-ios17.4 \
+        xcrun --sdk iphoneos swiftc -parse-as-library -sdk "$sdk" -target arm64-apple-ios17.4 \
             "$fixture_dir/$kind.swift" -o "$app_dir/$app"
     fi
     /usr/bin/plutil -lint "$app_dir/Info.plist"
