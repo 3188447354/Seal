@@ -57,7 +57,12 @@ public final class OfficialSourceViewModel: ObservableObject {
             && deviceStatus == .recognized && !isBusy && !isRefreshing
     }
 
-    public init(dependencies: OfficialSourceDependencies) {
+    public convenience init(dependencies: OfficialSourceDependencies) {
+        self.init(dependencies: dependencies, orderHistoryDefaults: .standard)
+    }
+
+    // Scope migration state to an injected defaults domain for deterministic tests.
+    init(dependencies: OfficialSourceDependencies, orderHistoryDefaults: UserDefaults) {
         self.dependencies = dependencies
         self.catalog = dependencies.initialCatalog
         self.catalogCategories = Self.categoryNames(in: dependencies.initialCatalog)
@@ -66,17 +71,17 @@ public final class OfficialSourceViewModel: ObservableObject {
         // 并把清理时间点之后的订单视为有效记录，早于该时间的服务端订单也不再恢复。
         let key = "OfficialSource.historyClearedAt"
         let purgeKey = "OfficialSource.ordersPurgedAt.v2"
-        if UserDefaults.standard.bool(forKey: purgeKey) == false {
+        if orderHistoryDefaults.bool(forKey: purgeKey) == false {
             let now = Int(Date().timeIntervalSince1970)
-            UserDefaults.standard.set(now, forKey: key)
-            UserDefaults.standard.set(true, forKey: purgeKey)
+            orderHistoryDefaults.set(now, forKey: key)
+            orderHistoryDefaults.set(true, forKey: purgeKey)
             historyClearedBefore = now
             shouldPurgeStoredOrders = true
-        } else if let stored = UserDefaults.standard.object(forKey: key) as? Int {
+        } else if let stored = orderHistoryDefaults.object(forKey: key) as? Int {
             historyClearedBefore = stored
         } else {
             let now = Int(Date().timeIntervalSince1970)
-            UserDefaults.standard.set(now, forKey: key)
+            orderHistoryDefaults.set(now, forKey: key)
             historyClearedBefore = now
         }
     }
@@ -204,12 +209,12 @@ public final class OfficialSourceViewModel: ObservableObject {
             let minimumCreatedAt = historyClearedBefore ?? 0
             let remote = try await service.orders(device: device)
                 // 清理时间点之前的服务端订单不再恢复，避免本地删除后被重新拉回。
-                .filter { ($0.createdAt ?? 0) > minimumCreatedAt }
+                .filter { minimumCreatedAt == 0 || ($0.createdAt ?? 0) > minimumCreatedAt }
             // 清理时间点之前的本地/服务端订单都已被过滤，这里仍需落盘一次，
             // 把旧记录从本机订单库中真正删掉。
             guard !Task.isCancelled else { return }
             var mergedByID: [String: OfficialSourceOrder] = [:]
-            for localOrder in orders where (localOrder.createdAt ?? 0) > minimumCreatedAt {
+            for localOrder in orders where minimumCreatedAt == 0 || (localOrder.createdAt ?? 0) > minimumCreatedAt {
                 mergedByID[localOrder.id] = localOrder
             }
             for serverOrder in remote {
