@@ -1,0 +1,63 @@
+name: Import verified Seal source
+on:
+  workflow_dispatch:
+  release:
+    types: [published]
+permissions:
+  contents: read
+jobs:
+  import-source:
+    if: github.event.repository.private && (github.event_name == 'workflow_dispatch' || github.event.release.tag_name == 'seal-import')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Import exact reviewed bundle into a new development branch
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          gh release download seal-import --repo "$GITHUB_REPOSITORY" --pattern Seal_Git_Import_Verified.bundle
+          echo "4470ef73e3802e5032f07ffe4d738573628261400a70444678d7fd426d8007b5  Seal_Git_Import_Verified.bundle" | sha256sum --check
+          git clone --branch main Seal_Git_Import_Verified.bundle seal-import
+          cd seal-import
+          git fsck --full
+          test "$(git rev-parse HEAD)" = "2e7e21a67161eba4b5e1eec262f4734c5ce73dae"
+          git remote set-url origin "https://github.com/$GITHUB_REPOSITORY.git"
+          gh auth setup-git
+          git push origin HEAD:refs/heads/develop/box-runtime
+  build:
+    needs: import-source
+    runs-on: macos-15
+    permissions:
+      contents: read
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 2e7e21a67161eba4b5e1eec262f4734c5ce73dae
+          persist-credentials: false
+      - name: Record Xcode version
+        run: xcodebuild -version
+      - name: Install pinned XcodeGen
+        run: |
+          set -euo pipefail
+          curl -fLsS -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.45.4/xcodegen.zip
+          echo "090ec29491aad50aec10631bf6e62253fed733c50f3aab0f5ffc86bc170bdbef  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 --check
+          ditto -x -k "$RUNNER_TEMP/xcodegen.zip" "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
+      - name: Build runtime baseline and test fixtures
+        run: python3 Tools/BoxRuntimeLab/ci_build.py --source-mode archive --output build/box-ci
+      - name: Preserve build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: box-runtime-baseline-logs
+          path: |
+            build/box-ci/logs/
+            build/box-ci/report.json
+          if-no-files-found: warn
+          retention-days: 7
