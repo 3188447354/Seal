@@ -37,18 +37,35 @@ jobs:
           gh auth setup-git
           git clone --branch main "https://github.com/$GITHUB_REPOSITORY.git" seal-target
           cd seal-target
-          git checkout -b develop/box-runtime
-          git -C ../seal-import archive HEAD | tar --exclude=.github/workflows -xf -
-          mkdir -p docs/box/imported-workflows
-          cp ../seal-import/.github/workflows/*.yml docs/box/imported-workflows/
-          git add -f -- .
+          if git show-ref --verify --quiet refs/remotes/origin/develop/box-runtime; then
+            git checkout -b develop/box-runtime origin/develop/box-runtime
+            # Restore only the two upstream reference files omitted by the original
+            # unanchored tar exclusion. Never overwrite edited production sources.
+            for name in build.yml update_source.yml; do
+              file="upstream/LiveContainer/.github/workflows/$name"
+              if [ ! -f "$file" ]; then
+                mkdir -p "$(dirname "$file")"
+                git -C ../seal-import show "HEAD:$file" > "$file"
+                git add -f -- "$file"
+              fi
+            done
+          else
+            git checkout -b develop/box-runtime
+            git -C ../seal-import archive HEAD | tar --anchored --exclude=.github/workflows --exclude='.github/workflows/*' -xf -
+            mkdir -p docs/box/imported-workflows
+            cp ../seal-import/.github/workflows/*.yml docs/box/imported-workflows/
+            git add -f -- .
+          fi
           test -z "$(git diff --cached --name-only -- .github/workflows)"
-          git -c user.name="Seal CI" -c user.email="github-actions[bot]@users.noreply.github.com" commit -m "Import verified Seal source snapshot (workflow files retained as reference)"
-          git push origin HEAD:refs/heads/develop/box-runtime
+          python3 Tools/BoxRuntimeLab/runtime_lab.py check
+          if ! git diff --cached --quiet; then
+            git -c user.name="Seal CI" -c user.email="github-actions[bot]@users.noreply.github.com" commit -m "Restore exact upstream reference snapshot without replacing development work"
+            git push origin HEAD:refs/heads/develop/box-runtime
+          fi
           echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
   build:
     needs: import-source
-    runs-on: macos-15
+    runs-on: macos-26
     permissions:
       contents: read
     timeout-minutes: 45
@@ -57,8 +74,15 @@ jobs:
         with:
           ref: ${{ needs.import-source.outputs.imported_commit }}
           persist-credentials: false
-      - name: Record Xcode version
-        run: xcodebuild -version
+      - name: Select Xcode 26.5 explicitly
+        run: |
+          set -euo pipefail
+          ls -d /Applications/Xcode*.app
+          selected=/Applications/Xcode_26.5.app/Contents/Developer
+          test -d "$selected"
+          test "$(DEVELOPER_DIR="$selected" xcodebuild -version | head -n 1)" = "Xcode 26.5"
+          echo "DEVELOPER_DIR=$selected" >> "$GITHUB_ENV"
+          DEVELOPER_DIR="$selected" xcodebuild -version
       - name: Install pinned XcodeGen
         run: |
           set -euo pipefail
@@ -68,6 +92,15 @@ jobs:
           echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
       - name: Build runtime baseline and test fixtures
         run: python3 Tools/BoxRuntimeLab/ci_build.py --source-mode archive --output build/box-ci
+      - name: Summarize failures
+        if: always()
+        run: |
+          if [ -f build/box-ci/report.json ]; then cat build/box-ci/report.json; fi
+          for f in build/box-ci/logs/*.log; do
+            [ -f "$f" ] || continue
+            echo "=== $(basename "$f") ==="
+            grep -Ei 'error:|mismatch|failed|missing|undefined symbols|not found' "$f" | cut -c1-500 | tail -35 || true
+          done
       - name: Preserve build logs
         if: always()
         uses: actions/upload-artifact@v4
