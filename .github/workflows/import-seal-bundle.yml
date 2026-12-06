@@ -1,13 +1,17 @@
 name: Import verified Seal source
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/import-seal-bundle.yml'
   release:
     types: [published]
 permissions:
   contents: read
 jobs:
   import-source:
-    if: github.event.repository.private && (github.event_name == 'workflow_dispatch' || github.event.release.tag_name == 'Seal-import')
+    if: github.event.repository.private && (github.event_name == 'workflow_dispatch' || github.event_name == 'push' || github.event.release.tag_name == 'Seal-import')
     runs-on: ubuntu-latest
     permissions:
       contents: write
