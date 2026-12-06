@@ -16,6 +16,12 @@ targets:
     dependencies:
       - target: BoxProbeScene
         embed: true
+      - target: BoxProbeGuest
+        link: false
+        embed: true
+      - target: BoxProbePlugin
+        link: false
+        embed: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.seal.testing.BoxRuntimeProbe
@@ -31,3 +37,25 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: org.seal.testing.BoxRuntimeProbe.Scene
         APPLICATION_EXTENSION_API_ONLY: YES
         EX_ENABLE_EXTENSION_POINT_GENERATION: YES
+
+  BoxProbeGuest:
+    type: framework
+    platform: iOS
+    sources: [GuestModule]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.seal.testing.BoxRuntimeProbe.Guest
+        APPLICATION_EXTENSION_API_ONLY: YES
+        DEFINES_MODULE: YES
+        CLANG_ENABLE_OBJC_ARC: YES
+        SKIP_INSTALL: YES
+  BoxProbePlugin:
+    type: framework
+    platform: iOS
+    sources: [PluginModule]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.seal.testing.BoxRuntimeProbe.Plugin
+        APPLICATION_EXTENSION_API_ONLY: YES
+        DEFINES_MODULE: YES
+        SKIP_INSTALL: YES

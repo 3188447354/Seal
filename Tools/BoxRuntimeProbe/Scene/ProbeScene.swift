@@ -68,7 +68,8 @@ private struct ProbeView: View {
     }
 
     var body: some View {
-        VStack(spacing: 16) {
+        ScrollView {
+          VStack(spacing: 16) {
             Text("扩展原生界面")
             Text("扩展进程 \(ProcessInfo.processInfo.processIdentifier)")
             TextField("扩展测试数据", text: $marker)
@@ -91,7 +92,10 @@ private struct ProbeView: View {
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
             Button("验证读取限制") { verifyIsolation() }
             Text(isolationResult).font(.footnote)
+            Divider()
+            NativeRuntimeProbe()
         }
-        .padding()
+          .padding()
+        }
     }
 }
