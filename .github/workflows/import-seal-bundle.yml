@@ -16,10 +16,13 @@ jobs:
     permissions:
       contents: write
     timeout-minutes: 15
+    outputs:
+      imported_commit: ${{ steps.import.outputs.commit }}
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
-      - name: Import exact reviewed bundle into a new development branch
+      - name: Import verified source without modifying protected workflow files
+        id: import
         shell: bash
         run: |
           set -euo pipefail
@@ -30,9 +33,19 @@ jobs:
           cd seal-import
           git fsck --full
           test "$(git rev-parse HEAD)" = "2e7e21a67161eba4b5e1eec262f4734c5ce73dae"
-          git remote set-url origin "https://github.com/$GITHUB_REPOSITORY.git"
+          cd "$RUNNER_TEMP"
           gh auth setup-git
+          git clone --branch main "https://github.com/$GITHUB_REPOSITORY.git" seal-target
+          cd seal-target
+          git checkout -b develop/box-runtime
+          git -C ../seal-import archive HEAD | tar --exclude=.github/workflows -xf -
+          mkdir -p docs/box/imported-workflows
+          cp ../seal-import/.github/workflows/*.yml docs/box/imported-workflows/
+          git add -f -- .
+          test -z "$(git diff --cached --name-only -- .github/workflows)"
+          git -c user.name="Seal CI" -c user.email="github-actions[bot]@users.noreply.github.com" commit -m "Import verified Seal source snapshot (workflow files retained as reference)"
           git push origin HEAD:refs/heads/develop/box-runtime
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
   build:
     needs: import-source
     runs-on: macos-15
@@ -42,7 +55,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 2e7e21a67161eba4b5e1eec262f4734c5ce73dae
+          ref: ${{ needs.import-source.outputs.imported_commit }}
           persist-credentials: false
       - name: Record Xcode version
         run: xcodebuild -version
