@@ -227,8 +227,11 @@ actor BoxLibrary {
         return packageURL(guest.package.id, in: directory(id))
     }
 
-    func exportIPA(for id: UUID) throws -> URL {
+    func exportIPA(for id: UUID, expectedSHA256: String? = nil) throws -> URL {
         let guest = try read(id)
+        if let expectedSHA256, guest.package.sha256 != expectedSHA256 {
+            throw failure("所选 IPA 版本已变化，请重新打开运行入口。", code: "SEAL-BOX-008")
+        }
         let source = try verifiedOriginal(for: guest)
         let export = files.temporaryDirectory.appending(path: "BoxExport-\(UUID())", directoryHint: .isDirectory)
         try files.createDirectory(at: export, withIntermediateDirectories: false)

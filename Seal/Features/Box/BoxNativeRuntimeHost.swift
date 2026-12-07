@@ -16,12 +16,18 @@ extension AppExtensionPoint {
 /// scene. Only the fixed, embedded, normally signed test extension can be opened.
 struct BoxNativeRuntimeHost: View {
     @ObservedObject var appsViewModel: AppsViewModel
+    var selectedGuest: BoxGuest? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var monitor: AppExtensionPoint.Monitor?
     @State private var pid = ""
     @State private var result = ""
     @State private var busy = false
     @State private var confirmJIT = false
+    @State private var transfer: Transfer?
+    private struct Transfer: Identifiable {
+        let url: URL
+        var id: URL { url }
+    }
 
     private var embeddedBundleID: String? {
         let url = Bundle.main.bundleURL
@@ -39,9 +45,23 @@ struct BoxNativeRuntimeHost: View {
                     .font(.footnote)
                 Text("请使用测试签名和空白测试环境，不要导入真实签名私钥或账号。先验证 JIT-Less 模块与插件，再验证 JIT。")
                     .font(.caption).foregroundStyle(.secondary)
-                if let id = embeddedBundleID, let identity = monitor?.identities.first {
+                if let selectedGuest {
+                    Text("所选 IPA：\(selectedGuest.name)")
+                    Text(selectedGuest.package.sha256)
+                        .font(.caption2).textSelection(.enabled)
+                    Button("复制预期 SHA-256") {
+                        UIPasteboard.general.string = selectedGuest.package.sha256
+                    }
+                    Button("导出所选 IPA 到文件") { exportSelectedGuest(selectedGuest) }
+                        .disabled(busy)
+                    Text("保存到文件后，在下方扩展内选择同一份 IPA 并粘贴 SHA-256。系统文件选择器仅授权所选文件。本流程不请求 JIT，不共享 Seal 数据容器。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if let id = embeddedBundleID, let identities = monitor?.identities,
+                   identities.count == 1, let identity = identities.first {
                     BoxNativeExtensionScene(identity: identity)
                         .frame(maxHeight: .infinity)
+                    if selectedGuest == nil {
                     TextField("输入上方扩展实际显示的 PID", text: $pid)
                         .keyboardType(.numberPad).textFieldStyle(.roundedBorder)
                     Button("通过 Seal 服务请求当前运行目标 JIT") {
@@ -50,6 +70,7 @@ struct BoxNativeRuntimeHost: View {
                     .confirmationDialog("确认调试本机内置测试扩展？", isPresented: $confirmJIT, titleVisibility: .visible) {
                         Button("请求 JIT") { requestJIT(bundleID: id) }
                         Button("取消", role: .cancel) {}
+                    }
                     }
                 } else {
                     Text("未发现与 Seal 实际安装身份匹配的内置扩展。请检查签名、ExtensionKit 注册及系统版本。")
@@ -65,6 +86,10 @@ struct BoxNativeRuntimeHost: View {
                 Button("关闭") { dismiss() }.disabled(busy)
             } }
             .interactiveDismissDisabled(busy)
+            .sheet(item: $transfer) { item in
+                ShareSheet(activityItems: [item.url])
+                    .onDisappear { try? FileManager.default.removeItem(at: item.url.deletingLastPathComponent()) }
+            }
             .task {
                 do { monitor = try await AppExtensionPoint.Monitor(appExtensionPoint: .boxProbeScene) }
                 catch { result = error.localizedDescription }
@@ -72,8 +97,22 @@ struct BoxNativeRuntimeHost: View {
         }
     }
 
+    private func exportSelectedGuest(_ guest: BoxGuest) {
+        guard !busy else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                let url = try await BoxLibrary.shared.exportIPA(for: guest.id, expectedSHA256: guest.package.sha256)
+                transfer = Transfer(url: url)
+            } catch {
+                result = (error as? ImportFailure)?.reason ?? error.localizedDescription
+            }
+        }
+    }
+
     private func requestJIT(bundleID: String) {
-        guard !busy, let target = Int32(pid), target > 0,
+        guard selectedGuest == nil, !busy, let target = Int32(pid), target > 0,
               target != ProcessInfo.processInfo.processIdentifier,
               embeddedBundleID == bundleID else { return }
         busy = true

@@ -77,3 +77,31 @@ xcrun --sdk iphoneos clang -target arm64-apple-ios17.4 -isysroot "$sdk" \
     -dynamiclib -Wl,-install_name,@rpath/BoxExternalTweak.dylib \
     "$fixture_dir/ExternalTweak.c" -o "$output_dir/BoxExternalTweak.dylib"
 xcrun vtool -show-build "$output_dir/BoxExternalTweak.dylib"
+
+# Cooperative ABI 1 fixture: ordinary app main remains present; a separate
+# compiled framework exports the modular entry. The IPA is unsigned and must
+# be signed by the developer before import; this is not an ordinary IPA loader.
+modular="$stage/Modular/Payload/BoxGuestModular.app"
+mkdir -p "$modular/Frameworks"
+unzip -q "$output_dir/BoxGuestSwiftUI.ipa" -d "$stage/modular-base"
+cp -R "$stage/modular-base/Payload/BoxGuestSwiftUI.app/." "$modular/"
+/usr/libexec/PlistBuddy -c 'Set :CFBundleIdentifier org.seal.testing.box.Modular' "$modular/Info.plist"
+/usr/libexec/PlistBuddy -c 'Set :CFBundleName BoxGuestModular' "$modular/Info.plist"
+/usr/libexec/PlistBuddy -c 'Add :SealBoxNativeGuestABI integer 1' "$modular/Info.plist"
+/usr/libexec/PlistBuddy -c 'Add :SealBoxNativeGuestModule string Frameworks/BoxImportedGuest.dylib' "$modular/Info.plist"
+/usr/libexec/PlistBuddy -c 'Add :SealBoxNativeGuestPlugin string Frameworks/BoxImportedPlugin.dylib' "$modular/Info.plist"
+xcrun --sdk iphoneos clang -target arm64-apple-ios17.4 -isysroot "$sdk" \
+    -dynamiclib -fobjc-arc -fvisibility=hidden -framework UIKit -framework Foundation \
+    -Wl,-install_name,@rpath/BoxImportedGuest.dylib \
+    "$fixture_dir/../BoxRuntimeProbe/GuestModule/GuestModule.m" -o "$modular/Frameworks/BoxImportedGuest.dylib"
+xcrun --sdk iphoneos clang -target arm64-apple-ios17.4 -isysroot "$sdk" \
+    -dynamiclib -fvisibility=hidden -Wl,-install_name,@rpath/BoxImportedPlugin.dylib \
+    "$fixture_dir/../BoxRuntimeProbe/PluginModule/Plugin.c" -o "$modular/Frameworks/BoxImportedPlugin.dylib"
+xcrun nm -gU "$modular/Frameworks/BoxImportedGuest.dylib" > "$stage/modular-guest-symbols"
+xcrun nm -gU "$modular/Frameworks/BoxImportedPlugin.dylib" > "$stage/modular-plugin-symbols"
+grep -E '_BoxProbeCreateGuest$' "$stage/modular-guest-symbols"
+grep -E '_BoxProbePluginRun$' "$stage/modular-plugin-symbols"
+/usr/bin/plutil -lint "$modular/Info.plist"
+(cd "$stage/Modular" && /usr/bin/zip -qr "$stage/BoxGuestModular-unsigned.ipa" Payload)
+/usr/bin/unzip -tq "$stage/BoxGuestModular-unsigned.ipa"
+mv "$stage/BoxGuestModular-unsigned.ipa" "$output_dir/"

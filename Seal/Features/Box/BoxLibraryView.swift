@@ -8,6 +8,7 @@ struct BoxLibraryView: View {
     #if BOX_RUNTIME_TEST
     let appsViewModel: AppsViewModel
     @State private var showNativeRuntimeTest = false
+    @State private var runtimeGuest: BoxGuest?
     #endif
     @State private var guests: [BoxGuest] = []
     @State private var search = ""
@@ -31,8 +32,11 @@ struct BoxLibraryView: View {
         List {
             #if BOX_RUNTIME_TEST
             Section("真机运行验证") {
-                Button("打开内置原生运行目标") { showNativeRuntimeTest = true }
-                Text("只允许本构建内置的自有签名测试模块。导入的普通 IPA 尚不能原生启动。")
+                Button("打开内置原生运行目标") {
+                    runtimeGuest = nil
+                    showNativeRuntimeTest = true
+                }
+                Text("支持自有签名 ABI 1 模块的独立进程测试。长按 Box 应用可进入不请求 JIT 的导入流程；普通 IPA 入口仍未接入。")
                     .font(.footnote).foregroundStyle(Color.sealTextSecondary)
             }
             #endif
@@ -88,7 +92,7 @@ struct BoxLibraryView: View {
         }
         #if BOX_RUNTIME_TEST
         .sheet(isPresented: $showNativeRuntimeTest) {
-            BoxNativeRuntimeHost(appsViewModel: appsViewModel)
+            BoxNativeRuntimeHost(appsViewModel: appsViewModel, selectedGuest: runtimeGuest)
         }
         #endif
         .alert("Box", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
@@ -113,6 +117,12 @@ struct BoxLibraryView: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
+            #if BOX_RUNTIME_TEST
+            Button("运行自有模块（不请求 JIT）") {
+                runtimeGuest = guest
+                showNativeRuntimeTest = true
+            }
+            #endif
             Button("更新 IPA") { chooseIPA(replacing: guest.id) }
             Button("应用操作") { selectedGuestID = guest.id }
         }

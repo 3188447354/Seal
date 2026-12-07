@@ -40,3 +40,9 @@ This path does not run the ordinary MH_EXECUTE entry, does not implement
 runtime signing, and may be refused by iOS. It is NOT a general-purpose
 Guest Loader or general JIT-Less implementation. Only test own source and
 empty test data. Device execution and isolation still need validation.
+
+## Box 列表到独立运行扩展（实验接入）
+
+长按 Box 内已导入应用，选择「运行自有模块（不请求 JIT）」。运行页显示所选包 SHA-256，导出经原包核验的副本，使用系统文件选择器在独立扩展内导入同一文件，粘贴预期 SHA-256 后才能执行 ABI 1 原生入口。所选版本发生变化时拒绝导出。该入口不提供 JIT 请求按钮，不自动授予宿主目录访问权；扩展进程是否曾被外部调试器启用 JIT 仍须真机确认。A/B 数据是扩展测试容器，不是 Box 生产容器。
+
+Tools/BoxGuestFixtures/build.sh 额外构建 BoxGuestModular-unsigned.ipa，包含实际 ABI 1 动态库和可选插件。开发者须正常签名，再以签名后的 IPA 哈希导入。不要将未签名测试包当作可以运行的产品。普通 MH_EXECUTE Guest Loader 和通用 JIT-Less 尚未接入；本次只接通签名模块实验运行路径。

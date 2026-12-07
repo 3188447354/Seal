@@ -161,6 +161,12 @@ struct ImportedGuestRuntime: View {
     @State private var confirm = false
     @State private var controller: UIViewController?
     @State private var message = ""
+    @State private var expectedDigest = ""
+
+    private var digestMatches: Bool {
+        guard let guest else { return false }
+        return expectedDigest.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == guest.digest
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -172,6 +178,11 @@ struct ImportedGuestRuntime: View {
             if busy { ProgressView() }
             if let guest {
                 Text(guest.name)
+                TextField("粘贴可信来源的 IPA SHA-256", text: $expectedDigest)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .textFieldStyle(.roundedBorder).disabled(started)
+                Text(digestMatches ? "IPA SHA-256 与预期一致" : "尚未匹配预期 SHA-256")
+                    .font(.caption)
                 Picker("容器", selection: $container) {
                     Text("A").tag("A")
                     Text("B").tag("B")
@@ -179,7 +190,7 @@ struct ImportedGuestRuntime: View {
                 Toggle("运行包内签名插件", isOn: $plugin)
                     .disabled(started || guest.plugin == nil)
                 Button("不请求 JIT，加载原生模块") { confirm = true }
-                    .disabled(busy || controller != nil)
+                    .disabled(busy || controller != nil || !digestMatches)
                 if let controller {
                     ModularGuestController(controller: controller).frame(minHeight: 260)
                     Button("关闭模块界面") { self.controller = nil }
@@ -202,6 +213,7 @@ struct ImportedGuestRuntime: View {
     private func prepare(_ url: URL) {
         if let guest { ModularGuestLoader.discard(guest) }
         guest = nil
+        expectedDigest = ""
         busy = true
         message = ""
         Task {
@@ -217,7 +229,7 @@ struct ImportedGuestRuntime: View {
     }
 
     private func open() {
-        guard let guest else { return }
+        guard let guest, digestMatches else { return }
         started = true
         do {
             controller = try ModularGuestLoader.open(guest, container: container, usePlugin: plugin)
