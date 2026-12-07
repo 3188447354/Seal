@@ -141,10 +141,20 @@ for binary in Seal PlugIns/SealLiveActivity.appex/SealLiveActivity; do
   packaged_binary="$work_dir/package/Payload/Seal.app/$binary"
   entitlement_binary="$work_dir/$(basename "$binary")"
   cp -p "$packaged_binary" "$entitlement_binary"
+  requested_entitlements="$widget_entitlements"
+  if [[ "${SEAL_BOX_RUNTIME_TEST:-0}" == "1" && "$binary" == "Seal" ]]; then
+    requested_entitlements="$repo_root/Tools/BoxRuntimeEngine/Entitlements/BoxHost.entitlements"
+  fi
   /usr/bin/codesign --force --sign - --timestamp=none --generate-entitlement-der \
-    --entitlements "$widget_entitlements" "$entitlement_binary"
+    --entitlements "$requested_entitlements" "$entitlement_binary"
   mv "$entitlement_binary" "$packaged_binary"
 done
+if [[ "${SEAL_BOX_RUNTIME_TEST:-0}" == "1" ]]; then
+  box_binary="$work_dir/package/Payload/Seal.app/Extensions/BoxProbeScene.appex/BoxProbeScene"
+  test -f "$box_binary"
+  /usr/bin/codesign --force --sign - --timestamp=none --generate-entitlement-der \
+    --entitlements "$repo_root/Tools/BoxRuntimeEngine/Entitlements/BoxGuest.entitlements" "$box_binary"
+fi
 
 # Xcode treats .so as Mach-O binaries and skips them in resources; package the
 # local Anisette libraries explicitly so every build uses the same identity source.

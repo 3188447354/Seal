@@ -13,6 +13,12 @@ project = once(project, '  Seal:\n    type: application\n    platform: iOS\n    
 project = once(project, '      - target: SealTunnel\n        embed: true\n',
     '      - target: SealTunnel\n        embed: true\n'
     '      - target: BoxProbeScene\n        embed: true\n')
+project = once(project, '          - group.com.mjorb.seal.widgets\n    settings:\n',
+    '          - group.com.mjorb.seal.widgets\n          - group.com.mjorb.seal.box\n    settings:\n')
+project = once(project, 'CODE_SIGN_ENTITLEMENTS: Seal/Resources/Seal.entitlements',
+    'CODE_SIGN_ENTITLEMENTS: Tools/BoxRuntimeEngine/Entitlements/BoxHost.entitlements')
+project = once(project, 'CODE_SIGN_ENTITLEMENTS: Seal/Resources/SealEnterprise.entitlements',
+    'CODE_SIGN_ENTITLEMENTS: Tools/BoxRuntimeEngine/Entitlements/BoxHost.entitlements')
 project = once(project, '        PRODUCT_NAME: Seal\n',
     '        PRODUCT_NAME: Seal\n        IPHONEOS_DEPLOYMENT_TARGET: "26.2"\n        EX_ENABLE_EXTENSION_POINT_GENERATION: YES\n'
     '        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) BOX_RUNTIME_TEST"\n')
@@ -20,7 +26,15 @@ targets = """  BoxProbeScene:
     type: extensionkit-extension
     platform: iOS
     deploymentTarget: "26.2"
-    sources: [Tools/BoxRuntimeEngine, build/box-test-shared]
+    sources:
+      - path: Tools/BoxRuntimeEngine
+        excludes: ["Entitlements/**"]
+      - path: build/box-test-shared
+    info:
+      path: build/BoxRuntimeInfo.plist
+      properties:
+        ALTAppGroups:
+          - group.com.mjorb.seal.box
     dependencies:
       - package: ZIPFoundation
       - framework: Vendor/AnisetteKit/Unicorn.xcframework
@@ -29,6 +43,7 @@ targets = """  BoxProbeScene:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.mjorb.seal.BoxProbeScene
         IPHONEOS_DEPLOYMENT_TARGET: "26.2"
+        CODE_SIGN_ENTITLEMENTS: Tools/BoxRuntimeEngine/Entitlements/BoxGuest.entitlements
         APPLICATION_EXTENSION_API_ONLY: YES
         CLANG_ENABLE_OBJC_ARC: YES
         EX_ENABLE_EXTENSION_POINT_GENERATION: YES

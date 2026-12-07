@@ -69,3 +69,7 @@ GitHub Actions 47748178295 的 device-test job 146394683047 没有分配 runner�
 ## 容器数据双向文件同步
 
 新增共享 BoxContainerExchange：宿主导出所选容器的 Documents、Library/Preferences、Library/Application Support，运行扩展验证应用/容器 UUID、Bundle ID、IPA SHA-256、ZIP 路径和文件哈希后展开到独立会话目录。原生 ABI 2 入口使用该目录；关闭界面后调用可信模块 SealBoxFlushContainer（必须成功停止写入）生成返回 ZIP，宿主导入前与原始文件清单比对，宿主有变化即拒绝覆盖，使用同卷原子目录交换提交。缓存/tmp 不同步；没有新增共享 App Group、没有开放 Seal 凭据目录。需要用户文件交接，并非实时同步；普通 IPA Loader、完整系统容器 API 和真机同步验收仍未完成。旧扩展 NativeGuests 数据没有自动迁移。
+
+## Box 原生运行链路：专属共享目录与独立进程请求
+
+仅 opt-in Box 测试目标新增 group.com.mjorb.seal.box，主应用和运行扩展使用相同组，扩展不申请 widgets 组。签名器必须实际授权；ad-hoc capability 声明不是描述文件授权。BoxLibrary 在首次有权限时把原 Box 私有目录复制到组内 Store，保留源作恢复副本并写迁移标记；后续权限丢失拒绝读取旧副本。宿主管理操作与扩展共享 flock 排他锁，宿主准备真实 IPA 的版本化启动请求，独立扩展消费、校验 IPA、加载原生 ABI 2 模块，并直接将同一数据容器目录交给模块，不再要求 ZIP 或剪贴板。锁在首次 native dlopen 后由扩展持有至进程退出，避免管理层并发删除、回滚等。所有 Box 数据在共享组内，只允许可信模块；不是 Guest 之间的 OS 安全隔离。无 App Group 授权时仍可使用旧私有管理/文件交换路径（已迁移后不降级）。当前未接入 LiveContainer 的普通 MH_EXECUTE 原生加载、重新签名、HOME/Bundle hook 或完整应用生命周期，不能宣称通用 IPA 成功运行。云端编译及真机待验。
