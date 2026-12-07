@@ -69,6 +69,7 @@ targets = """  BoxProbeScene:
         IPHONEOS_DEPLOYMENT_TARGET: "26.2"
         CODE_SIGN_ENTITLEMENTS: Tools/BoxRuntimeEngine/Entitlements/BoxGuest.entitlements
         GENERATE_INFOPLIST_FILE: YES
+        CLANG_ENABLE_OBJC_ARC: YES
         SWIFT_OBJC_BRIDGING_HEADER: Tools/BoxEarlyRunner/BoxEarlyMain.h
         ENABLE_DEBUG_DYLIB: NO
         SKIP_INSTALL: YES

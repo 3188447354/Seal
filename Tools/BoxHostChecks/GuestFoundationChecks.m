@@ -1,0 +1,30 @@
+#import <Foundation/Foundation.h>
+#import "BoxEarlyMain.h"
+#include <assert.h>
+int main(int argc, char **argv) {
+    @autoreleasepool {
+        assert(argc == 4);
+        char error[512] = {0};
+        assert(BoxInstallGuestFoundation(argv[1], argv[2], "org.seal.box.fixture", error, sizeof(error)) == 0);
+        assert([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"org.seal.box.fixture"]);
+        NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+        if (strcmp(argv[3], "write") == 0) {
+            [defaults registerDefaults:@{@"transient": @7}];
+            assert([defaults integerForKey:@"transient"] == 7);
+            [defaults setInteger:42 forKey:@"counter"];
+            [defaults setObject:@"persisted" forKey:@"text"];
+            [defaults setObject:@"delete" forKey:@"removed"];
+            [defaults removeObjectForKey:@"removed"];
+        } else if (strcmp(argv[3], "read") == 0) {
+            assert([defaults integerForKey:@"counter"] == 42);
+            assert([[defaults stringForKey:@"text"] isEqualToString:@"persisted"]);
+            assert([defaults objectForKey:@"removed"] == nil);
+            assert([defaults objectForKey:@"transient"] == nil);
+        } else {
+            assert([defaults objectForKey:@"counter"] == nil);
+            assert([defaults objectForKey:@"text"] == nil);
+        }
+        printf("Foundation mainBundle / persistent defaults check passed; CF main match: %d\n", BoxGuestCFMainBundleMatches());
+    }
+    return 0;
+}

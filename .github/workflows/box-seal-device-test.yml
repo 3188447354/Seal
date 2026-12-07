@@ -6,6 +6,8 @@ on:
       - 'Seal/Features/Box/**'
       - 'Tools/BoxRuntimeEngine/**'
       - 'Tools/BoxEarlyRunner/**'
+      - 'Tools/BoxHostChecks/guest-foundation.sh'
+      - 'Tools/BoxHostChecks/GuestFoundationChecks.m'
       - 'Tools/BoxHostChecks/ArchiveChecks.swift'
       - 'Tools/BoxHostChecks/native-main-image.sh'
       - 'Tools/BoxHostChecks/NativeMainImageChecks.swift'
@@ -79,6 +81,10 @@ jobs:
         run: |
           set -euo pipefail
           bash Tools/BoxHostChecks/native-main-image.sh 2>&1 | tee build/box-ci-environment/native-main-image.log
+      - name: Verify process-local Guest Foundation identity and preferences
+        run: |
+          set -euo pipefail
+          bash Tools/BoxHostChecks/guest-foundation.sh 2>&1 | tee build/box-ci-environment/guest-foundation.log
       - name: Install pinned build dependencies
         run: |
           set -euo pipefail

@@ -99,3 +99,7 @@ CI 增加 Xcode 实际生成的 arm64 iOS executable 转换回读、原始代码
 ## 独立早期原生主入口（编译目标）
 
 新增 BoxEarlyRunner 独立 iOS application 编译目标（不嵌入 Seal、不生成 IPA），从真实 main 消费专用已重签请求，校验哈希、主程序入口和容器，设置 HOME/CFFIXED_USER_HOME/TMPDIR，调用系统 dlopen 后按实际 dyld image 路径、可执行节和 dladdr 验证原 LC_MAIN 地址，再调用 Guest main；不自行启动 UIKit、不修改系统 dyld 或签名策略。Seal 宿主提供 prepareEarlyMainLaunch 接口，普通 ExtensionKit 不消费早期请求；尚未接入启动 UI 或独立进程的真实激活、远程 Scene。环境变量不保证系统 NSHomeDirectory/NSBundle/CFBundle/UserDefaults 的重定向，权限和签名仍须真实设备验证。CI 编译独立目标，不代表已运行。保持 IPA 打包暂停。
+
+## 早期进程 Foundation 身份和标准偏好
+
+在 BoxEarlyRunner 中、真实 Guest dlopen 之前，安装独立进程的 NSBundle.mainBundle class method 与 NSUserDefaults.standardUserDefaults 映射。标准偏好以所选容器 Library/Preferences/SealBoxStandardDefaults.plist 为唯一持久文件，锁内原子提交、注册默认值不持久化，常用 typed API 和 persistentDomain 支持。CFBundleGetMainBundle 单独回读并记录是否仍为 runner 身份；不改写系统私有缓存，不声明 CFPreferences、显式 suite、系统签名身份或完整 UserDefaults API 已重定向。原有 Guest 自带偏好文件格式未迁移。新增 macOS Foundation 多进程持久化及容器隔离测试；尚未通过 iOS 真机验证。未实现普通 IPA 的内嵌独立进程激活及跨进程 Scene。IPA 暂停保持。

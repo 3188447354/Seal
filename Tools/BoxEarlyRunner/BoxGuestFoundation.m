@@ -1,0 +1,185 @@
+#import "BoxEarlyMain.h"
+#import <Foundation/Foundation.h>
+#import <CoreFoundation/CoreFoundation.h>
+#import <objc/runtime.h>
+#include <stdio.h>
+
+/// Standard preferences for the selected Box data directory. The file is
+/// atomically updated under a recursive lock. Registration defaults are
+/// volatile, and never copied from the runner or Seal account preferences.
+/// Explicit suites and direct CFPreferences calls retain their OS semantics.
+@interface BoxContainerDefaults : NSUserDefaults
+@property(nonatomic, strong) NSRecursiveLock *boxLock;
+@property(nonatomic, strong) NSURL *boxFile;
+@property(nonatomic, strong) NSMutableDictionary<NSString *, id> *boxValues;
+@property(nonatomic, strong) NSMutableDictionary<NSString *, id> *boxRegistered;
+@property(nonatomic, copy) NSString *boxDomain;
+- (instancetype)initWithFile:(NSURL *)file domain:(NSString *)domain values:(NSDictionary *)values;
+@end
+
+@implementation BoxContainerDefaults
+- (instancetype)initWithFile:(NSURL *)file domain:(NSString *)domain values:(NSDictionary *)values {
+    if ((self = [super init])) {
+        _boxLock = [NSRecursiveLock new];
+        _boxFile = file;
+        _boxDomain = [domain copy];
+        _boxValues = [values mutableCopy];
+        _boxRegistered = [NSMutableDictionary new];
+    }
+    return self;
+}
+- (id)objectForKey:(NSString *)key {
+    [self.boxLock lock];
+    id result = self.boxValues[key] ?: self.boxRegistered[key];
+    [self.boxLock unlock];
+    return result;
+}
+- (BOOL)boxCommit:(NSMutableDictionary *)next {
+    NSError *error = nil;
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:next
+        format:NSPropertyListBinaryFormat_v1_0 options:0 error:&error];
+    if (!data || data.length > 8 * 1024 * 1024 ||
+        ![data writeToURL:self.boxFile options:NSDataWritingAtomic error:&error]) {
+        NSLog(@"[Box] Guest preference write failed: %@", error.localizedDescription ?: @"size limit");
+        return NO;
+    }
+    self.boxValues = next;
+    return YES;
+}
+- (void)setObject:(id)value forKey:(NSString *)key {
+    if (!key || !self.boxLock) return;
+    // Copy the property-list graph so mutable caller data cannot alter
+    // persisted values outside the lock.
+    id copied = nil;
+    if (value) {
+        NSData *bytes = [NSPropertyListSerialization dataWithPropertyList:@[value]
+            format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+        if (!bytes || bytes.length > 8 * 1024 * 1024) {
+            [NSException raise:NSInvalidArgumentException format:@"Invalid Box preference value"];
+            return;
+        }
+        NSArray *decoded = [NSPropertyListSerialization propertyListWithData:bytes
+            options:NSPropertyListImmutable format:nil error:nil];
+        copied = decoded.firstObject;
+        if (!copied) return;
+    }
+    [self.boxLock lock];
+    NSMutableDictionary *next = [self.boxValues mutableCopy];
+    if (copied) next[key] = copied; else [next removeObjectForKey:key];
+    BOOL saved = [self boxCommit:next];
+    [self.boxLock unlock];
+    if (saved) [[NSNotificationCenter defaultCenter] postNotificationName:NSUserDefaultsDidChangeNotification object:self];
+}
+- (void)removeObjectForKey:(NSString *)key { [self setObject:nil forKey:key]; }
+- (void)registerDefaults:(NSDictionary<NSString *,id> *)registrationDictionary {
+    [self.boxLock lock];
+    [self.boxRegistered addEntriesFromDictionary:registrationDictionary];
+    [self.boxLock unlock];
+}
+- (NSDictionary<NSString *,id> *)dictionaryRepresentation {
+    [self.boxLock lock];
+    NSMutableDictionary *result = [self.boxRegistered mutableCopy];
+    [result addEntriesFromDictionary:self.boxValues];
+    [self.boxLock unlock];
+    return [result copy];
+}
+- (NSDictionary<NSString *,id> *)persistentDomainForName:(NSString *)domainName {
+    if (![domainName isEqualToString:self.boxDomain]) return nil;
+    [self.boxLock lock];
+    NSDictionary *result = [self.boxValues copy];
+    [self.boxLock unlock];
+    return result;
+}
+- (void)setPersistentDomain:(NSDictionary<NSString *,id> *)domain forName:(NSString *)domainName {
+    if (![domainName isEqualToString:self.boxDomain]) return;
+    [self.boxLock lock];
+    BOOL saved = [self boxCommit:[domain mutableCopy]];
+    [self.boxLock unlock];
+    if (saved) [[NSNotificationCenter defaultCenter] postNotificationName:NSUserDefaultsDidChangeNotification object:self];
+}
+- (void)removePersistentDomainForName:(NSString *)domainName { [self setPersistentDomain:@{} forName:domainName]; }
+- (BOOL)synchronize { return YES; } // each successful mutation is already persisted
+- (BOOL)boolForKey:(NSString *)key { id v=[self objectForKey:key]; return [v respondsToSelector:@selector(boolValue)] ? [v boolValue] : NO; }
+- (NSInteger)integerForKey:(NSString *)key { id v=[self objectForKey:key]; return [v respondsToSelector:@selector(integerValue)] ? [v integerValue] : 0; }
+- (float)floatForKey:(NSString *)key { id v=[self objectForKey:key]; return [v respondsToSelector:@selector(floatValue)] ? [v floatValue] : 0; }
+- (double)doubleForKey:(NSString *)key { id v=[self objectForKey:key]; return [v respondsToSelector:@selector(doubleValue)] ? [v doubleValue] : 0; }
+- (NSString *)stringForKey:(NSString *)key { id v=[self objectForKey:key]; if ([v isKindOfClass:NSString.class]) return v; return [v isKindOfClass:NSNumber.class] ? [v stringValue] : nil; }
+- (NSArray *)arrayForKey:(NSString *)key { id v=[self objectForKey:key]; return [v isKindOfClass:NSArray.class] ? v : nil; }
+- (NSDictionary *)dictionaryForKey:(NSString *)key { id v=[self objectForKey:key]; return [v isKindOfClass:NSDictionary.class] ? v : nil; }
+- (NSData *)dataForKey:(NSString *)key { id v=[self objectForKey:key]; return [v isKindOfClass:NSData.class] ? v : nil; }
+- (NSArray<NSString *> *)stringArrayForKey:(NSString *)key {
+    NSArray *values=[self arrayForKey:key];
+    for (id v in values) if (![v isKindOfClass:NSString.class]) return nil;
+    return values;
+}
+- (NSURL *)URLForKey:(NSString *)key {
+    NSString *value=[self stringForKey:key];
+    return value ? [NSURL URLWithString:value] : nil;
+}
+- (void)setURL:(NSURL *)url forKey:(NSString *)key { [self setObject:url.absoluteString forKey:key]; }
+- (void)setBool:(BOOL)value forKey:(NSString *)key { [self setObject:@(value) forKey:key]; }
+- (void)setInteger:(NSInteger)value forKey:(NSString *)key { [self setObject:@(value) forKey:key]; }
+- (void)setFloat:(float)value forKey:(NSString *)key { [self setObject:@(value) forKey:key]; }
+- (void)setDouble:(double)value forKey:(NSString *)key { [self setObject:@(value) forKey:key]; }
+@end
+
+static NSBundle *guestBundle;
+static NSUserDefaults *guestDefaults;
+static NSBundle *BoxMainBundle(id self, SEL cmd) { return guestBundle; }
+static NSUserDefaults *BoxStandardDefaults(id self, SEL cmd) { return guestDefaults; }
+static void BoxResetDefaults(id self, SEL cmd) { /* retain selected domain */ }
+
+static int BoxIdentityFailure(char *error, size_t size, NSString *message) {
+    if (error && size) snprintf(error, size, "%s", message.UTF8String);
+    return -1;
+}
+
+int BoxInstallGuestFoundation(const char *bundlePath, const char *containerPath,
+                              const char *bundleID, char *error, size_t errorSize) {
+    @autoreleasepool {
+        if (![NSThread isMainThread] || guestBundle || !bundlePath || !containerPath || !bundleID)
+            return BoxIdentityFailure(error, size, @"Guest identity must be installed once on the main thread.");
+        NSString *identity = [NSString stringWithUTF8String:bundleID];
+        NSBundle *bundle = [NSBundle bundleWithPath:[NSString stringWithUTF8String:bundlePath]];
+        if (!bundle || !identity.length || ![bundle.bundleIdentifier isEqualToString:identity])
+            return BoxIdentityFailure(error, size, @"Guest bundle identity mismatch.");
+        // Use a fixed file under the selected container; the Bundle ID never
+        // becomes a filesystem path component.
+        NSURL *file = [[NSURL fileURLWithPath:[NSString stringWithUTF8String:containerPath] isDirectory:YES]
+            URLByAppendingPathComponent:@"Library/Preferences/SealBoxStandardDefaults.plist"];
+        NSDictionary *values = @{};
+        if ([[NSFileManager defaultManager] fileExistsAtPath:file.path]) {
+            NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:file.path error:nil];
+            if (![attrs[NSFileType] isEqual:NSFileTypeRegular] ||
+                [attrs[NSFileSize] unsignedLongLongValue] > 8 * 1024 * 1024)
+                return BoxIdentityFailure(error, size, @"Guest preferences file is invalid.");
+            NSData *data = [NSData dataWithContentsOfURL:file options:0 error:nil];
+            id decoded = data ? [NSPropertyListSerialization propertyListWithData:data
+                options:NSPropertyListImmutable format:nil error:nil] : nil;
+            if (![decoded isKindOfClass:NSDictionary.class])
+                return BoxIdentityFailure(error, size, @"Guest preferences file is corrupt.");
+            values = decoded;
+        }
+        Method main = class_getClassMethod(NSBundle.class, @selector(mainBundle));
+        Method standard = class_getClassMethod(NSUserDefaults.class, @selector(standardUserDefaults));
+        Method reset = class_getClassMethod(NSUserDefaults.class, @selector(resetStandardUserDefaults));
+        if (!main || !standard || !reset)
+            return BoxIdentityFailure(error, size, @"Foundation identity selectors unavailable.");
+        NSUserDefaults *defaults = [[BoxContainerDefaults alloc] initWithFile:file domain:identity values:values];
+        if (!defaults) return BoxIdentityFailure(error, size, @"Guest preference initialization failed.");
+        guestBundle = bundle;
+        guestDefaults = defaults;
+        method_setImplementation(main, (IMP)BoxMainBundle);
+        method_setImplementation(standard, (IMP)BoxStandardDefaults);
+        method_setImplementation(reset, (IMP)BoxResetDefaults);
+        if (NSBundle.mainBundle != guestBundle || NSUserDefaults.standardUserDefaults != guestDefaults)
+            return BoxIdentityFailure(error, size, @"Foundation identity readback failed.");
+        return 0;
+    }
+}
+
+int BoxGuestCFMainBundleMatches(void) {
+    CFBundleRef main = CFBundleGetMainBundle();
+    CFStringRef identifier = main ? CFBundleGetIdentifier(main) : NULL;
+    return identifier && guestBundle && [guestBundle.bundleIdentifier isEqualToString:(__bridge NSString *)identifier];
+}

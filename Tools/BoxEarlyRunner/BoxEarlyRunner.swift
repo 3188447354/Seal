@@ -50,11 +50,28 @@ struct BoxEarlyRunner {
               setenv("TMPDIR", temp, 1) == 0 else {
             throw BoxSandbox.failure("无法设置 Guest 运行环境。")
         }
-        // Foundation can cache process identity and home paths. These
-        // environment settings do not claim NSBundle/CFPreferences isolation.
         let image = prepared.bundle.executableURL
         try BoxNativeMainImage.validatePrepared(image, entry: entry)
         var error = [CChar](repeating: 0, count: 512)
+        let identity = prepared.bundle.appURL.path.withCString { bundlePath in
+            data.path.withCString { containerPath in
+                request.launch.bundleIdentifier.withCString { bundleID in
+                    error.withUnsafeMutableBufferPointer { buffer in
+                        BoxInstallGuestFoundation(bundlePath, containerPath, bundleID,
+                                                  buffer.baseAddress, buffer.count)
+                    }
+                }
+            }
+        }
+        guard identity == 0 else {
+            let reason = error.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
+            throw BoxSandbox.failure(reason)
+        }
+        // The CF main-bundle cache is distinct from NSBundle's class method.
+        // Report the actual result; do not assert full system identity.
+        if BoxGuestCFMainBundleMatches() == 0 {
+            NSLog("[BoxEarlyRunner] CFBundleGetMainBundle still has runner identity.")
+        }
         var result: Int32 = 0
         let status = image.path.withCString { path in
             error.withUnsafeMutableBufferPointer { buffer in
