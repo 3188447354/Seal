@@ -98,6 +98,14 @@ actor BoxLibrary {
             try Data("1".utf8).write(to: marker, options: .atomic)
         }
         root = destination
+        // Native code shares the Box group, so never follow group-controlled
+        // links when the more privileged Seal host accesses its store.
+        for directory in [library, staging] {
+            if !files.fileExists(atPath: directory.path) {
+                try files.createDirectory(at: directory, withIntermediateDirectories: false)
+            }
+            _ = try BoxSandbox.directory(directory)
+        }
         if mutating { try BoxLiveProcess.cancel(root: sharedRoot) }
         return lease
     }
@@ -216,10 +224,19 @@ actor BoxLibrary {
         defer { withExtendedLifetime(lease) {} }
         #endif
         let folder = directory(id)
-        if let customIconID, let data = try? Data(contentsOf: iconURL(customIconID, in: folder)) {
-            return data
+        func load(_ url: URL) -> Data? {
+            #if BOX_RUNTIME_TEST
+            if sharedRoot != nil {
+                guard (try? BoxSandbox.regular(url)) != nil else { return nil }
+            }
+            #endif
+            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+                  values.isRegularFile == true, values.isSymbolicLink != true,
+                  let size = values.fileSize, (1...8_388_608).contains(size) else { return nil }
+            return try? Data(contentsOf: url)
         }
-        return try? Data(contentsOf: iconURL(packageID, in: folder))
+        if let customIconID, let data = load(iconURL(customIconID, in: folder)) { return data }
+        return load(iconURL(packageID, in: folder))
     }
 
     func setGuestIcon(_ id: UUID, from source: URL?) throws {
@@ -809,12 +826,36 @@ actor BoxLibrary {
 
     private func read(_ id: UUID) throws -> BoxGuest {
         let folder = directory(id)
-        let record = try JSONDecoder().decode(BoxGuest.self, from: Data(contentsOf: folder.appending(path: "Record.json")))
+        let recordURL = folder.appending(path: "Record.json")
+        #if BOX_RUNTIME_TEST
+        if sharedRoot != nil {
+            _ = try BoxSandbox.directory(folder)
+            _ = try BoxSandbox.regular(recordURL)
+        }
+        #endif
+        let values = try recordURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        guard values.isRegularFile == true, values.isSymbolicLink != true,
+              let size = values.fileSize, (1...1_048_576).contains(size) else { throw CocoaError(.fileReadCorruptFile) }
+        let record = try JSONDecoder().decode(BoxGuest.self, from: Data(contentsOf: recordURL))
         guard record.schemaVersion == 1, record.id == id,
               record.containers.contains(where: { $0.id == record.selectedContainerID }),
               files.fileExists(atPath: packageURL(record.package.id, in: folder).path) else {
             throw CocoaError(.fileReadCorruptFile)
         }
+        #if BOX_RUNTIME_TEST
+        if sharedRoot != nil {
+            _ = try BoxSandbox.regular(packageURL(record.package.id, in: folder))
+            if let previous = record.previousPackage {
+                _ = try BoxSandbox.regular(packageURL(previous.id, in: folder))
+            }
+            _ = try BoxSandbox.directory(containerRoot(record.containerStorageID, in: folder))
+            if let snapshot = record.previousContainers {
+                _ = try BoxSandbox.directory(containerRoot(snapshot.storageID, in: folder))
+            }
+            let versions = folder.appending(path: "ContainerVersions", directoryHint: .isDirectory)
+            if files.fileExists(atPath: versions.path) { _ = try BoxSandbox.directory(versions) }
+        }
+        #endif
         return record
     }
 
