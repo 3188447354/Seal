@@ -17,6 +17,15 @@ int main(int argc, char **argv) {
             [defaults setObject:@"persisted" forKey:@"text"];
             [defaults setObject:@"delete" forKey:@"removed"];
             [defaults removeObjectForKey:@"removed"];
+        } else if (strcmp(argv[3], "migrate") == 0) {
+            assert([defaults integerForKey:@"legacyCounter"] == 9);
+            [defaults removeObjectForKey:@"legacyCounter"];
+            assert([defaults synchronize]);
+        } else if (strcmp(argv[3], "migrated") == 0) {
+            assert([defaults objectForKey:@"legacyCounter"] == nil);
+        } else if (strcmp(argv[3], "existing") == 0) {
+            assert([defaults integerForKey:@"existingCounter"] == 12);
+            assert([defaults objectForKey:@"legacyCounter"] == nil);
         } else if (strcmp(argv[3], "read") == 0) {
             assert([defaults integerForKey:@"counter"] == 42);
             assert([[defaults stringForKey:@"text"] isEqualToString:@"persisted"]);

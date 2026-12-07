@@ -15,3 +15,19 @@ xcrun --sdk macosx clang -fobjc-arc -framework Foundation -framework CoreFoundat
 "$work/check" "$work/Guest.bundle" "$work/A" write
 "$work/check" "$work/Guest.bundle" "$work/A" read
 "$work/check" "$work/Guest.bundle" "$work/B" empty
+
+mkdir -p "$work/C/Library/Preferences" "$work/D/Library/Preferences"
+python3 - "$work" <<'PY'
+import plistlib,sys
+from pathlib import Path
+root=Path(sys.argv[1])
+for name in ("C","D"):
+    folder=root/name/"Library/Preferences"
+    (folder/"SealBoxStandardDefaults.plist").write_bytes(plistlib.dumps({"legacyCounter":9}))
+(root/"D/Library/Preferences/org.seal.box.fixture.plist").write_bytes(plistlib.dumps({"existingCounter":12}))
+PY
+"$work/check" "$work/Guest.bundle" "$work/C" migrate
+"$work/check" "$work/Guest.bundle" "$work/C" migrated
+"$work/check" "$work/Guest.bundle" "$work/D" existing
+test -f "$work/C/Library/Preferences/SealBoxStandardDefaults.plist"
+test -f "$work/A/Library/Preferences/org.seal.box.fixture.plist"

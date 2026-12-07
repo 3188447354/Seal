@@ -107,3 +107,7 @@ CI 增加 Xcode 实际生成的 arm64 iOS executable 转换回读、原始代码
 ## 跨进程真实运行阶段回传
 
 共享启动请求带唯一 UUID，宿主只读取匹配请求的原子 RuntimeStatus.json；独立进程在实际消费、返回原生控制器、UIKit 容器 viewDidAppear、扩展 Scene inactive/background、模块成功 flush 等节点回传。早期独立目标记录准备调用及主入口返回。失败不冒充成功；没有状态不是进程已退出的证明。该回传不是完整 UIApplication 生命周期，也不提供普通 IPA 的远程 Scene 激活或输入转发。仅既有 ExtensionKit ABI 2 界面使用真实 UIKit 控制器承载。IPA 暂停保持，待编译及真机检查。
+
+## 早期 Guest 生命周期观察与偏好文件兼容
+
+BoxEarlyRunner 在原入口调用前订阅本进程真实 UIKit UIApplication 启动、活跃、后台、前台及 UIWindow 可见通知，将对应状态写入匹配请求的诊断记录；不创建第二个 UIApplication，不等同远程 Scene 激活或输入转发。标准偏好优先使用安全 Bundle ID 对应的 Library/Preferences/<bundle-id>.plist；旧 SealBoxStandardDefaults.plist 仅在原域不存在时迁移，保留旧文件，已有原域优先。新增迁移、旧值删除后重启及原域优先的 macOS Foundation 检查。CFPreferences 直接调用、CFBundle 主身份、Seal 内嵌普通 Guest 进程激活、远程 Scene 仍未实现，待真机验收。

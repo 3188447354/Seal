@@ -37,7 +37,8 @@ struct CertificateRevocationImpactTests {
                 version: "1.0",
                 buildNumber: "1",
                 teamID: nil,
-                sealManagedMarkerVersion: nil
+                sealManagedMarkerVersion: nil,
+                signingEvidence: nil
             ),
             InstalledAppScanner.ScannedApp(
                 bundleIdentifier: "com.example.video",
@@ -45,7 +46,8 @@ struct CertificateRevocationImpactTests {
                 version: "1.0",
                 buildNumber: "1",
                 teamID: "team123456",
-                sealManagedMarkerVersion: nil
+                sealManagedMarkerVersion: nil,
+                signingEvidence: nil
             ),
             InstalledAppScanner.ScannedApp(
                 bundleIdentifier: "com.example.other",
@@ -53,7 +55,8 @@ struct CertificateRevocationImpactTests {
                 version: "1.0",
                 buildNumber: "1",
                 teamID: "OTHERTEAM",
-                sealManagedMarkerVersion: nil
+                sealManagedMarkerVersion: nil,
+                signingEvidence: nil
             )
         ]
 

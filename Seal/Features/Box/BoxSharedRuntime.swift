@@ -75,6 +75,8 @@ enum BoxLiveProcess {
     enum Stage: String, Codable, Sendable {
         case requested, preparing, invokingMain, controllerLoaded, visible
         case active, inactive, background, flushed, returned, failed
+        case applicationLaunched, applicationActive, applicationInactive
+        case applicationBackground, applicationForeground, applicationWindowVisible
 
         var terminal: Bool { self == .flushed || self == .returned || self == .failed }
         var label: String {
@@ -87,6 +89,12 @@ enum BoxLiveProcess {
             case .active: "远程扩展 Scene 已恢复活跃"
             case .inactive: "远程扩展 Scene 暂不活跃"
             case .background: "远程扩展 Scene 已进入后台"
+            case .applicationLaunched: "独立 Guest 收到 UIApplication 启动完成通知"
+            case .applicationActive: "独立 Guest 收到前台活跃通知"
+            case .applicationInactive: "独立 Guest 收到失去活跃通知"
+            case .applicationBackground: "独立 Guest 收到进入后台通知"
+            case .applicationForeground: "独立 Guest 收到回到前台通知"
+            case .applicationWindowVisible: "独立 Guest 收到窗口可见通知（尚未确认远程承载）"
             case .flushed: "原生模块已确认停止写入；进程可能仍存活"
             case .returned: "Guest 主入口已返回"
             case .failed: "运行请求失败，请查看扩展日志"

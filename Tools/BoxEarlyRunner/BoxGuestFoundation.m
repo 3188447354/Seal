@@ -151,22 +151,40 @@ int BoxInstallGuestFoundation(const char *bundlePath, const char *containerPath,
         NSBundle *bundle = [NSBundle bundleWithPath:[NSString stringWithUTF8String:bundlePath]];
         if (!bundle || !identity.length || ![bundle.bundleIdentifier isEqualToString:identity])
             return BoxIdentityFailure(error, errorSize, @"Guest bundle identity mismatch.");
-        // Use a fixed file under the selected container; the Bundle ID never
-        // becomes a filesystem path component.
-        NSURL *file = [[NSURL fileURLWithPath:[NSString stringWithUTF8String:containerPath] isDirectory:YES]
-            URLByAppendingPathComponent:@"Library/Preferences/SealBoxStandardDefaults.plist"];
+        // Prefer the real Guest preference filename when the identifier is a
+        // valid single component. Keep the earlier Box format readable, without
+        // deleting or overwriting an existing Guest domain during migration.
+        NSURL *folder = [[NSURL fileURLWithPath:[NSString stringWithUTF8String:containerPath] isDirectory:YES]
+            URLByAppendingPathComponent:@"Library/Preferences" isDirectory:YES];
+        NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:@"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789.-"];
+        BOOL safeDomain = identity.length <= 240 &&
+            [identity rangeOfCharacterFromSet:allowed.invertedSet].location == NSNotFound &&
+            ![identity hasPrefix:@"."] && ![identity hasSuffix:@"."] &&
+            ![identity containsString:@".."] &&
+            [identity caseInsensitiveCompare:@"SealBoxStandardDefaults"] != NSOrderedSame;
+        NSURL *legacy = [folder URLByAppendingPathComponent:@"SealBoxStandardDefaults.plist"];
+        NSURL *file = safeDomain ? [folder URLByAppendingPathComponent:[identity stringByAppendingString:@".plist"]] : legacy;
+        NSFileManager *fm = NSFileManager.defaultManager;
+        NSURL *source = file;
+        if (![fm fileExistsAtPath:file.path] && ![file isEqual:legacy] && [fm fileExistsAtPath:legacy.path])
+            source = legacy;
         NSDictionary *values = @{};
-        if ([[NSFileManager defaultManager] fileExistsAtPath:file.path]) {
-            NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:file.path error:nil];
+        if ([fm fileExistsAtPath:source.path]) {
+            NSDictionary *attrs = [fm attributesOfItemAtPath:source.path error:nil];
             if (![attrs[NSFileType] isEqual:NSFileTypeRegular] ||
                 [attrs[NSFileSize] unsignedLongLongValue] > 8 * 1024 * 1024)
                 return BoxIdentityFailure(error, errorSize, @"Guest preferences file is invalid.");
-            NSData *data = [NSData dataWithContentsOfURL:file options:0 error:nil];
+            NSData *data = [NSData dataWithContentsOfURL:source options:0 error:nil];
             id decoded = data ? [NSPropertyListSerialization propertyListWithData:data
                 options:NSPropertyListImmutable format:nil error:nil] : nil;
             if (![decoded isKindOfClass:NSDictionary.class])
                 return BoxIdentityFailure(error, errorSize, @"Guest preferences file is corrupt.");
             values = decoded;
+            // Preserve the old file as recovery evidence. Persist the canonical
+            // domain immediately so removed keys do not reappear on next launch.
+            if (![source isEqual:file] &&
+                ![data writeToURL:file options:NSDataWritingAtomic error:nil])
+                return BoxIdentityFailure(error, errorSize, @"Guest preference migration failed.");
         }
         Method main = class_getClassMethod(NSBundle.class, @selector(mainBundle));
         Method standard = class_getClassMethod(NSUserDefaults.class, @selector(standardUserDefaults));

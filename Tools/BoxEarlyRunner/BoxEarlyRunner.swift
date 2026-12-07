@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import UIKit
 
 /// Standalone compile-only target for the pre-UIKit launch sequence.
 /// It deliberately does not start UIApplicationMain itself; the selected
@@ -73,6 +74,10 @@ struct BoxEarlyRunner {
         if BoxGuestCFMainBundleMatches() == 0 {
             NSLog("[BoxEarlyRunner] CFBundleGetMainBundle still has runner identity.")
         }
+        // Observe actual application events inside this process. These are
+        // not synthetic host events or evidence of remote Scene attachment.
+        let lifecycle = BoxEarlyLifecycle(root: root, requestID: request.id)
+        lifecycle.start()
         BoxLiveProcess.report(root: root, id: request.id, stage: .invokingMain)
         var result: Int32 = 0
         let status = image.path.withCString { path in
@@ -87,6 +92,38 @@ struct BoxEarlyRunner {
         // Keep the lease until exit; a native Guest may have registered
         // atexit handlers or left threads running after main returned.
         BoxLiveProcess.report(root: root, id: request.id, stage: .returned)
-        withExtendedLifetime(lease) { exit(result) }
+        withExtendedLifetime((lease, lifecycle)) { exit(result) }
+    }
+}
+
+
+/// The original Guest's UIApplicationMain owns the run loop. Subscribe before
+/// it is called, without creating a second UIApplication or injecting input.
+@MainActor
+private final class BoxEarlyLifecycle {
+    let root: URL
+    let requestID: UUID
+    private var observers: [NSObjectProtocol] = []
+
+    init(root: URL, requestID: UUID) {
+        self.root = root
+        self.requestID = requestID
+    }
+
+    func start() {
+        observe(UIApplication.didFinishLaunchingNotification, stage: .applicationLaunched)
+        observe(UIApplication.didBecomeActiveNotification, stage: .applicationActive)
+        observe(UIApplication.willResignActiveNotification, stage: .applicationInactive)
+        observe(UIApplication.didEnterBackgroundNotification, stage: .applicationBackground)
+        observe(UIApplication.willEnterForegroundNotification, stage: .applicationForeground)
+        observe(UIWindow.didBecomeVisibleNotification, stage: .applicationWindowVisible)
+    }
+
+    private func observe(_ name: Notification.Name, stage: BoxLiveProcess.Stage) {
+        let root = self.root
+        let requestID = self.requestID
+        observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
+            BoxLiveProcess.report(root: root, id: requestID, stage: stage)
+        })
     }
 }
