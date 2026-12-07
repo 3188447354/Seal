@@ -62,6 +62,13 @@ jobs:
             -I Vendor/AnisetteKit/Unicorn.xcframework/ios-arm64/Headers \
             -Wall -Wextra -fsyntax-only Tools/BoxRuntimeEngine/BoxInterpreter.c \
             2>&1 | tee build/box-ci-environment/native-loader-compile.log
+      - name: Compile Objective-C bridge against iPhoneOS headers
+        run: |
+          set -euo pipefail
+          xcrun --sdk iphoneos clang -target arm64-apple-ios26.2 \
+            -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" \
+            -fobjc-arc -fsyntax-only Tools/BoxRuntimeEngine/BoxObjCBridge.m \
+            2>&1 | tee build/box-ci-environment/objc-bridge-compile.log
       - name: Install pinned build dependencies
         run: |
           set -euo pipefail
@@ -104,82 +111,10 @@ jobs:
           unzip -q "${files[0]}" 'Payload/Seal.app/Extensions/BoxProbeScene.appex/BoxProbeScene' -d "$temp"
           xcrun nm "$temp/Payload/Seal.app/Extensions/BoxProbeScene.appex/BoxProbeScene" > "$temp/runtime-symbols"
           grep -E '_BoxInterpretImages$' "$temp/runtime-symbols"
-          grep -E '_uc_emu_start
-      - name: Upload device test IPA
-        uses: actions/upload-artifact@v7.0.1
-        with:
-          name: Seal-Box-Device-Test-unsigned
-          path: |
-            build/box-device-test/*.ipa
-            build/box-device-test/*.sha256
-          if-no-files-found: error
-      - name: Upload build evidence
-        if: always()
-        uses: actions/upload-artifact@v7.0.1
-        with:
-          name: Seal-Box-Device-Test-log
-          path: |
-            build/box-ci-environment/
-            build/box-seal-build.log
-          if-no-files-found: warn
- "$temp/runtime-symbols"
-          grep -E '_BoxObjCRetain
-      - name: Upload device test IPA
-        uses: actions/upload-artifact@v7.0.1
-        with:
-          name: Seal-Box-Device-Test-unsigned
-          path: |
-            build/box-device-test/*.ipa
-            build/box-device-test/*.sha256
-          if-no-files-found: error
-      - name: Upload build evidence
-        if: always()
-        uses: actions/upload-artifact@v7.0.1
-        with:
-          name: Seal-Box-Device-Test-log
-          path: |
-            build/box-ci-environment/
-            build/box-seal-build.log
-          if-no-files-found: warn
- "$temp/runtime-symbols"
-          grep -E '_BoxObjCPoolPop
-      - name: Upload device test IPA
-        uses: actions/upload-artifact@v7.0.1
-        with:
-          name: Seal-Box-Device-Test-unsigned
-          path: |
-            build/box-device-test/*.ipa
-            build/box-device-test/*.sha256
-          if-no-files-found: error
-      - name: Upload build evidence
-        if: always()
-        uses: actions/upload-artifact@v7.0.1
-        with:
-          name: Seal-Box-Device-Test-log
-          path: |
-            build/box-ci-environment/
-            build/box-seal-build.log
-          if-no-files-found: warn
- "$temp/runtime-symbols"
-          grep -E '_BoxObjCLoadWeak
-      - name: Upload device test IPA
-        uses: actions/upload-artifact@v7.0.1
-        with:
-          name: Seal-Box-Device-Test-unsigned
-          path: |
-            build/box-device-test/*.ipa
-            build/box-device-test/*.sha256
-          if-no-files-found: error
-      - name: Upload build evidence
-        if: always()
-        uses: actions/upload-artifact@v7.0.1
-        with:
-          name: Seal-Box-Device-Test-log
-          path: |
-            build/box-ci-environment/
-            build/box-seal-build.log
-          if-no-files-found: warn
- "$temp/runtime-symbols"
+          grep -E '_uc_emu_start$' "$temp/runtime-symbols"
+          grep -E '_BoxObjCRetain$' "$temp/runtime-symbols"
+          grep -E '_BoxObjCPoolPop$' "$temp/runtime-symbols"
+          grep -E '_BoxObjCLoadWeak$' "$temp/runtime-symbols"
       - name: Upload device test IPA
         uses: actions/upload-artifact@v7.0.1
         with:
