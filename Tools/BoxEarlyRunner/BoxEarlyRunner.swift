@@ -10,8 +10,7 @@ struct BoxEarlyRunner {
     @MainActor
     static func main() {
         do {
-            let result = try run()
-            exit(result)
+            try run()
         } catch {
             let message = (error as? ImportFailure)?.reason ?? error.localizedDescription
             NSLog("[BoxEarlyRunner] %@", message)
@@ -20,7 +19,7 @@ struct BoxEarlyRunner {
     }
 
     @MainActor
-    private static func run() throws -> Int32 {
+    private static func run() throws -> Never {
         guard let root = BoxSandbox.root else {
             throw BoxSandbox.failure("早期运行目标没有 Box 专属 App Group 权限。")
         }
@@ -66,6 +65,8 @@ struct BoxEarlyRunner {
             let reason = error.withUnsafeBufferPointer { String(cString: $0.baseAddress!) }
             throw BoxSandbox.failure(reason)
         }
-        return result
+        // Keep the lease until exit; a native Guest may have registered
+        // atexit handlers or left threads running after main returned.
+        withExtendedLifetime(lease) { exit(result) }
     }
 }

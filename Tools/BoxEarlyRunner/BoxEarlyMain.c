@@ -2,12 +2,13 @@
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
+#include <mach/vm_prot.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <limits.h>
-#include <crt_externs.h>
+extern char **environ;
 #if __has_feature(ptrauth_calls)
 #include <ptrauth.h>
 #endif
@@ -89,7 +90,7 @@ int BoxExecutePreparedMain(const char *path, uint64_t entryOffset, int32_t *resu
     if (!arg0) return fail(error, errorSize, "Cannot allocate Guest argv.");
     char *argv[] = {arg0, NULL};
     // Only pass the prepared process environment, not Seal host memory.
-    *result = mainEntry(1, argv, *_NSGetEnviron());
+    *result = mainEntry(1, argv, environ);
     free(arg0);
     return 0;
 }
