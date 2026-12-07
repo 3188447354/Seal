@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import ExtensionFoundation
 import ExtensionKit
 import Foundation
@@ -58,16 +59,33 @@ private enum Interpreter {
         guard total == size, actual == expected else { throw ExecutionFailure("IPA 哈希不匹配。") }
         let bundle = try BoxArchiveInspection.materialize(input, in: root,
             supportedOS: ProcessInfo.processInfo.operatingSystemVersion)
-        let slices = try IPAPluginMachO.read(bundle.executableURL, fileType: 2, ignoringLegacyArchitectures: true)
-        guard let slice = slices.first(where: { IPAPluginMachO.isDeviceIOS($0) &&
-                IPAPluginMachO.architectureName($0) == "arm64" }) else {
-            throw ExecutionFailure("当前解释器仅接受标准 ARM64 应用主程序。")
-        }
+        let images = try GuestImageGraph.make(bundle)
         var value: UInt64 = 0
         var error = [CChar](repeating: 0, count: 512)
-        let result = bundle.executableURL.path.withCString { path in
+        // Keep all C strings and dependency ordinal arrays alive until the
+        // interpreter returns; they are never exposed to Guest addresses.
+        var pointers: [UnsafeMutablePointer<CChar>] = []
+        var dependencyStorage: [UnsafeMutablePointer<Int32>] = []
+        defer {
+            for p in pointers { free(p) }
+            for p in dependencyStorage { p.deallocate() }
+        }
+        var inputs: [BoxImageInput] = []
+        for image in images {
+            guard let path = strdup(image.url.path) else {
+                throw ExecutionFailure("无法分配运行路径。")
+            }
+            pointers.append(path)
+            let dep = UnsafeMutablePointer<Int32>.allocate(capacity: max(1, image.dependencies.count))
+            for (i, target) in image.dependencies.enumerated() { dep[i] = target }
+            dependencyStorage.append(dep)
+            inputs.append(BoxImageInput(path: UnsafePointer(path), sliceOffset: image.slice.offset,
+                                        sliceSize: image.slice.size, dependencies: UnsafePointer(dep),
+                                        dependencyCount: image.dependencies.count))
+        }
+        let result = inputs.withUnsafeBufferPointer { images in
             error.withUnsafeMutableBufferPointer { buffer in
-                BoxInterpretMachO(path, slice.offset, slice.size, &value, buffer.baseAddress!, buffer.count)
+                BoxInterpretImages(images.baseAddress, images.count, &value, buffer.baseAddress, buffer.count)
             }
         }
         guard result == 0 else {
@@ -87,7 +105,7 @@ private struct BoxInterpreterView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("ARM64 无 JIT 解释执行").font(.headline)
-            Text("直接执行 MH_EXECUTE 的 LC_MAIN，尚不支持动态链接、系统调用或应用界面。仅运行可信自有程序。")
+            Text("执行 MH_EXECUTE 的 LC_MAIN，支持有限的包内 dylib、Chained Fixups 和 libSystem 内存函数。尚不支持 Objective-C/Swift 运行时或应用界面。仅运行可信自有程序。")
                 .font(.caption).foregroundStyle(.secondary)
             TextField("IPA SHA-256", text: $expected)
                 .textInputAutocapitalization(.never).autocorrectionDisabled()

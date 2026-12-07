@@ -33,3 +33,7 @@
 ## 2026-12-07：独立 ARM64 解释执行入口
 
 按要求从 Seal Box IPA 构建移除 ABI 1 夹具框架、内置模拟/探针界面和 JIT 探针按钮。开发回归夹具保留在独立工具目录，不再打包进该 Seal 构建。新增 BoxRuntimeEngine：复用仓库的 Unicorn TCI 静态库，在独立扩展中对标准 ARM64 MH_EXECUTE 实际映射 guest segments、执行 LC_MAIN，限制内存、指令数、时间，拦截中断，不把 Guest 地址映射到宿主，不请求 JIT。入口对动态链接、fixups、PAC、系统调用和 UIKit/SwiftUI 桥接明确拒绝或不支持。此为真实解释器的有限子集，不是通用 iOS 应用运行器；普通第三方 IPA 仍不支持。签名和真机执行尚未验证。生产发布门保持关闭。
+
+## ARM64 动态链接子集
+
+新增按 LC_LOAD_DYLIB 顺序解析包内依赖的 GuestImageGraph，支持 @loader_path、@executable_path、@rpath 和缺失弱依赖。解释器使用独立 guest 地址空间映射可达 MH_DYLIB，执行有限的 DYLD_CHAINED_PTR_64 / 64_OFFSET rebase/bind，并从导出 trie 查找符号。libSystem 的 strlen、memcpy、memmove、memset、memcmp 由受限 guest 内存 ABI 执行，不映射宿主地址或调用任意宿主符号。拒绝旧 dyld opcode、PAC、多链页、reexport、初始化函数、TLS、ObjC/Swift 元数据和未实现系统库。UIKit / SwiftUI 尚未接入；普通 iOS IPA 仍不能普遍运行。源码尚未经 Xcode 编译及真机验证；不包含模拟成功或测试界面。此前构建失败日志不可读取。
