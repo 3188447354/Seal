@@ -151,7 +151,8 @@ actor BoxLibrary {
         published = true
     }
 
-    func prepareSharedLaunch(_ containerID: UUID, for id: UUID, expectedSHA256: String, resign: Bool = false) throws {
+    @discardableResult
+    func prepareSharedLaunch(_ containerID: UUID, for id: UUID, expectedSHA256: String, resign: Bool = false) throws -> UUID {
         guard let sharedRoot else { throw BoxSandbox.failure("当前签名未授权 Box 专属 App Group。") }
         let lease = try sharedAccess(mutating: true)
         defer { withExtendedLifetime(lease) {} }
@@ -174,6 +175,7 @@ actor BoxLibrary {
         _ = try BoxLiveProcess.paths(for: request, root: sharedRoot)
         try BoxLiveProcess.publish(request, root: sharedRoot)
         published = true
+        return requestID
     }
     #endif
 

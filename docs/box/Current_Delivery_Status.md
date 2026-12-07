@@ -103,3 +103,7 @@ CI 增加 Xcode 实际生成的 arm64 iOS executable 转换回读、原始代码
 ## 早期进程 Foundation 身份和标准偏好
 
 在 BoxEarlyRunner 中、真实 Guest dlopen 之前，安装独立进程的 NSBundle.mainBundle class method 与 NSUserDefaults.standardUserDefaults 映射。标准偏好以所选容器 Library/Preferences/SealBoxStandardDefaults.plist 为唯一持久文件，锁内原子提交、注册默认值不持久化，常用 typed API 和 persistentDomain 支持。CFBundleGetMainBundle 单独回读并记录是否仍为 runner 身份；不改写系统私有缓存，不声明 CFPreferences、显式 suite、系统签名身份或完整 UserDefaults API 已重定向。原有 Guest 自带偏好文件格式未迁移。新增 macOS Foundation 多进程持久化及容器隔离测试；尚未通过 iOS 真机验证。未实现普通 IPA 的内嵌独立进程激活及跨进程 Scene。IPA 暂停保持。
+
+## 跨进程真实运行阶段回传
+
+共享启动请求带唯一 UUID，宿主只读取匹配请求的原子 RuntimeStatus.json；独立进程在实际消费、返回原生控制器、UIKit 容器 viewDidAppear、扩展 Scene inactive/background、模块成功 flush 等节点回传。早期独立目标记录准备调用及主入口返回。失败不冒充成功；没有状态不是进程已退出的证明。该回传不是完整 UIApplication 生命周期，也不提供普通 IPA 的远程 Scene 激活或输入转发。仅既有 ExtensionKit ABI 2 界面使用真实 UIKit 控制器承载。IPA 暂停保持，待编译及真机检查。

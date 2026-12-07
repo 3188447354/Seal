@@ -1,6 +1,8 @@
 #import <Foundation/Foundation.h>
 #import "BoxEarlyMain.h"
 #include <assert.h>
+#include <stdio.h>
+#include <string.h>
 int main(int argc, char **argv) {
     @autoreleasepool {
         assert(argc == 4);

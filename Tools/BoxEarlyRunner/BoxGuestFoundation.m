@@ -14,6 +14,7 @@
 @property(nonatomic, strong) NSMutableDictionary<NSString *, id> *boxValues;
 @property(nonatomic, strong) NSMutableDictionary<NSString *, id> *boxRegistered;
 @property(nonatomic, copy) NSString *boxDomain;
+@property(nonatomic) BOOL boxLastWriteFailed;
 - (instancetype)initWithFile:(NSURL *)file domain:(NSString *)domain values:(NSDictionary *)values;
 @end
 
@@ -41,9 +42,11 @@
     if (!data || data.length > 8 * 1024 * 1024 ||
         ![data writeToURL:self.boxFile options:NSDataWritingAtomic error:&error]) {
         NSLog(@"[Box] Guest preference write failed: %@", error.localizedDescription ?: @"size limit");
+        self.boxLastWriteFailed = YES;
         return NO;
     }
     self.boxValues = next;
+    self.boxLastWriteFailed = NO;
     return YES;
 }
 - (void)setObject:(id)value forKey:(NSString *)key {
@@ -98,7 +101,12 @@
     if (saved) [[NSNotificationCenter defaultCenter] postNotificationName:NSUserDefaultsDidChangeNotification object:self];
 }
 - (void)removePersistentDomainForName:(NSString *)domainName { [self setPersistentDomain:@{} forName:domainName]; }
-- (BOOL)synchronize { return YES; } // each successful mutation is already persisted
+- (BOOL)synchronize {
+    [self.boxLock lock];
+    BOOL saved = !self.boxLastWriteFailed;
+    [self.boxLock unlock];
+    return saved;
+}
 - (BOOL)boolForKey:(NSString *)key { id v=[self objectForKey:key]; return [v respondsToSelector:@selector(boolValue)] ? [v boolValue] : NO; }
 - (NSInteger)integerForKey:(NSString *)key { id v=[self objectForKey:key]; return [v respondsToSelector:@selector(integerValue)] ? [v integerValue] : 0; }
 - (float)floatForKey:(NSString *)key { id v=[self objectForKey:key]; return [v respondsToSelector:@selector(floatValue)] ? [v floatValue] : 0; }

@@ -28,6 +28,7 @@ struct BoxNativeRuntimeHost: View {
     @State private var pendingReturn: URL?
     @State private var returnContainerID: UUID?
     @State private var sharedLaunch = false
+    @State private var sharedRequestID: UUID?
 
     init(selectedGuest: BoxGuest) {
         self.selectedGuest = selectedGuest
@@ -161,6 +162,22 @@ struct BoxNativeRuntimeHost: View {
             } message: {
                 Text("若宿主数据已变化，将拒绝覆盖。成功同步将替换持久数据并重建缓存目录。")
             }
+            .task(id: sharedRequestID) {
+                guard let id = sharedRequestID, let root = BoxSandbox.root else { return }
+                let requested = Date()
+                while !Task.isCancelled {
+                    if let status = BoxLiveProcess.status(root: root, id: id) {
+                        result = status.stage.label
+                        if status.stage.terminal { return }
+                        if status.stage == .requested, Date().timeIntervalSince(requested) > 30 {
+                            result = "尚未收到独立进程确认；不代表已启动。"
+                        }
+                    } else {
+                        result = "暂无本次运行状态；不代表已启动或已退出。"
+                    }
+                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                }
+            }
             .task {
                 do { monitor = try await AppExtensionPoint.Monitor(appExtensionPoint: .boxProbeScene) }
                 catch { result = error.localizedDescription }
@@ -175,8 +192,9 @@ struct BoxNativeRuntimeHost: View {
         Task {
             defer { busy = false }
             do {
-                try await BoxLibrary.shared.prepareSharedLaunch(id, for: selectedGuest.id,
+                let requestID = try await BoxLibrary.shared.prepareSharedLaunch(id, for: selectedGuest.id,
                     expectedSHA256: selectedGuest.package.sha256, resign: resign)
+                sharedRequestID = requestID
                 sharedLaunch = true
                 result = "已提交运行请求，等待独立扩展启动。"
             } catch { result = (error as? ImportFailure)?.reason ?? error.localizedDescription }

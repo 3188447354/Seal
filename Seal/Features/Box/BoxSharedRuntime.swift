@@ -72,6 +72,57 @@ enum BoxLiveProcess {
         }
     }
 
+    enum Stage: String, Codable, Sendable {
+        case requested, preparing, invokingMain, controllerLoaded, visible
+        case inactive, background, flushed, returned, failed
+
+        var terminal: Bool { self == .flushed || self == .returned || self == .failed }
+        var label: String {
+            switch self {
+            case .requested: "已提交运行请求，尚未确认进程启动"
+            case .preparing: "独立进程已消费请求，正在校验应用"
+            case .invokingMain: "早期进程准备调用原生入口（尚未确认界面）"
+            case .controllerLoaded: "原生模块已返回控制器"
+            case .visible: "远程扩展承载的控制器已显示"
+            case .inactive: "远程扩展 Scene 暂不活跃"
+            case .background: "远程扩展 Scene 已进入后台"
+            case .flushed: "原生模块已确认停止写入；进程可能仍存活"
+            case .returned: "Guest 主入口已返回"
+            case .failed: "运行请求失败，请查看扩展日志"
+            }
+        }
+    }
+
+    struct Status: Codable, Sendable {
+        let requestID: UUID
+        let stage: Stage
+        let updatedAt: Date
+    }
+
+    private static func statusURL(_ root: URL) -> URL { root.appendingPathComponent("RuntimeStatus.json") }
+
+    // A diagnostic record, not an authorization token or a process liveness
+    // signal. Writers hold the runtime lease; readers never take that lease.
+    static func status(root: URL, id: UUID) -> Status? {
+        guard let url = try? BoxSandbox.regular(statusURL(root)),
+              let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+              (1...4096).contains(size),
+              let data = try? Data(contentsOf: url),
+              let value = try? JSONDecoder().decode(Status.self, from: data),
+              value.requestID == id else { return nil }
+        return value
+    }
+
+    static func report(root: URL, id: UUID, stage: Stage) {
+        guard let current = status(root: root, id: id), !current.stage.terminal else { return }
+        do {
+            try JSONEncoder().encode(Status(requestID: id, stage: stage, updatedAt: Date()))
+                .write(to: statusURL(root), options: .atomic)
+        } catch {
+            NSLog("[Box] Failed to write runtime stage.")
+        }
+    }
+
     static func store(_ root: URL) -> URL {
         root.appendingPathComponent("Store", isDirectory: true)
     }
@@ -96,12 +147,21 @@ enum BoxLiveProcess {
     // Callers hold the same BoxRuntimeLease when publishing or consuming.
     static func publish(_ request: Request, root: URL) throws {
         try validatePlugins(request)
-        try JSONEncoder().encode(request).write(to: pending(root), options: .atomic)
+        try JSONEncoder().encode(Status(requestID: request.id, stage: .requested, updatedAt: Date()))
+            .write(to: statusURL(root), options: .atomic)
+        do {
+            try JSONEncoder().encode(request).write(to: pending(root), options: .atomic)
+        } catch {
+            try? FileManager.default.removeItem(at: statusURL(root))
+            throw error
+        }
     }
 
     static func cancel(root: URL) throws {
         let url = pending(root)
         if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+        let status = statusURL(root)
+        if FileManager.default.fileExists(atPath: status.path) { try FileManager.default.removeItem(at: status) }
         // Only disposable root-level artifacts of previously pending requests.
         for file in try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) {
             let name = file.deletingPathExtension().lastPathComponent
@@ -128,6 +188,7 @@ enum BoxLiveProcess {
             throw BoxSandbox.failure("启动请求需要对应的独立运行目标。")
         }
         try FileManager.default.removeItem(at: url)
+        report(root: root, id: request.id, stage: .preparing)
         return request
     }
 

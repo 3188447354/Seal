@@ -86,6 +86,8 @@ private struct BoxInterpreterView: View {
     @State private var nativeLocked = false
     @State private var triedSharedLaunch = false
     @State private var sharedDataActive = false
+    @State private var runtimeRequestID: UUID?
+    @Environment(\.scenePhase) private var scenePhase
     private enum RunMode: String, CaseIterable, Identifiable {
         case interpreted = "解释执行"
         case native = "原生签名模块"
@@ -99,12 +101,13 @@ private struct BoxInterpreterView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let controller {
-                BoxSceneHost(controller: controller)
+                BoxSceneHost(controller: controller, didAppear: { report(.visible) })
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 Button("关闭原生界面") {
                     if sharedDataActive {
                         do {
                             try BoxNativeLoader.flushForExchange()
+                            report(.flushed)
                             self.controller = nil
                             result = "模块已确认停止写入。共享数据无需导回；关闭扩展释放运行锁。"
                         } catch { result = error.localizedDescription }
@@ -161,6 +164,15 @@ private struct BoxInterpreterView: View {
             if !result.isEmpty { Text(result).font(.footnote).textSelection(.enabled) }
         }
         .padding()
+        .onChange(of: scenePhase) { _, phase in
+            guard controller != nil else { return }
+            switch phase {
+            case .active: break // actual viewDidAppear records visibility
+            case .inactive: report(.inactive)
+            case .background: report(.background)
+            @unknown default: break
+            }
+        }
         .task {
             guard !triedSharedLaunch, let root = BoxSandbox.root else { return }
             triedSharedLaunch = true
@@ -261,13 +273,25 @@ private struct BoxInterpreterView: View {
 
 
     @MainActor
+    private func report(_ stage: BoxLiveProcess.Stage) {
+        guard let id = runtimeRequestID, let root = BoxSandbox.root else { return }
+        BoxLiveProcess.report(root: root, id: id, stage: stage)
+    }
+
+    @MainActor
     private func runShared(root: URL) async {
         guard !busy, !BoxNativeLoader.hasAttemptedLoad else { return }
         busy = true
         defer { busy = false; nativeLocked = BoxNativeLoader.hasAttemptedLoad }
         do {
             let lease = try BoxRuntimeLease(root: root)
+            defer { withExtendedLifetime(lease) {} }
             let request = try BoxLiveProcess.consume(root: root)
+            runtimeRequestID = request.id
+            var loaded = false
+            defer {
+                if !loaded { report(.failed) }
+            }
             defer {
                 if request.signedSHA256 != nil {
                     try? FileManager.default.removeItem(at: BoxLiveProcess.signedArtifact(request.id, root: root))
@@ -282,6 +306,8 @@ private struct BoxInterpreterView: View {
             let plugins = request.pluginIDs ?? []
             controller = try BoxNativeLoader.open(prepared, data: paths.data, lease: lease, pluginIDs: plugins)
             sharedDataActive = true
+            loaded = true
+            report(.controllerLoaded)
             result = "已通过原生签名模块启动，加载 \(plugins.count) 个启用插件，正在直接读写所选 Box 容器。"
         } catch {
             result = (error as? ImportFailure)?.reason ?? error.localizedDescription

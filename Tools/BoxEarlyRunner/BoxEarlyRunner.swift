@@ -26,6 +26,7 @@ struct BoxEarlyRunner {
         let lease = try BoxRuntimeLease(root: root)
         defer { withExtendedLifetime(lease) {} }
         let request = try BoxLiveProcess.consume(root: root, preparedMain: true)
+        defer { BoxLiveProcess.report(root: root, id: request.id, stage: .failed) }
         let paths = try BoxLiveProcess.paths(for: request, root: root)
         defer { try? FileManager.default.removeItem(at: paths.ipa) }
         let prepared = try BoxPreparedIPA.prepare(paths.ipa, launch: request.runtimeLaunch, preparedMain: true)
@@ -72,6 +73,7 @@ struct BoxEarlyRunner {
         if BoxGuestCFMainBundleMatches() == 0 {
             NSLog("[BoxEarlyRunner] CFBundleGetMainBundle still has runner identity.")
         }
+        BoxLiveProcess.report(root: root, id: request.id, stage: .invokingMain)
         var result: Int32 = 0
         let status = image.path.withCString { path in
             error.withUnsafeMutableBufferPointer { buffer in
@@ -84,6 +86,7 @@ struct BoxEarlyRunner {
         }
         // Keep the lease until exit; a native Guest may have registered
         // atexit handlers or left threads running after main returned.
+        BoxLiveProcess.report(root: root, id: request.id, stage: .returned)
         withExtendedLifetime(lease) { exit(result) }
     }
 }
