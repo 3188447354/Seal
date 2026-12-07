@@ -295,18 +295,27 @@ struct UpdateDownloadPolicyTests {
         let directory = FileManager.default.temporaryDirectory
             .appending(path: "seal-completed-test-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: directory) }
-        #expect(UpdateDownloadCompletedStore.load(in: directory) == nil)
+        let source = try #require(URL(string: "https://example.com/Seal.ipa"))
+        let other = try #require(URL(string: "https://example.com/Other.ipa"))
+        #expect(UpdateDownloadCompletedStore.load(for: source, in: directory) == nil)
         let record = UpdateDownloadCompletedRecord(
-            sourceURL: "https://example.com/Seal.ipa",
+            sourceURL: source.absoluteString,
             fileName: "seal-update-test.ipa",
             savedAt: Date(timeIntervalSince1970: 1_800_000_000))
-        UpdateDownloadCompletedStore.save(record, in: directory)
-        let loaded = try #require(UpdateDownloadCompletedStore.load(in: directory))
+        UpdateDownloadCompletedStore.save(record, for: source, in: directory)
+        let otherRecord = UpdateDownloadCompletedRecord(sourceURL: other.absoluteString,
+            fileName: "seal-update-other.ipa", savedAt: record.savedAt)
+        UpdateDownloadCompletedStore.save(otherRecord, for: other, in: directory)
+        let loaded = try #require(UpdateDownloadCompletedStore.load(for: source, in: directory))
         #expect(loaded.sourceURL == record.sourceURL)
         #expect(loaded.fileName == record.fileName)
         #expect(abs(loaded.savedAt.timeIntervalSince(record.savedAt)) < 0.001)
-        UpdateDownloadCompletedStore.clear(in: directory)
-        #expect(UpdateDownloadCompletedStore.load(in: directory) == nil)
+        UpdateDownloadCompletedStore.clear(for: source, in: directory)
+        #expect(UpdateDownloadCompletedStore.load(for: source, in: directory) == nil)
+        #expect(UpdateDownloadCompletedStore.load(for: other, in: directory)?.fileName == otherRecord.fileName)
+        #expect(UpdateDownloadCompletedStore.all(in: directory).map(\.sourceURL) == [other.absoluteString])
+        UpdateDownloadCompletedStore.clear(for: other, in: directory)
+        #expect(UpdateDownloadCompletedStore.all(in: directory).isEmpty)
     }
 
     @Test
