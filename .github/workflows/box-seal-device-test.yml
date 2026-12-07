@@ -63,6 +63,11 @@ jobs:
         run: |
           python3 Scripts/generate-box-test-project.py
           xcodegen generate --spec project-box-test.yml
+          for target in Seal BoxProbeScene BoxProbeGuest BoxProbePlugin; do
+            actual="$(xcodebuild -project Seal.xcodeproj -target "$target" -configuration Release -sdk iphoneos -showBuildSettings | awk -F ' = ' '/^[[:space:]]*IPHONEOS_DEPLOYMENT_TARGET = / {print $2; exit}')"
+            echo "$target deployment: $actual"
+            test "$actual" = 26.2
+          done
       - name: Compile and package Seal test IPA
         run: |
           set -o pipefail

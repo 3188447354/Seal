@@ -16,12 +16,13 @@ project = once(project, '      - target: SealTunnel\n        embed: true\n',
     '      - target: BoxProbeGuest\n        embed: true\n        link: false\n'
     '      - target: BoxProbePlugin\n        embed: true\n        link: false\n')
 project = once(project, '        PRODUCT_NAME: Seal\n',
-    '        PRODUCT_NAME: Seal\n        EX_ENABLE_EXTENSION_POINT_GENERATION: YES\n'
+    '        PRODUCT_NAME: Seal\n        IPHONEOS_DEPLOYMENT_TARGET: "26.2"\n        EX_ENABLE_EXTENSION_POINT_GENERATION: YES\n'
     '        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) BOX_RUNTIME_TEST"\n')
 targets = probe[probe.index("  BoxProbeScene:\n"):]
 for name, directory in (("Scene", "Scene"), ("GuestModule", "GuestModule"), ("PluginModule", "PluginModule")):
     targets = once(targets, f"sources: [{name}]", f"sources: [Tools/BoxRuntimeProbe/{directory}]")
 targets = targets.replace("    platform: iOS\n", '    platform: iOS\n    deploymentTarget: "26.2"\n')
+targets = targets.replace("      base:\n", '      base:\n        IPHONEOS_DEPLOYMENT_TARGET: "26.2"\n')
 targets = targets.replace("        PRODUCT_BUNDLE_IDENTIFIER: org.seal.testing.BoxRuntimeProbe.Scene",
     '        PRODUCT_BUNDLE_IDENTIFIER: com.mjorb.seal.BoxProbeScene\n'
     '        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) BOX_RUNTIME_TEST"\n'
