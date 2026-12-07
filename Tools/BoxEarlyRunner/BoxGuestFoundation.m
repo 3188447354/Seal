@@ -39,13 +39,18 @@
     NSError *error = nil;
     NSData *data = [NSPropertyListSerialization dataWithPropertyList:next
         format:NSPropertyListBinaryFormat_v1_0 options:0 error:&error];
-    if (!data || data.length > 8 * 1024 * 1024 ||
+    // Freeze the exact serialized graph before publishing it in memory.
+    // A shallow mutableCopy would retain nested caller-owned objects.
+    NSDictionary *snapshot = data && data.length <= 8 * 1024 * 1024 ?
+        [NSPropertyListSerialization propertyListWithData:data
+            options:NSPropertyListImmutable format:nil error:&error] : nil;
+    if (![snapshot isKindOfClass:NSDictionary.class] ||
         ![data writeToURL:self.boxFile options:NSDataWritingAtomic error:&error]) {
         NSLog(@"[Box] Guest preference write failed: %@", error.localizedDescription ?: @"size limit");
         self.boxLastWriteFailed = YES;
         return NO;
     }
-    self.boxValues = next;
+    self.boxValues = [snapshot mutableCopy];
     self.boxLastWriteFailed = NO;
     return YES;
 }
@@ -75,8 +80,17 @@
 }
 - (void)removeObjectForKey:(NSString *)key { [self setObject:nil forKey:key]; }
 - (void)registerDefaults:(NSDictionary<NSString *,id> *)registrationDictionary {
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:registrationDictionary
+        format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+    NSDictionary *snapshot = data && data.length <= 8 * 1024 * 1024 ?
+        [NSPropertyListSerialization propertyListWithData:data
+            options:NSPropertyListImmutable format:nil error:nil] : nil;
+    if (![snapshot isKindOfClass:NSDictionary.class]) {
+        [NSException raise:NSInvalidArgumentException format:@"Invalid Box registration defaults"];
+        return;
+    }
     [self.boxLock lock];
-    [self.boxRegistered addEntriesFromDictionary:registrationDictionary];
+    [self.boxRegistered addEntriesFromDictionary:snapshot];
     [self.boxLock unlock];
 }
 - (NSDictionary<NSString *,id> *)dictionaryRepresentation {

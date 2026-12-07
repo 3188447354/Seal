@@ -22,10 +22,9 @@ final class BoxNativeGuestSession: ObservableObject {
         generation = requestID
         message = "正在创建独立 Guest 进程。"
         do {
-            let process = try await AppExtensionProcess(configuration: .init(
-                appExtensionIdentity: identity, onInterruption: { [weak self] in
-                    Task { @MainActor in self?.fail("Guest 进程连接中断。", id: requestID) }
-                }))
+            let process = try await Self.makeProcess(identity: identity, onInterruption: { [weak self] in
+                Task { @MainActor in self?.fail("Guest 进程连接中断。", id: requestID) }
+            })
             guard generation == requestID else { process.invalidate(); return }
             self.process = process
             let connection = try process.makeXPCConnection()
@@ -59,6 +58,16 @@ final class BoxNativeGuestSession: ObservableObject {
             fail((error as? ImportFailure)?.reason ?? error.localizedDescription, id: requestID)
             throw error
         }
+    }
+
+    // Construct the SDK's non-Sendable configuration outside the main actor.
+    // Only the interruption callback hops back to the session's actor.
+    nonisolated private static func makeProcess(
+        identity: AppExtensionIdentity,
+        onInterruption: @escaping @Sendable () -> Void
+    ) async throws -> AppExtensionProcess {
+        try await AppExtensionProcess(configuration: .init(
+            appExtensionIdentity: identity, onInterruption: onInterruption))
     }
 
     private func attach(pid: Int32, error: String?, id: UUID) {

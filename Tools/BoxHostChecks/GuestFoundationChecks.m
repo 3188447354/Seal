@@ -17,6 +17,17 @@ int main(int argc, char **argv) {
             [defaults setObject:@"persisted" forKey:@"text"];
             [defaults setObject:@"delete" forKey:@"removed"];
             [defaults removeObjectForKey:@"removed"];
+            NSMutableArray *nested = [NSMutableArray arrayWithObject:@"original"];
+            NSMutableDictionary *domain = [[defaults persistentDomainForName:@"org.seal.box.fixture"] mutableCopy];
+            domain[@"nested"] = nested;
+            [defaults setPersistentDomain:domain forName:@"org.seal.box.fixture"];
+            assert([defaults synchronize]);
+            [nested addObject:@"caller mutation"];
+            assert([[defaults arrayForKey:@"nested"] isEqualToArray:@[@"original"]]);
+            NSMutableArray *registered = [NSMutableArray arrayWithObject:@"volatile"];
+            [defaults registerDefaults:@{@"registeredNested": registered}];
+            [registered addObject:@"caller mutation"];
+            assert([[defaults arrayForKey:@"registeredNested"] isEqualToArray:@[@"volatile"]]);
         } else if (strcmp(argv[3], "migrate") == 0) {
             assert([defaults integerForKey:@"legacyCounter"] == 9);
             [defaults removeObjectForKey:@"legacyCounter"];
@@ -31,6 +42,8 @@ int main(int argc, char **argv) {
             assert([[defaults stringForKey:@"text"] isEqualToString:@"persisted"]);
             assert([defaults objectForKey:@"removed"] == nil);
             assert([defaults objectForKey:@"transient"] == nil);
+            assert([[defaults arrayForKey:@"nested"] isEqualToArray:@[@"original"]]);
+            assert([defaults objectForKey:@"registeredNested"] == nil);
         } else {
             assert([defaults objectForKey:@"counter"] == nil);
             assert([defaults objectForKey:@"text"] == nil);

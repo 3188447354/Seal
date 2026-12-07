@@ -123,3 +123,11 @@ Box 宿主将 EXHostViewController 的实际系统激活/断开 delegate 接入�
 ## BoxLiveProcess 扩展编译边界修正
 
 专项 CI 47868550300 拒绝 APPLICATION_EXTENSION_API_ONLY=NO。非 UI 扩展不再编译独立应用的 BoxEarlyRunner 源码或调用不可用于扩展的 UIApplication.sharedApplication；恢复 YES。XPC 独立进程保留一次性请求、UUID、路径和运行锁校验，消费后仅清理本次专用重签副本，明确回传普通 UIApplication 启动未获支持并记录失败；宿主校验返回 PID 且不建立虚假 Scene。独立 BoxEarlyRunner 应用的原生主入口及既有 ABI 2 路径不变。普通 IPA 在 Seal 内启动仍是阻塞项；不能将扩展预检当作 Guest 执行成功。IPA 打包继续暂停，待 Xcode CI 与真机验证。
+
+## 标准偏好对象快照修复
+
+持久域提交使用实际序列化后的不可变属性列表快照更新内存，避免调用方修改嵌套可变对象导致内存状态偏离已原子保存的文件；注册默认值同样复制为不可变快照，仍只在内存有效。新增调用者修改数组后的读取断言及跨进程持久化、注册值不落盘断言。仅影响现有标准 UserDefaults 实现，不声明直接 CFPreferences、系统 Home 或 CFBundle 已重定向。待 macOS Foundation CI 执行，IPA 打包暂停不变。
+
+## Swift 并发编译修复
+
+专项 CI 47873214437 在 BoxNativeGuestSession 的 AppExtensionProcess.Configuration 跨 actor 传递处失败。将配置构造移至 nonisolated 异步工厂，回调显式 Sendable 并回到 MainActor 更新会话；保留严格并发检查。合并已准备的偏好快照回归修复。待 Xcode 验证，未取得真机结果。
