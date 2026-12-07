@@ -5,6 +5,8 @@ on:
     paths:
       - 'Seal/Features/Box/**'
       - 'Tools/BoxRuntimeEngine/**'
+      - 'Tools/BoxHostChecks/native-main-image.sh'
+      - 'Tools/BoxHostChecks/NativeMainImageChecks.swift'
       - 'Scripts/generate-box-test-project.py'
       - 'Scripts/verify-box-runtime-test.py'
       - '.github/workflows/box-seal-device-test.yml'
@@ -69,6 +71,10 @@ jobs:
             -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" \
             -fobjc-arc -fsyntax-only Tools/BoxRuntimeEngine/BoxObjCBridge.m \
             2>&1 | tee build/box-ci-environment/objc-bridge-compile.log
+      - name: Verify native main image conversion on a compiled iOS executable
+        run: |
+          set -euo pipefail
+          bash Tools/BoxHostChecks/native-main-image.sh 2>&1 | tee build/box-ci-environment/native-main-image.log
       - name: Install pinned build dependencies
         run: |
           set -euo pipefail

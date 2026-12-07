@@ -85,3 +85,5 @@ BoxJITLess 校验 ABI 2 模块路径、架构和签名条目，通过系统 dlop
 ## 普通 IPA 主程序原生准备（第一阶段）
 
 对照固定上游 LCMachOUtils 的 LCPatchExecSlice：在已验证的私有副本中将标准 thin arm64 PIE MH_EXECUTE 准备为 MH_DYLIB，保留 PAGEZERO/依赖序号，记录 LC_MAIN 文件偏移到 SealBoxPreparedMain，使用 LC_ID_DYLIB 和 loader-relative 依赖路径。不使用上游的无效加载命令、链接校验绕过或 JIT。拒绝不支持的架构、加密、重复依赖、特殊入口及不兼容布局。复用宿主已有证书重签并校验主映像签名，导出明确标识为准备产物的 ZIP，而非安装 IPA。此阶段还未连接早期 LiveProcess、系统 Bundle/Home/Defaults 映射和 UIApplicationMain。任何加载资格仍须由真机 iOS 验证；不能把准备成功当运行成功。
+
+CI 增加 Xcode 实际生成的 arm64 iOS executable 转换回读、原始代码字节与依赖顺序比较，以及本地 ad-hoc 签名结构验证；该检查不代表真机可加载。
