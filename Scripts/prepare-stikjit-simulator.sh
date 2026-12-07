@@ -20,7 +20,7 @@ for arch in arm64 x86_64; do
     -o "$tmp/StikJIT-$arch" "$vendor/Simulator/StikJITSimulator.swift" "$vendor/Sources/StikJITError.swift"
 done
 xcrun lipo -create "$tmp/StikJIT-arm64" "$tmp/StikJIT-x86_64" -output "$tmp/StikJIT"
-xcrun lipo -verify_arch arm64 x86_64 "$tmp/StikJIT"
+xcrun lipo "$tmp/StikJIT" -verify_arch arm64 x86_64
 rm -rf "$sim/Modules/StikJIT.swiftmodule"
 mkdir -p "$sim/Modules"
 cp -R "$tmp/Modules/StikJIT.swiftmodule" "$sim/Modules/"

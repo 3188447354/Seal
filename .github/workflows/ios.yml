@@ -168,9 +168,6 @@ jobs:
 
   build-package:
     needs: compile-gate
-    env:
-      SEAL_TEST_VERSION: ${{ github.ref_name == 'develop/box-runtime' && '1.1.1.10' || '' }}
-      SEAL_OUTPUT_DIR: ${{ github.workspace }}/build/Seal 更新包
     runs-on: macos-15
     timeout-minutes: 45
     steps:
