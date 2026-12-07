@@ -23,7 +23,8 @@ struct ArchiveChecks {
     }
     static func fixture(_ root: URL, invalidPath: String? = nil, encrypted: Bool = false,
                         minimum: String = "17.4", duplicateManifest: Bool = false,
-                        fileType: UInt32 = 2, extraEntries: [(String, Data)] = []) throws -> URL {
+                        fileType: UInt32 = 2, extraEntries: [(String, Data)] = [],
+                        extraCommands: [Data] = []) throws -> URL {
         let url = root.appendingPathComponent("\(UUID()).ipa")
         let zip = try Archive(url: url, accessMode: .create)
         let info = try PropertyListSerialization.data(fromPropertyList: [
@@ -33,9 +34,12 @@ struct ArchiveChecks {
         var words: [UInt32] = [0xfeedfacf, 0x0100000c, 0, fileType, encrypted ? 2 : 1,
                                encrypted ? 48 : 24, 0, 0, 0x32, 24, 2, 0x00110400, 0, 0]
         if encrypted { words += [0x2c, 24, 0, 4, 1, 0] }
-        let executable = words.reduce(into: Data()) { bytes, word in
+        words[4] += UInt32(extraCommands.count)
+        words[5] += UInt32(extraCommands.reduce(0) { $0 + $1.count })
+        var executable = words.reduce(into: Data()) { bytes, word in
             withUnsafeBytes(of: word.littleEndian) { bytes.append(contentsOf: $0) }
         }
+        for command in extraCommands { executable.append(command) }
         var entries = [("Payload/Demo.app/Info.plist", info), ("Payload/Demo.app/Demo", executable),
                        ("Payload/Demo.app/Resources/example.txt", Data("真实资源".utf8)),
                        ("Outside.txt", Data([42]))]
@@ -128,6 +132,21 @@ struct ArchiveChecks {
         try check(native.embeddedLibraries.allSatisfy { $0.architectures == ["arm64"] && !$0.hasSignature }, "library metadata")
         try fm.removeItem(at: native.directory)
         print("PASS embedded framework and dylib inventory; extension excluded")
+        try check(native.linkage.count == 3, "per-image linkage inventory")
+        let strong = IPAPluginMachO.loadCommand("@rpath/Demo.framework/Native")
+        var weak = IPAPluginMachO.loadCommand("/usr/lib/libOptional.dylib")
+        weak.replaceSubrange(0..<4, with: [0x18, 0, 0, 0x80])
+        let rpath = IPAPluginMachO.rpathCommand("@executable_path/Frameworks")
+        let linked = try fixture(root, extraCommands: [strong, weak, rpath])
+        let linkedBundle = try BoxArchiveInspection.materialize(linked, in: staging, supportedOS: os)
+        try check(linkedBundle.linkage.count == 1, "main slice inventory")
+        let image = linkedBundle.linkage[0]
+        try check(image.requiredLibraries == ["@rpath/Demo.framework/Native"], "strong load")
+        try check(image.weakLibraries == ["/usr/lib/libOptional.dylib"], "weak load")
+        try check(image.runpaths == ["@executable_path/Frameworks"], "runpath")
+        try check(!image.hasMainEntry && !image.hasLegacyEntry, "no synthetic entry claim")
+        try fm.removeItem(at: linkedBundle.directory)
+        print("PASS strong/weak linkage inventory and runpaths; no runtime resolution")
         let invalidLibraries: [(String, [(String, Data)])] = [
             ("malformed dylib", [(prefix + "Bad.dylib", Data([1,2,3]))]),
             ("simulator dylib", [(prefix + "Bad.dylib", library(platform: 7))]),
@@ -145,7 +164,7 @@ struct ArchiveChecks {
                 print("PASS rejected \(name) and cleaned staging")
             }
         }
-        print("17 archive checks passed; no IPA was executed.")
+        print("18 archive checks passed; no IPA was executed.")
         // Linux/macOS test adapter uses the system SHA-256 utility, not a fake digest.
         func digest(_ url: URL) throws -> String {
             let process = Process()

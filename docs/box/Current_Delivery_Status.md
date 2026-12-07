@@ -25,3 +25,7 @@
 重新运行 `python3 Tools/BoxRuntimeLab/runtime_lab.py check`、`python3 Tools/BoxRuntimeLab/test_source.py`（7 项通过）、`bash Tools/BoxRuntimeLab/test_host.sh`（3 轮宿主夹具通过）。仅验证归档完整性和宿主测试行为，不验证 iOS。
 
 详见 `Box_Acceptance_Report.md` 与 `Tools/BoxRuntimeLab/README.md`。本次合并交付未新增生产运行引擎代码。
+
+## 2026-12-07：加载准备增量
+
+新增逐 Mach-O、逐架构的强/弱依赖、LC_RPATH、入口与 fixup 类型清单，供后续 Loader 设计和诊断使用；不表示已完成 dyld 符号解析。主程序、内置库和插件统一拒绝加密或格式不足的加密命令。扩展与独立模块测试边界保持不变。新增宿主夹具断言，待 CI 实际编译验证。普通 IPA Guest Loader 和通用 JIT-Less 仍未完成。

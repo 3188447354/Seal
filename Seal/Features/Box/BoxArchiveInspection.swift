@@ -16,9 +16,24 @@ enum BoxArchiveInspection {
         let hasSignature: Bool
     }
 
+    /// Per-image, per-architecture load metadata. This is not a dyld resolution
+    /// result: the OS still decides signing, symbols and actual runtime loading.
+    struct ImageLinkage: Sendable {
+        let relativePath: String
+        let architecture: String
+        let requiredLibraries: [String]
+        let weakLibraries: [String]
+        let runpaths: [String]
+        let hasMainEntry: Bool
+        let hasLegacyEntry: Bool
+        let hasChainedFixups: Bool
+        let hasLegacyDyldInfo: Bool
+    }
+
     struct PreparationReport: Sendable {
         let executable: Executable
         let embeddedLibraries: [EmbeddedLibrary]
+        let linkage: [ImageLinkage]
     }
 
     /// A fully extracted, unmodified app. This is a preparation artifact, not an
@@ -29,6 +44,7 @@ enum BoxArchiveInspection {
         let executableURL: URL
         let executable: Executable
         let embeddedLibraries: [EmbeddedLibrary]
+        let linkage: [ImageLinkage]
     }
 
     static func inspect(_ source: URL, in staging: URL, supportedOS: OperatingSystemVersion) throws -> Executable {
@@ -131,13 +147,8 @@ enum BoxArchiveInspection {
         guard !arm64.isEmpty else {
             throw failure("IPA 没有兼容的 iOS arm64 主程序。", code: "SEAL-BOX-002")
         }
-        for slice in arm64 {
-            for command in slice.commands {
-                let kind = word(command, at: 0)
-                if (kind == 0x21 || kind == 0x2c), word(command, at: 16) != 0 {
-                    throw failure("此 IPA 的主程序受加密保护。", code: "SEAL-BOX-003")
-                }
-            }
+        guard arm64.allSatisfy({ !hasEncryptedOrMalformedEncryptionInfo($0) }) else {
+            throw failure("此 IPA 的主程序受加密保护或加密信息无效。", code: "SEAL-BOX-003")
         }
         let executableSlices = try IPAPluginMachO.read(output, fileType: 2, ignoringLegacyArchitectures: true)
             .filter(IPAPluginMachO.isDeviceIOS)
@@ -152,16 +163,40 @@ enum BoxArchiveInspection {
         let embedded = materialize ? try inspectEmbeddedLibraries(
             in: appURL, paths: files.keys.filter { $0.hasPrefix(appPrefix) }.map { String($0.dropFirst(appPrefix.count)) },
             main: arm64, supportedOS: supportedOS
-        ) : []
+        ) : (libraries: [], linkage: [])
+        let linkage = materialize ? arm64.map { imageLinkage($0, path: name) } + embedded.linkage : []
         return PreparedBundle(directory: staging, appURL: appURL, executableURL: output,
-                              executable: metadata, embeddedLibraries: embedded)
+                              executable: metadata, embeddedLibraries: embedded.libraries, linkage: linkage)
+    }
+
+    private static func imageLinkage(_ slice: IPAPluginMachO.Slice, path: String) -> ImageLinkage {
+        let commands = slice.commands
+        let kinds = Set(commands.map { word($0, at: 0) })
+        return ImageLinkage(
+            relativePath: path, architecture: IPAPluginMachO.architectureName(slice),
+            requiredLibraries: commands.compactMap(IPAPluginMachO.requiredLibraryPath),
+            weakLibraries: commands.filter { word($0, at: 0) == 0x80000018 }.compactMap(IPAPluginMachO.libraryPath),
+            runpaths: commands.compactMap(IPAPluginMachO.rpathPath),
+            hasMainEntry: kinds.contains(0x80000028),
+            hasLegacyEntry: kinds.contains(0x5),
+            hasChainedFixups: kinds.contains(0x80000034),
+            hasLegacyDyldInfo: kinds.contains(0x22) || kinds.contains(0x80000022)
+        )
+    }
+
+    private static func hasEncryptedOrMalformedEncryptionInfo(_ slice: IPAPluginMachO.Slice) -> Bool {
+        slice.commands.contains { command in
+            let kind = word(command, at: 0)
+            guard kind == 0x21 || kind == 0x2c else { return false }
+            return command.count < (kind == 0x2c ? 24 : 20) || word(command, at: 16) != 0
+        }
     }
 
     /// Conservative read-only preflight, not signature or load authorization.
     /// Embedded extensions, Watch apps and App Clips are not Guest libraries.
     private static func inspectEmbeddedLibraries(
         in app: URL, paths: [String], main: [IPAPluginMachO.Slice], supportedOS: OperatingSystemVersion
-    ) throws -> [EmbeddedLibrary] {
+    ) throws -> (libraries: [EmbeddedLibrary], linkage: [ImageLinkage]) {
         let paths = Set(paths.filter { path in
             !path.split(separator: "/").dropLast().contains {
                 $0.hasSuffix(".appex") || $0.hasSuffix(".app")
@@ -199,6 +234,7 @@ enum BoxArchiveInspection {
         }
         var compatible = main
         var report: [EmbeddedLibrary] = []
+        var linkage: [ImageLinkage] = []
         for relative in candidates.sorted() {
             try Task.checkCancellation()
             let url = app.appendingPathComponent(relative)
@@ -208,6 +244,10 @@ enum BoxArchiveInspection {
                     .filter(IPAPluginMachO.isDeviceIOS)
                     .filter { ["arm64", "arm64e"].contains(IPAPluginMachO.architectureName($0)) }
             } catch { throw embeddedFailure(relative) }
+            guard !slices.isEmpty, slices.allSatisfy({ !hasEncryptedOrMalformedEncryptionInfo($0) }) else {
+                throw embeddedFailure(relative)
+            }
+            linkage.append(contentsOf: slices.map { imageLinkage($0, path: relative) })
             compatible = compatible.filter { executable in
                 slices.contains { IPAPluginMachO.matchesArchitecture($0, executable: executable) }
             }
@@ -221,7 +261,7 @@ enum BoxArchiveInspection {
                                           minimumOS: version,
                                           hasSignature: relevant.allSatisfy { $0.commands.contains { word($0, at: 0) == 0x1d } }))
         }
-        return report
+        return (report, linkage)
     }
 
     /// Validates an imported plugin without loading it. Architecture and OS checks
@@ -230,12 +270,9 @@ enum BoxArchiveInspection {
         let slices = try IPAPluginMachO.read(url, fileType: 6, ignoringLegacyArchitectures: true)
             .filter(IPAPluginMachO.isDeviceIOS)
             .filter { ["arm64", "arm64e"].contains(IPAPluginMachO.architectureName($0)) }
-        guard !slices.isEmpty, slices.allSatisfy({ slice in
-            !slice.commands.contains { command in
-                let kind = word(command, at: 0)
-                return (kind == 0x21 || kind == 0x2c) && word(command, at: 16) != 0
-            }
-        }) else { throw embeddedFailure(url.lastPathComponent) }
+        guard !slices.isEmpty, slices.allSatisfy({ !hasEncryptedOrMalformedEncryptionInfo($0) }) else {
+            throw embeddedFailure(url.lastPathComponent)
+        }
         let minimum = try minimumVersion(declared: nil, slices: slices, supportedOS: supportedOS)
         return .init(relativePath: url.lastPathComponent,
                      architectures: Set(slices.map(IPAPluginMachO.architectureName)).sorted(),

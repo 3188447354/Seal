@@ -258,7 +258,8 @@ actor BoxLibrary {
         let prepared = try BoxArchiveInspection.materialize(source, in: transaction, supportedOS: supportedOS)
         // Read the same original again after processing; detect modifications during preparation.
         _ = try verifiedOriginal(for: guest)
-        return .init(executable: prepared.executable, embeddedLibraries: prepared.embeddedLibraries)
+        return .init(executable: prepared.executable, embeddedLibraries: prepared.embeddedLibraries,
+                     linkage: prepared.linkage)
     }
 
     private func verifiedOriginal(for guest: BoxGuest) throws -> URL {
