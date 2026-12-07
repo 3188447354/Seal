@@ -98,6 +98,10 @@ private struct ProbeView: View {
             Text(isolationResult).font(.footnote)
             Divider()
             NativeRuntimeProbe()
+            #if BOX_RUNTIME_TEST
+            Divider()
+            ImportedGuestRuntime()
+            #endif
         }
           .padding()
         }

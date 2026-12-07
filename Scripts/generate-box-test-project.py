@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Generate a separate, explicitly experimental Seal project; normal project.yml is unchanged."""
 from pathlib import Path
+import shutil
 root = Path(__file__).resolve().parents[1]
 project = (root / "project.yml").read_text()
 probe = (root / "Tools/BoxRuntimeProbe/project.yml").read_text()
@@ -35,6 +36,33 @@ targets = targets.replace("        PRODUCT_BUNDLE_IDENTIFIER: org.seal.testing.B
 targets = targets.replace("org.seal.testing.BoxRuntimeProbe.Guest", "com.mjorb.seal.BoxProbeGuest")
 targets = targets.replace("org.seal.testing.BoxRuntimeProbe.Plugin", "com.mjorb.seal.BoxProbePlugin")
 targets = targets.replace("        DEFINES_MODULE: YES\n", "        DEFINES_MODULE: YES\n        GENERATE_INFOPLIST_FILE: YES\n")
+# Only the test extension receives these production read-only validators.
+shared = root / "build/box-test-shared"
+shared.mkdir(parents=True, exist_ok=True)
+for filename in ("ArchivePathValidator", "ArchiveLimits", "IPAArchivePathPolicy"):
+    shutil.copyfile(root / f"Seal/Core/Import/{filename}.swift", shared / f"{filename}.swift")
+shutil.copyfile(root / "Seal/Features/Box/BoxArchiveInspection.swift", shared / "BoxArchiveInspection.swift")
+source = (root / "Seal/Infrastructure/Signing/SigningWorkspace.swift").read_text()
+marker = "enum IPAPluginMachO {"
+if source.count(marker) != 1:
+    raise SystemExit("Mach-O parser not found")
+(shared / "IPAPluginMachO.swift").write_text("import Foundation\nimport Darwin\n" + source[source.index(marker):])
+(shared / "ArchiveErrorBoundary.swift").write_text("""import Foundation
+struct ImportFailure: Error, Sendable {
+    let title: String
+    let reason: String
+    let recovery: String
+    let code: String
+}
+enum IPAPluginEdit {
+    static func failure(_ reason: String) -> ImportFailure {
+        ImportFailure(title: "Mach-O", reason: reason, recovery: "选择其他 IPA", code: "SEAL-BOX-MACHO")
+    }
+}
+""")
+targets = once(targets, "    sources: [Tools/BoxRuntimeProbe/Scene]\n",
+    "    sources: [Tools/BoxRuntimeProbe/Scene, build/box-test-shared]\n"
+    "    dependencies:\n      - package: ZIPFoundation\n")
 project = once(project, "\nschemes:\n", "\n" + targets.rstrip() + "\nschemes:\n")
 (root / "project-box-test.yml").write_text(project)
 print("Generated test-only project with embedded ExtensionKit runtime and two fixture frameworks")
