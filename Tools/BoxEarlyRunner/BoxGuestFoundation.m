@@ -146,11 +146,11 @@ int BoxInstallGuestFoundation(const char *bundlePath, const char *containerPath,
                               const char *bundleID, char *error, size_t errorSize) {
     @autoreleasepool {
         if (![NSThread isMainThread] || guestBundle || !bundlePath || !containerPath || !bundleID)
-            return BoxIdentityFailure(error, size, @"Guest identity must be installed once on the main thread.");
+            return BoxIdentityFailure(error, errorSize, @"Guest identity must be installed once on the main thread.");
         NSString *identity = [NSString stringWithUTF8String:bundleID];
         NSBundle *bundle = [NSBundle bundleWithPath:[NSString stringWithUTF8String:bundlePath]];
         if (!bundle || !identity.length || ![bundle.bundleIdentifier isEqualToString:identity])
-            return BoxIdentityFailure(error, size, @"Guest bundle identity mismatch.");
+            return BoxIdentityFailure(error, errorSize, @"Guest bundle identity mismatch.");
         // Use a fixed file under the selected container; the Bundle ID never
         // becomes a filesystem path component.
         NSURL *file = [[NSURL fileURLWithPath:[NSString stringWithUTF8String:containerPath] isDirectory:YES]
@@ -160,28 +160,28 @@ int BoxInstallGuestFoundation(const char *bundlePath, const char *containerPath,
             NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:file.path error:nil];
             if (![attrs[NSFileType] isEqual:NSFileTypeRegular] ||
                 [attrs[NSFileSize] unsignedLongLongValue] > 8 * 1024 * 1024)
-                return BoxIdentityFailure(error, size, @"Guest preferences file is invalid.");
+                return BoxIdentityFailure(error, errorSize, @"Guest preferences file is invalid.");
             NSData *data = [NSData dataWithContentsOfURL:file options:0 error:nil];
             id decoded = data ? [NSPropertyListSerialization propertyListWithData:data
                 options:NSPropertyListImmutable format:nil error:nil] : nil;
             if (![decoded isKindOfClass:NSDictionary.class])
-                return BoxIdentityFailure(error, size, @"Guest preferences file is corrupt.");
+                return BoxIdentityFailure(error, errorSize, @"Guest preferences file is corrupt.");
             values = decoded;
         }
         Method main = class_getClassMethod(NSBundle.class, @selector(mainBundle));
         Method standard = class_getClassMethod(NSUserDefaults.class, @selector(standardUserDefaults));
         Method reset = class_getClassMethod(NSUserDefaults.class, @selector(resetStandardUserDefaults));
         if (!main || !standard || !reset)
-            return BoxIdentityFailure(error, size, @"Foundation identity selectors unavailable.");
+            return BoxIdentityFailure(error, errorSize, @"Foundation identity selectors unavailable.");
         NSUserDefaults *defaults = [[BoxContainerDefaults alloc] initWithFile:file domain:identity values:values];
-        if (!defaults) return BoxIdentityFailure(error, size, @"Guest preference initialization failed.");
+        if (!defaults) return BoxIdentityFailure(error, errorSize, @"Guest preference initialization failed.");
         guestBundle = bundle;
         guestDefaults = defaults;
         method_setImplementation(main, (IMP)BoxMainBundle);
         method_setImplementation(standard, (IMP)BoxStandardDefaults);
         method_setImplementation(reset, (IMP)BoxResetDefaults);
         if (NSBundle.mainBundle != guestBundle || NSUserDefaults.standardUserDefaults != guestDefaults)
-            return BoxIdentityFailure(error, size, @"Foundation identity readback failed.");
+            return BoxIdentityFailure(error, errorSize, @"Foundation identity readback failed.");
         return 0;
     }
 }

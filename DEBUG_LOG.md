@@ -1345,6 +1345,12 @@ run 47801307852：swift-regression 因旧 Draft 传入新版 InstalledAppDraft �
 
 # 2026-11-28｜描述文件续签显示成功、旧应用无法启动
 
+## 2026-12-07｜Box Guest Foundation 编译修复
+- 现象：Box CI 47812800744 的 macOS Guest Foundation 检查编译失败。
+- 根因：BoxInstallGuestFoundation 内错误分支使用 size 而非参数 errorSize。
+- 修复：统一错误缓冲区长度参数，并补扩展 Scene 恢复活跃状态回传。文件：BoxGuestFoundation.m、BoxSharedRuntime.swift、BoxRuntimeScene.swift。
+- 验证：待新 CI；IPA 打包保持暂停。
+
 ## 本轮续签与覆盖安装校验
 
 - 续签前逐项核对主应用及扩展的新有效期。签名证书早于描述文件到期时按证书到期日计算。任一目标的有效期未延长时停止整轮设备写入，详情和完成页均显示同一有效期。

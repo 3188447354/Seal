@@ -167,7 +167,7 @@ private struct BoxInterpreterView: View {
         .onChange(of: scenePhase) { _, phase in
             guard controller != nil else { return }
             switch phase {
-            case .active: break // actual viewDidAppear records visibility
+            case .active: report(.active)
             case .inactive: report(.inactive)
             case .background: report(.background)
             @unknown default: break
