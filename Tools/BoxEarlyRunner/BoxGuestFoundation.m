@@ -115,6 +115,26 @@
     if (saved) [[NSNotificationCenter defaultCenter] postNotificationName:NSUserDefaultsDidChangeNotification object:self];
 }
 - (void)removePersistentDomainForName:(NSString *)domainName { [self setPersistentDomain:@{} forName:domainName]; }
+- (NSArray<NSString *> *)persistentDomainNames {
+    return @[self.boxDomain];
+}
+- (NSArray<NSString *> *)volatileDomainNames {
+    return @[NSRegistrationDomain];
+}
+- (NSDictionary<NSString *, id> *)volatileDomainForName:(NSString *)domainName {
+    if (![domainName isEqualToString:NSRegistrationDomain]) return @{};
+    [self.boxLock lock];
+    NSDictionary *result = [self.boxRegistered copy];
+    [self.boxLock unlock];
+    return result;
+}
+- (void)removeVolatileDomainForName:(NSString *)domainName {
+    if (![domainName isEqualToString:NSRegistrationDomain]) return;
+    [self.boxLock lock];
+    [self.boxRegistered removeAllObjects];
+    [self.boxLock unlock];
+}
+
 - (BOOL)synchronize {
     [self.boxLock lock];
     BOOL saved = !self.boxLastWriteFailed;

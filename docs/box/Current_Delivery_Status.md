@@ -139,3 +139,7 @@ Box 宿主将 EXHostViewController 的实际系统激活/断开 delegate 接入�
 ## CoreFoundation 显式 Guest Bundle 与路径校验
 
 独立 BoxEarlyRunner 在安装 Foundation 身份前使用公开 CFBundleCreate 验证实际 Guest Bundle 标识和解析后的路径；提供持有引用的 BoxCopyGuestCFBundle 给显式调用方使用，新增真实 CFBundleCopyResourceURL 资源读取测试。CFBundleGetMainBundle 的诊断现在同时验证路径与标识，避免同名 Bundle 假阳性。早期运行额外记录 NSHomeDirectory 和 NSTemporaryDirectory 实际路径是否匹配容器。此增量不重定向系统 CFBundleGetMainBundle、CFPreferences、Home API，也不宣称透明运行普通 IPA；待 macOS/iPhoneOS CI 执行。IPA 打包继续暂停。
+
+## 标准偏好域枚举与注册域读取
+
+专项 CI 47894865456 两次 Xcode 构建成功，六轮 Foundation 检查通过，CF 主身份仍不匹配。本轮补齐标准偏好的 persistentDomainNames、volatileDomainNames、注册域读取和清除，避免这些调用继承宿主域枚举；新增对应断言。其他 volatile domain 设置、显式 suite、直接 CFPreferences 和普通 IPA 进程激活仍未完成。新代码待 Apple SDK CI，IPA 暂停不变。

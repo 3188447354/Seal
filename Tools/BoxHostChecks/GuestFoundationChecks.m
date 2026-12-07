@@ -23,6 +23,13 @@ int main(int argc, char **argv) {
         if (strcmp(argv[3], "write") == 0) {
             [defaults registerDefaults:@{@"transient": @7}];
             assert([defaults integerForKey:@"transient"] == 7);
+            assert([[defaults persistentDomainNames] isEqualToArray:@[@"org.seal.box.fixture"]]);
+            assert([[defaults volatileDomainNames] isEqualToArray:@[NSRegistrationDomain]]);
+            assert([defaults volatileDomainForName:NSRegistrationDomain][@"transient"] != nil);
+            [defaults removeVolatileDomainForName:NSRegistrationDomain];
+            assert([defaults objectForKey:@"transient"] == nil);
+            [defaults registerDefaults:@{@"transient": @7}];
+
             [defaults setInteger:42 forKey:@"counter"];
             [defaults setObject:@"persisted" forKey:@"text"];
             [defaults setObject:@"delete" forKey:@"removed"];
