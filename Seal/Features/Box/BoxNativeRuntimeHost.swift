@@ -95,6 +95,11 @@ struct BoxNativeRuntimeHost: View {
                     Text("当前签名没有 Box 专属 App Group 权限，自动启动不可用。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
+                Button("准备并重签普通 IPA 主程序") { prepareNativeMain() }
+                    .sealOutlineAction(cornerRadius: 14)
+                    .disabled(busy || sharedLaunch)
+                Text("生成原生加载准备包，仅供后续早期启动进程使用，不能直接安装或运行。")
+                    .font(.caption).foregroundStyle(.secondary)
                 Button("导出 IPA 到文件") { exportSelectedGuest() }
                     .sealPrimaryAction(cornerRadius: 14)
                     .disabled(busy)
@@ -174,6 +179,21 @@ struct BoxNativeRuntimeHost: View {
                     expectedSHA256: selectedGuest.package.sha256, resign: resign)
                 sharedLaunch = true
                 result = "已提交运行请求，等待独立扩展启动。"
+            } catch { result = (error as? ImportFailure)?.reason ?? error.localizedDescription }
+        }
+    }
+
+    private func prepareNativeMain() {
+        guard !busy, !sharedLaunch else { return }
+        busy = true
+        let id = containerID
+        Task {
+            defer { busy = false }
+            do {
+                let url = try await BoxLibrary.shared.exportPreparedNativeMain(id, for: selectedGuest.id,
+                    expectedSHA256: selectedGuest.package.sha256)
+                transfer = Transfer(url: url)
+                result = "原生主程序准备及重签完成；尚未执行 Guest 入口。"
             } catch { result = (error as? ImportFailure)?.reason ?? error.localizedDescription }
         }
     }

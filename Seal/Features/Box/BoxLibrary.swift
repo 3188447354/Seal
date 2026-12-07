@@ -110,6 +110,23 @@ actor BoxLibrary {
         return lease
     }
 
+    func exportPreparedNativeMain(_ containerID: UUID, for id: UUID, expectedSHA256: String) throws -> URL {
+        let lease = try sharedAccess()
+        defer { withExtendedLifetime(lease) {} }
+        let (guest, launch) = try exchangeLaunch(id, containerID: containerID, expectedSHA256: expectedSHA256)
+        let source = try verifiedOriginal(for: guest)
+        let folder = files.temporaryDirectory.appendingPathComponent("BoxNativePreparation-" + UUID().uuidString)
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        let output = folder.appendingPathComponent("Box-Prepared-Main.zip")
+        do {
+            _ = try BoxJITLessSigning.resign(source, output: output, original: launch, prepareMain: true)
+            return output
+        } catch {
+            try? files.removeItem(at: folder)
+            throw error
+        }
+    }
+
     func prepareSharedLaunch(_ containerID: UUID, for id: UUID, expectedSHA256: String, resign: Bool = false) throws {
         guard let sharedRoot else { throw BoxSandbox.failure("当前签名未授权 Box 专属 App Group。") }
         let lease = try sharedAccess(mutating: true)

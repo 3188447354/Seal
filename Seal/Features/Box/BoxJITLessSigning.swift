@@ -12,7 +12,8 @@ enum BoxJITLessSigning {
                       recovery: "检查 Seal 的当前签名证书及原生模块兼容性。", code: "SEAL-BOX-023")
     }
 
-    static func resign(_ source: URL, output: URL, original: BoxLaunchDescriptor) throws -> String {
+    static func resign(_ source: URL, output: URL, original: BoxLaunchDescriptor,
+                       prepareMain: Bool = false) throws -> String {
         let fm = FileManager.default
         let runtime = Bundle.main.bundleURL
             .appendingPathComponent("Extensions/BoxProbeScene.appex", isDirectory: true)
@@ -38,14 +39,33 @@ enum BoxJITLessSigning {
         let prepared = try BoxArchiveInspection.materialize(source, in: work,
             supportedOS: ProcessInfo.processInfo.operatingSystemVersion)
         let app = prepared.appURL
-        let info = try PropertyListSerialization.propertyList(
-            from: Data(contentsOf: app.appendingPathComponent("Info.plist")), format: nil) as? [String: Any]
-        guard info?["CFBundleIdentifier"] as? String == original.bundleIdentifier,
-              info?["SealBoxNativeGuestABI"] as? Int == 2,
-              let module = info?["SealBoxNativeGuestModule"] as? String,
-              ArchivePathValidator.isSafe(module), module.hasPrefix("Frameworks/"),
-              prepared.embeddedLibraries.contains(where: { $0.relativePath == module }) else {
-            throw failure("此重签入口只支持原生 ABI 2 模块；普通 IPA 的主程序转换与启动仍未接入。")
+        let infoURL = app.appendingPathComponent("Info.plist")
+        guard var info = try PropertyListSerialization.propertyList(
+            from: Data(contentsOf: infoURL), format: nil) as? [String: Any],
+              info["CFBundleIdentifier"] as? String == original.bundleIdentifier else {
+            throw failure("主程序 Bundle ID 不匹配。")
+        }
+        let moduleURL: URL
+        if prepareMain {
+            guard info["SealBoxNativeGuestABI"] == nil else {
+                throw failure("专用原生模块请使用原生模块重签入口。")
+            }
+            let entry = try BoxNativeMainImage.prepare(prepared.executableURL)
+            info["SealBoxPreparedMain"] = [
+                "revision": entry.revision, "entryOffset": NSNumber(value: entry.fileOffset),
+                "stackSize": NSNumber(value: entry.stackSize), "architecture": entry.architecture
+            ]
+            try PropertyListSerialization.data(fromPropertyList: info, format: .binary, options: 0)
+                .write(to: infoURL, options: .atomic)
+            moduleURL = prepared.executableURL
+        } else {
+            guard info["SealBoxNativeGuestABI"] as? Int == 2,
+                  let module = info["SealBoxNativeGuestModule"] as? String,
+                  ArchivePathValidator.isSafe(module), module.hasPrefix("Frameworks/"),
+                  prepared.embeddedLibraries.contains(where: { $0.relativePath == module }) else {
+                throw failure("此运行入口只支持原生 ABI 2 模块；普通 IPA 请先使用主程序准备入口。")
+            }
+            moduleURL = app.appendingPathComponent(module)
         }
         // A private working copy is signed, never the original. Dylibs receive
         // no app entitlements. The installed extension retains its own profile.
@@ -58,7 +78,6 @@ enum BoxJITLessSigning {
                             entitlementProvider: { _ in "" }, progress: {})
         // Check the actual signed module; mere LC_CODE_SIGNATURE presence is
         // not proof of a valid CMS. OS validation is still authoritative.
-        let moduleURL = app.appendingPathComponent(module)
         let verification = SignatureVerifier.verify(binaryData: try Data(contentsOf: moduleURL, options: .mappedIfSafe),
                                                    path: moduleURL.path)
         guard verification.isValid, verification.teamIdentifier == team,

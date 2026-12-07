@@ -81,3 +81,7 @@ BoxJITLess 校验 ABI 2 模块路径、架构和签名条目，通过系统 dlop
 ## JIT-Less 宿主证书重签（ABI 2）
 
 新增宿主 BoxJITLessSigning：读取已安装 Box 扩展实际 CMS 证书，选择 Seal 已导入且匹配团队/序列号、未过期的身份；复用 CodeSignKit 对私有工作区的 ABI 2 IPA 重签，验证模块的 CMS/CodeDirectory 和团队后仅交付签名产物及 SHA-256。密钥和临时 PKCS12 不写入共享组。原 IPA 不修改，运行请求独立记录产物哈希，扩展完成准备后删除一次性产物。iOS 最终执行权限仍由系统判定。普通 MH_EXECUTE 转换和 pre-UIKit 生命周期未接入；不能把原生 ABI 2 重签等同 LiveContainer 通用 IPA 重签运行。待 CI 与真机验证。
+
+## 普通 IPA 主程序原生准备（第一阶段）
+
+对照固定上游 LCMachOUtils 的 LCPatchExecSlice：在已验证的私有副本中将标准 thin arm64 PIE MH_EXECUTE 准备为 MH_DYLIB，保留 PAGEZERO/依赖序号，记录 LC_MAIN 文件偏移到 SealBoxPreparedMain，使用 LC_ID_DYLIB 和 loader-relative 依赖路径。不使用上游的无效加载命令、链接校验绕过或 JIT。拒绝不支持的架构、加密、重复依赖、特殊入口及不兼容布局。复用宿主已有证书重签并校验主映像签名，导出明确标识为准备产物的 ZIP，而非安装 IPA。此阶段还未连接早期 LiveProcess、系统 Bundle/Home/Defaults 映射和 UIApplicationMain。任何加载资格仍须由真机 iOS 验证；不能把准备成功当运行成功。
