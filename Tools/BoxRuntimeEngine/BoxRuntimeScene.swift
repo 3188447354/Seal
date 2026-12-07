@@ -137,6 +137,7 @@ private struct BoxInterpreterView: View {
     @State private var controller: UIViewController?
     @State private var nativeLocked = false
     @State private var triedSharedLaunch = false
+    @State private var sharedDataActive = false
     private enum RunMode: String, CaseIterable, Identifiable {
         case interpreted = "解释执行"
         case native = "原生签名模块"
@@ -150,9 +151,19 @@ private struct BoxInterpreterView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let controller {
-                BoxNativeController(controller: controller)
+                BoxSceneHost(controller: controller)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                Button("关闭原生界面") { self.controller = nil }
+                Button("关闭原生界面") {
+                    if sharedDataActive {
+                        do {
+                            try BoxNativeLoader.flushForExchange()
+                            self.controller = nil
+                            result = "模块已确认停止写入。共享数据无需导回；关闭扩展释放运行锁。"
+                        } catch { result = error.localizedDescription }
+                    } else {
+                        self.controller = nil
+                    }
+                }
             } else {
                 Text("Box · 无 JIT").font(.headline)
                 Picker("运行方式", selection: $mode) {
@@ -179,13 +190,13 @@ private struct BoxInterpreterView: View {
                 }
                 if mode == .native && !nativeLocked {
                     Button("导入容器数据 ZIP") { pickerKind = .container; picker = true }
-                        .disabled(busy || launch == nil || BoxNativeModuleLoader.hasAttemptedLoad)
+                        .disabled(busy || launch == nil || BoxNativeLoader.hasAttemptedLoad)
                     if let imported, let launch, BoxContainerExchange.matches(imported.manifest.launch, launch) {
                         Text("容器数据已校验").font(.caption)
                     }
                 }
                 Button("选择 IPA 并执行") { pickerKind = .ipa; picker = true }
-                    .disabled(busy || nativeLocked || BoxNativeModuleLoader.hasAttemptedLoad || launch == nil ||
+                    .disabled(busy || nativeLocked || BoxNativeLoader.hasAttemptedLoad || launch == nil ||
                               (mode == .native && !hasMatchingContainer))
                 if nativeLocked, imported != nil {
                     Button("导出运行数据 ZIP") { exportRuntimeData() }.disabled(busy)
@@ -193,7 +204,7 @@ private struct BoxInterpreterView: View {
                         ShareLink(item: returned) { Label("保存返回 ZIP 到文件", systemImage: "square.and.arrow.up") }
                     }
                 }
-                if nativeLocked || BoxNativeModuleLoader.hasAttemptedLoad {
+                if nativeLocked || BoxNativeLoader.hasAttemptedLoad {
                     Text("原生模块已占用本进程。重新启动 Box 运行扩展后才能选择其他 Guest。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -221,7 +232,7 @@ private struct BoxInterpreterView: View {
                     do {
                         switch runMode {
                         case .interpreted:
-                            guard !BoxNativeModuleLoader.hasAttemptedLoad else {
+                            guard !BoxNativeLoader.hasAttemptedLoad else {
                                 throw ExecutionFailure("原生模块已占用当前运行进程。")
                             }
                             let value = try await Task.detached(priority: .userInitiated) {
@@ -235,8 +246,8 @@ private struct BoxInterpreterView: View {
                             let prepared = try await Task.detached(priority: .userInitiated) {
                                 try BoxPreparedIPA.prepare(url, launch: launch)
                             }.value
-                            defer { nativeLocked = BoxNativeModuleLoader.hasAttemptedLoad }
-                            controller = try BoxNativeModuleLoader.open(prepared, data: imported.data)
+                            defer { nativeLocked = BoxNativeLoader.hasAttemptedLoad }
+                            controller = try BoxNativeLoader.open(prepared, data: imported.data)
                             result = "已调用系统允许加载的原生模块入口；未申请 JIT。"
                         }
                     } catch {
@@ -248,7 +259,7 @@ private struct BoxInterpreterView: View {
     }
 
     private func importRuntimeData(_ source: URL, launch: BoxLaunchDescriptor) {
-        guard !busy, !BoxNativeModuleLoader.hasAttemptedLoad else { return }
+        guard !busy, !BoxNativeLoader.hasAttemptedLoad else { return }
         busy = true
         Task {
             defer { busy = false }
@@ -288,7 +299,7 @@ private struct BoxInterpreterView: View {
         Task {
             defer { busy = false }
             do {
-                try BoxNativeModuleLoader.flushForExchange()
+                try BoxNativeLoader.flushForExchange()
                 let output = imported.root.appendingPathComponent("Box-Container-Out-" + UUID().uuidString + ".zip")
                 try await Task.detached(priority: .userInitiated) {
                     try BoxContainerExchange.write(imported.data, to: output,
@@ -303,9 +314,9 @@ private struct BoxInterpreterView: View {
 
     @MainActor
     private func runShared(root: URL) async {
-        guard !busy, !BoxNativeModuleLoader.hasAttemptedLoad else { return }
+        guard !busy, !BoxNativeLoader.hasAttemptedLoad else { return }
         busy = true
-        defer { busy = false; nativeLocked = BoxNativeModuleLoader.hasAttemptedLoad }
+        defer { busy = false; nativeLocked = BoxNativeLoader.hasAttemptedLoad }
         do {
             let lease = try BoxRuntimeLease(root: root)
             let request = try BoxLiveProcess.consume(root: root)
@@ -315,7 +326,8 @@ private struct BoxInterpreterView: View {
             }.value
             // The same data directory is used by management and runtime. The
             // lease stays alive until the extension process exits.
-            controller = try BoxNativeModuleLoader.open(prepared, data: paths.data, lease: lease)
+            controller = try BoxNativeLoader.open(prepared, data: paths.data, lease: lease)
+            sharedDataActive = true
             result = "已通过原生签名模块启动，正在直接读写所选 Box 容器。"
         } catch {
             result = (error as? ImportFailure)?.reason ?? error.localizedDescription

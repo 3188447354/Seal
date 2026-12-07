@@ -115,6 +115,20 @@ jobs:
           grep -E '_BoxObjCRetain$' "$temp/runtime-symbols"
           grep -E '_BoxObjCPoolPop$' "$temp/runtime-symbols"
           grep -E '_BoxObjCLoadWeak$' "$temp/runtime-symbols"
+          unzip -q "${files[0]}" 'Payload/Seal.app/Seal' -d "$temp"
+          /usr/bin/codesign -d --entitlements :- "$temp/Payload/Seal.app/Seal" > "$temp/host-entitlements.plist"
+          /usr/bin/codesign -d --entitlements :- "$temp/Payload/Seal.app/Extensions/BoxProbeScene.appex/BoxProbeScene" > "$temp/guest-entitlements.plist"
+          python3 - "$temp" <<'PY'
+          import pathlib, plistlib, sys
+          root = pathlib.Path(sys.argv[1])
+          key = "com.apple.security.application-groups"
+          host = plistlib.loads((root / "host-entitlements.plist").read_bytes())
+          guest = plistlib.loads((root / "guest-entitlements.plist").read_bytes())
+          assert set(host[key]) == {"group.com.mjorb.seal.widgets", "group.com.mjorb.seal.box"}
+          assert set(guest[key]) == {"group.com.mjorb.seal.box"}
+          assert "keychain-access-groups" not in guest
+          print("Verified packaged capability requests, not provisioning authorization.")
+          PY
       - name: Upload device test IPA
         uses: actions/upload-artifact@v7.0.1
         with:

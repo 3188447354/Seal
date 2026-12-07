@@ -14,6 +14,7 @@ with zipfile.ZipFile(path) as z:
     assert host["CFBundleIdentifier"] == "com.mjorb.seal"
     assert host["CFBundleDisplayName"] == "Seal Box 测试版"
     assert host["MinimumOSVersion"] == "26.2"
+    assert set(host["ALTAppGroups"]) == {"group.com.mjorb.seal.widgets", "group.com.mjorb.seal.box"}
     allowed = {"Extensions/BoxProbeScene.appex", "Extensions/Seal.appexpt"}
     observed = {"/".join(n[len(prefix):].split("/")[:2]) for n in names
                 if n.startswith(prefix + "Extensions/") and n != prefix + "Extensions/"}
@@ -21,6 +22,7 @@ with zipfile.ZipFile(path) as z:
     ext = plistlib.loads(read("Extensions/BoxProbeScene.appex/Info.plist"))
     assert ext["CFBundleIdentifier"] == host["CFBundleIdentifier"] + ".BoxProbeScene"
     assert ext["CFBundleExecutable"] == "BoxProbeScene"
+    assert ext["ALTAppGroups"] == ["group.com.mjorb.seal.box"]
     assert ext["CFBundleShortVersionString"] == host["CFBundleShortVersionString"]
     point = plistlib.loads(read("Extensions/Seal.appexpt"))
     assert point["com.mjorb.seal.BoxProbeScene"]["EXPresentsUserInterface"]

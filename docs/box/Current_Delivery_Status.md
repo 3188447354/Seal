@@ -73,3 +73,7 @@ GitHub Actions 47748178295 的 device-test job 146394683047 没有分配 runner�
 ## Box 原生运行链路：专属共享目录与独立进程请求
 
 仅 opt-in Box 测试目标新增 group.com.mjorb.seal.box，主应用和运行扩展使用相同组，扩展不申请 widgets 组。签名器必须实际授权；ad-hoc capability 声明不是描述文件授权。BoxLibrary 在首次有权限时把原 Box 私有目录复制到组内 Store，保留源作恢复副本并写迁移标记；后续权限丢失拒绝读取旧副本。宿主管理操作与扩展共享 flock 排他锁，宿主准备真实 IPA 的版本化启动请求，独立扩展消费、校验 IPA、加载原生 ABI 2 模块，并直接将同一数据容器目录交给模块，不再要求 ZIP 或剪贴板。锁在首次 native dlopen 后由扩展持有至进程退出，避免管理层并发删除、回滚等。所有 Box 数据在共享组内，只允许可信模块；不是 Guest 之间的 OS 安全隔离。无 App Group 授权时仍可使用旧私有管理/文件交换路径（已迁移后不降级）。当前未接入 LiveContainer 的普通 MH_EXECUTE 原生加载、重新签名、HOME/Bundle hook 或完整应用生命周期，不能宣称通用 IPA 成功运行。云端编译及真机待验。
+
+## Native loader / JIT-less / scene 分层
+
+BoxJITLess 校验 ABI 2 模块路径、架构和签名条目，通过系统 dlopen 原生加载；BoxNativeLoader 固定入口、模块来源校验、持有加载句柄和运行锁；BoxSceneHost 使用真正 UIKit 子控制器包含关系。共享数据关闭时要求模块 SealBoxFlushContainer 成功，之后仍须结束扩展进程才能释放锁。打包门检查实际 Mach-O ad-hoc group 声明和 Info.plist，不将其视为真实 profile 授权。普通 IPA MH_EXECUTE 加载、JITLess 重签和系统级沙盒重定向未完成。
