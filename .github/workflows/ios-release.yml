@@ -133,7 +133,7 @@ jobs:
           rm -rf build/DerivedData/SourcePackages/checkouts
 
       - name: Build Release unsigned IPA
-        run: SEAL_BUILD_NUMBER="${{ github.run_number }}" SEAL_SKIP_XCODEGEN=1 bash Scripts/build-unsigned-ipa.sh
+        run: SEAL_BUILD_NUMBER=1 SEAL_SKIP_XCODEGEN=1 bash Scripts/build-unsigned-ipa.sh
 
       - name: Verify unsigned IPA
         run: bash Scripts/verify-ipa.sh

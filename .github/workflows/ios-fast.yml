@@ -139,7 +139,7 @@ jobs:
           # 且资源编译可能被整体跳过 —— 产物必须每次从当前源码重新生成
           rm -rf build/DerivedData/Build/Products build/DerivedData/Build/Intermediates.noindex
       - name: Build optimized Release unsigned IPA
-        run: SEAL_BUILD_NUMBER="${{ github.run_number }}" SEAL_SKIP_XCODEGEN=1 bash Scripts/build-unsigned-ipa.sh
+        run: SEAL_BUILD_NUMBER=1 SEAL_SKIP_XCODEGEN=1 bash Scripts/build-unsigned-ipa.sh
 
       - name: Verify unsigned IPA
         run: bash Scripts/verify-ipa.sh

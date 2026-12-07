@@ -159,7 +159,7 @@ jobs:
 
       - name: Compile only (Release, no packaging)
         env:
-          SEAL_BUILD_NUMBER: ${{ github.run_number }}
+          SEAL_BUILD_NUMBER: "1"
         run: |
           source Scripts/lib/release-config.sh
           source Scripts/lib/xcode-build.sh
@@ -168,6 +168,9 @@ jobs:
 
   build-package:
     needs: compile-gate
+    env:
+      SEAL_TEST_VERSION: ${{ github.ref_name == 'develop/box-runtime' && '1.1.1.10' || '' }}
+      SEAL_OUTPUT_DIR: ${{ github.workspace }}/build/Seal 更新包
     runs-on: macos-15
     timeout-minutes: 45
     steps:
@@ -295,7 +298,7 @@ jobs:
 
       # 单元 + UI 回归已拆到独立的 swift-regression job（见下），此处只负责出包。
       - name: Build unsigned IPA
-        run: SEAL_BUILD_NUMBER="${{ github.run_number }}" SEAL_SKIP_XCODEGEN=1 bash Scripts/build-unsigned-ipa.sh
+        run: SEAL_BUILD_NUMBER=1 SEAL_SKIP_XCODEGEN=1 bash Scripts/build-unsigned-ipa.sh
 
       - name: Verify unsigned IPA
         run: bash Scripts/verify-ipa.sh
@@ -409,6 +412,9 @@ jobs:
           echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/xcodegen/bin/xcodegen" --version
 
+      - name: Build StikJIT simulator module for the selected Swift compiler
+        run: bash Scripts/prepare-stikjit-simulator.sh
+
       - name: Generate Xcode project
         run: xcodegen generate
 
@@ -518,7 +524,7 @@ jobs:
     # swift-regression 必须在 needs 里：测试已从 build-package 拆出，
     # 否则发布可能在 UI 回归还没跑完时就发出去。
     needs: [build-package, signer-tests, swift-regression]
-    if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_release == true && github.ref_name != 'develop/box-runtime'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
