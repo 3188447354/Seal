@@ -1,4 +1,4 @@
-name: Seal Box Device Test IPA (unsigned)
+name: Seal Box Compile and Validate (IPA on hold)
 on:
   push:
     branches: [develop/box-runtime]
@@ -9,6 +9,8 @@ on:
       - 'Tools/BoxHostChecks/NativeMainImageChecks.swift'
       - 'Scripts/generate-box-test-project.py'
       - 'Scripts/verify-box-runtime-test.py'
+      - 'Scripts/build-unsigned-ipa.sh'
+      - 'docs/box/IPA_PACKAGING_HOLD'
       - '.github/workflows/box-seal-device-test.yml'
   workflow_dispatch:
 permissions:
@@ -99,50 +101,11 @@ jobs:
             echo "$target deployment: $actual"
             test "$actual" = 26.2
           done
-      - name: Compile and package Seal test IPA
+      - name: Compile Seal Box without IPA packaging
         run: |
           set -o pipefail
           mkdir -p build
-          bash Scripts/build-unsigned-ipa.sh 2>&1 | tee build/box-seal-build.log
-      - name: Verify actual IPA and publish artifact only
-        run: |
-          set -euo pipefail
-          shopt -s nullglob
-          files=("$SEAL_OUTPUT_DIR"/Seal-*.ipa)
-          test "${#files[@]}" = 1
-          bash Scripts/verify-ipa.sh "${files[0]}"
-          test ! -e "$SEAL_OUTPUT_DIR/latest.json"
-          temp="$(mktemp -d)"
-          trap 'rm -rf "$temp"' EXIT
-          unzip -q "${files[0]}" 'Payload/Seal.app/Extensions/BoxProbeScene.appex/BoxProbeScene' -d "$temp"
-          xcrun nm "$temp/Payload/Seal.app/Extensions/BoxProbeScene.appex/BoxProbeScene" > "$temp/runtime-symbols"
-          grep -E '_BoxInterpretImages$' "$temp/runtime-symbols"
-          grep -E '_uc_emu_start$' "$temp/runtime-symbols"
-          grep -E '_BoxObjCRetain$' "$temp/runtime-symbols"
-          grep -E '_BoxObjCPoolPop$' "$temp/runtime-symbols"
-          grep -E '_BoxObjCLoadWeak$' "$temp/runtime-symbols"
-          unzip -q "${files[0]}" 'Payload/Seal.app/Seal' -d "$temp"
-          /usr/bin/codesign -d --entitlements :- "$temp/Payload/Seal.app/Seal" > "$temp/host-entitlements.plist"
-          /usr/bin/codesign -d --entitlements :- "$temp/Payload/Seal.app/Extensions/BoxProbeScene.appex/BoxProbeScene" > "$temp/guest-entitlements.plist"
-          python3 - "$temp" <<'PY'
-          import pathlib, plistlib, sys
-          root = pathlib.Path(sys.argv[1])
-          key = "com.apple.security.application-groups"
-          host = plistlib.loads((root / "host-entitlements.plist").read_bytes())
-          guest = plistlib.loads((root / "guest-entitlements.plist").read_bytes())
-          assert set(host[key]) == {"group.com.mjorb.seal.widgets", "group.com.mjorb.seal.box"}
-          assert set(guest[key]) == {"group.com.mjorb.seal.box"}
-          assert "keychain-access-groups" not in guest
-          print("Verified packaged capability requests, not provisioning authorization.")
-          PY
-      - name: Upload device test IPA
-        uses: actions/upload-artifact@v7.0.1
-        with:
-          name: Seal-Box-Device-Test-unsigned
-          path: |
-            build/box-device-test/*.ipa
-            build/box-device-test/*.sha256
-          if-no-files-found: error
+          SEAL_COMPILE_ONLY=1 bash Scripts/build-unsigned-ipa.sh 2>&1 | tee build/box-seal-build.log
       - name: Upload build evidence
         if: always()
         uses: actions/upload-artifact@v7.0.1

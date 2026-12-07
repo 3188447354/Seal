@@ -6,6 +6,13 @@ cd "$repo_root"
 source Scripts/lib/release-config.sh
 source Scripts/lib/xcode-build.sh
 
+# Box delivery hold: compile-only is allowed, but never produce an IPA,
+# checksum or update manifest until this tracked hold is explicitly removed.
+if [[ -f "$repo_root/docs/box/IPA_PACKAGING_HOLD" && "${SEAL_COMPILE_ONLY:-0}" != "1" ]]; then
+  echo "::error::IPA packaging is on hold pending complete Box runtime acceptance." >&2
+  exit 2
+fi
+
 # Every distributable package is built from the same optimized Release config.
 if [[ -n "${SEAL_IPA_CONFIGURATION:-}" && "$SEAL_IPA_CONFIGURATION" != "Release" ]]; then
   echo "IPA 分发包统一使用 Release 构建；Debug 仅用于 Xcode 本地调试运行。" >&2
@@ -77,6 +84,10 @@ if [[ "${SEAL_USE_EXISTING_RELEASE_PRODUCT:-0}" != "1" ]]; then
 fi
 
 test -d "$product"
+if [[ "${SEAL_COMPILE_ONLY:-0}" == "1" ]]; then
+  echo "Release compilation complete; no IPA generated."
+  exit 0
+fi
 mkdir -p "$work_dir/package/Payload"
 # Both paths are under build/ on the same filesystem. APFS clones avoid
 # duplicating the uncompressed app while the verified package is staged.

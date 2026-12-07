@@ -30,6 +30,8 @@ permissions:
 
 jobs:
   baseline:
+    # This lab also creates fixture IPAs. Keep disabled during the delivery hold.
+    if: ${{ false }}
     runs-on: ${{ inputs.runner_label }}
     timeout-minutes: 45
     steps:

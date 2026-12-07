@@ -1,0 +1,5 @@
+# IPA packaging hold — Box
+
+User requirement (2026-12-07): do not produce IPA until all requested Box functionality is implemented and verified.
+
+Keep source compilation, regression and static verification enabled. No test IPA, release IPA, or update manifest may be produced on this development branch. Do not remove this hold on the basis of build success alone. Re-enable packaging only after full native Guest loading, JIT-less signing/launch, early process startup, Home/Bundle/UserDefaults mapping, UIApplication lifecycle and native scene interaction, plugin loading, multi-instance/multitasking and the previously listed pending features are implemented and acceptance evidence is available. Main branch remains unchanged. Existing historical artifacts are not deleted.

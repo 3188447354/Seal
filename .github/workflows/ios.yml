@@ -294,13 +294,20 @@ jobs:
           test "$SEAL_FAMILY" = "1,2"
 
       # 单元 + UI 回归已拆到独立的 swift-regression job（见下），此处只负责出包。
+      - name: Compile only while Box packaging is on hold
+        if: hashFiles('docs/box/IPA_PACKAGING_HOLD') != ''
+        run: SEAL_COMPILE_ONLY=1 SEAL_BUILD_NUMBER=1 SEAL_SKIP_XCODEGEN=1 bash Scripts/build-unsigned-ipa.sh
+
       - name: Build unsigned IPA
+        if: hashFiles('docs/box/IPA_PACKAGING_HOLD') == ''
         run: SEAL_BUILD_NUMBER=1 SEAL_SKIP_XCODEGEN=1 bash Scripts/build-unsigned-ipa.sh
 
       - name: Verify unsigned IPA
+        if: hashFiles('docs/box/IPA_PACKAGING_HOLD') == ''
         run: bash Scripts/verify-ipa.sh
 
       - name: Upload unsigned IPA
+        if: hashFiles('docs/box/IPA_PACKAGING_HOLD') == ''
         uses: actions/upload-artifact@v7.0.1
         with:
           name: Seal-${{ github.run_number }}
@@ -313,7 +320,7 @@ jobs:
           retention-days: 30
 
       - name: Upload build metadata
-        if: always()
+        if: always() && hashFiles('docs/box/IPA_PACKAGING_HOLD') == ''
         uses: actions/upload-artifact@v7.0.1
         with:
           name: Seal-Build-Metadata-${{ github.run_number }}

@@ -1,4 +1,4 @@
-name: Box Native Runtime Probe (unsigned)
+name: Box Native Runtime Compile Check
 on:
   push:
     branches: [develop/box-runtime]
@@ -44,7 +44,7 @@ jobs:
           cd build/box-native/source
           xcodegen generate --spec project.yml
           xcodebuild -project BoxRuntimeProbe.xcodeproj -target BoxRuntimeProbe -configuration Debug -sdk iphoneos -arch arm64 SYMROOT="$PWD/../products" OBJROOT="$PWD/../objects" CODE_SIGNING_ALLOWED=NO build 2>&1 | tee ../build.log
-      - name: Verify actual native exports and embed-only loading, then package test IPA
+      - name: Verify actual native exports and embed-only loading
         run: |
           set -euo pipefail
           cd build/box-native
@@ -65,12 +65,7 @@ jobs:
               exit 1
             fi
           done
-          mkdir -p package/Payload
-          ditto "$app" package/Payload/BoxRuntimeProbe.app
-          (cd package && /usr/bin/zip -qry ../BoxRuntimeProbe-unsigned.ipa Payload)
-          /usr/bin/unzip -tq BoxRuntimeProbe-unsigned.ipa
-          shasum -a 256 BoxRuntimeProbe-unsigned.ipa > SHA256SUMS
-          echo 'Compiled and packaged only. Device execution and Seal integration not verified.'
+          echo 'Compilation checks only; no IPA generated.'
       - name: Preserve build log
         if: always()
         uses: actions/upload-artifact@v4
@@ -78,11 +73,3 @@ jobs:
           name: box-native-build-log
           path: build/box-native/build.log
           if-no-files-found: warn
-      - name: Upload test IPA
-        uses: actions/upload-artifact@v4
-        with:
-          name: BoxRuntimeProbe-unsigned
-          path: |
-            build/box-native/BoxRuntimeProbe-unsigned.ipa
-            build/box-native/SHA256SUMS
-          if-no-files-found: error
