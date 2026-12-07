@@ -30,6 +30,20 @@ int main(int argc, char **argv) {
             assert([defaults objectForKey:@"transient"] == nil);
             [defaults registerDefaults:@{@"transient": @7}];
 
+            NSMutableArray *volatileValues = [NSMutableArray arrayWithObject:@"initial"];
+            [defaults setVolatileDomain:@{@"replacement": volatileValues} forName:NSRegistrationDomain];
+            [volatileValues addObject:@"mutation"];
+            assert([defaults objectForKey:@"transient"] == nil);
+            assert([[defaults arrayForKey:@"replacement"] isEqualToArray:@[@"initial"]]);
+            BOOL rejected = NO;
+            @try {
+                [defaults setVolatileDomain:@{@"leak": @1} forName:@"unsupported.fixture"];
+            } @catch (NSException *exception) {
+                rejected = [exception.name isEqualToString:NSInvalidArgumentException];
+            }
+            assert(rejected);
+            assert([defaults objectForKey:@"leak"] == nil);
+            [defaults registerDefaults:@{@"transient": @7}];
             [defaults setInteger:42 forKey:@"counter"];
             [defaults setObject:@"persisted" forKey:@"text"];
             [defaults setObject:@"delete" forKey:@"removed"];
@@ -76,6 +90,7 @@ int main(int argc, char **argv) {
             assert([defaults objectForKey:@"transient"] == nil);
             assert([[defaults arrayForKey:@"nested"] isEqualToArray:@[@"original"]]);
             assert([defaults objectForKey:@"registeredNested"] == nil);
+            assert([defaults objectForKey:@"replacement"] == nil);
         } else {
             assert([defaults objectForKey:@"counter"] == nil);
             assert([defaults objectForKey:@"text"] == nil);

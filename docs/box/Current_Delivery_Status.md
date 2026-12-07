@@ -143,3 +143,7 @@ Box 宿主将 EXHostViewController 的实际系统激活/断开 delegate 接入�
 ## 标准偏好域枚举与注册域读取
 
 专项 CI 47894865456 两次 Xcode 构建成功，六轮 Foundation 检查通过，CF 主身份仍不匹配。本轮补齐标准偏好的 persistentDomainNames、volatileDomainNames、注册域读取和清除，避免这些调用继承宿主域枚举；新增对应断言。其他 volatile domain 设置、显式 suite、直接 CFPreferences 和普通 IPA 进程激活仍未完成。新代码待 Apple SDK CI，IPA 暂停不变。
+
+## 注册临时域替换与隔离
+
+专项 CI 47915319660 六轮 Foundation 检查和两次 Xcode 构建通过，CF 主身份仍为 0。新增 setVolatileDomain:forName: 对 NSRegistrationDomain 的不可变快照替换；其他域明确拒绝而不落入宿主实现。测试覆盖替换、调用者变更、拒绝未知域和重启后不持久化。仅支持注册域，不声称任意临时域、CFPreferences 或普通 IPA 启动已实现。新测试待 Apple SDK CI，IPA 暂停不变。

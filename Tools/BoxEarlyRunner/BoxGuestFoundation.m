@@ -128,6 +128,26 @@
     [self.boxLock unlock];
     return result;
 }
+- (void)setVolatileDomain:(NSDictionary<NSString *,id> *)domain forName:(NSString *)domainName {
+    // Only the registration domain participates in this isolated store.
+    // Never forward unsupported domains to the runner's preferences.
+    if (![domainName isEqualToString:NSRegistrationDomain]) {
+        [NSException raise:NSInvalidArgumentException format:@"Unsupported Box volatile domain"];
+        return;
+    }
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:domain
+        format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+    NSDictionary *snapshot = data && data.length <= 8 * 1024 * 1024 ?
+        [NSPropertyListSerialization propertyListWithData:data
+            options:NSPropertyListImmutable format:nil error:nil] : nil;
+    if (![snapshot isKindOfClass:NSDictionary.class]) {
+        [NSException raise:NSInvalidArgumentException format:@"Invalid Box volatile domain"];
+        return;
+    }
+    [self.boxLock lock];
+    self.boxRegistered = [snapshot mutableCopy];
+    [self.boxLock unlock];
+}
 - (void)removeVolatileDomainForName:(NSString *)domainName {
     if (![domainName isEqualToString:NSRegistrationDomain]) return;
     [self.boxLock lock];
