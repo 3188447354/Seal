@@ -89,7 +89,7 @@ struct BoxNativeRuntimeHost: View {
                     Button("使用当前证书重签并运行") { startSharedLaunch(resign: true) }
                         .sealOutlineAction(cornerRadius: 14)
                         .disabled(busy || sharedLaunch || monitor?.identities.count != 1)
-                    Text("使用 Box 专属共享目录，无需复制运行配置或 ZIP。仅限可信 ABI 2 原生模块。")
+                    Text("使用 Box 专属共享目录，无需复制运行配置或 ZIP。已启用的可信 dylib 随重签副本加载；仅支持 ABI 2 原生模块。")
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
                     Text("当前签名没有 Box 专属 App Group 权限，自动启动不可用。")

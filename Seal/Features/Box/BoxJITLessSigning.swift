@@ -13,7 +13,8 @@ enum BoxJITLessSigning {
     }
 
     static func resign(_ source: URL, output: URL, original: BoxLaunchDescriptor,
-                       prepareMain: Bool = false) throws -> String {
+                       prepareMain: Bool = false,
+                       plugins: [(record: BoxPluginStorage.Record, url: URL)] = []) throws -> String {
         let fm = FileManager.default
         let runtime = Bundle.main.bundleURL
             .appendingPathComponent("Extensions/BoxProbeScene.appex", isDirectory: true)
@@ -69,6 +70,22 @@ enum BoxJITLessSigning {
             }
             moduleURL = app.appendingPathComponent(module)
         }
+        guard !prepareMain || plugins.isEmpty else { throw failure("普通主程序暂不支持插件运行。") }
+        var pluginImages: [URL] = []
+        for plugin in plugins {
+            try Task.checkCancellation()
+            let source = try BoxSandbox.regular(plugin.url)
+            let target = app.appendingPathComponent(BoxLiveProcess.pluginPath(plugin.record.id))
+            let folder = target.deletingLastPathComponent()
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            guard !fm.fileExists(atPath: target.path) else { throw failure("Guest 包内插件路径冲突。") }
+            try fm.copyItem(at: source, to: target)
+            guard try BoxContainerExchange.digest(target) == plugin.record.sha256 else {
+                throw failure("插件复制校验失败。")
+            }
+            _ = try BoxArchiveInspection.inspectPlugin(target, supportedOS: ProcessInfo.processInfo.operatingSystemVersion)
+            pluginImages.append(target)
+        }
         // A private working copy is signed, never the original. Dylibs receive
         // no app entitlements. The installed extension retains its own profile.
         let password = UUID().uuidString + UUID().uuidString
@@ -87,7 +104,7 @@ enum BoxJITLessSigning {
         // module. Keep memory bounded: reject large images until the verifier
         // has a streaming CodeDirectory implementation.
         let nativeImages = Set([moduleURL, prepared.executableURL] +
-            prepared.embeddedLibraries.map { app.appendingPathComponent($0.relativePath) })
+            prepared.embeddedLibraries.map { app.appendingPathComponent($0.relativePath) } + pluginImages)
         for image in nativeImages.sorted(by: { $0.path < $1.path }) {
             try Task.checkCancellation()
             let size = try image.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
@@ -129,16 +146,28 @@ enum BoxJITLessSigning {
         _ = try BoxArchiveInspection.validateLayout(archive, encoding: .utf8)
         let size = try localIPA.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         guard (1...536_870_912).contains(size) else { throw failure("重签产物超过当前 512 MB 运行限制。") }
-        if prepareMain {
+        if prepareMain || !pluginImages.isEmpty {
             // Round-trip the final artifact using the explicit prepared-image
             // admission path. Regular IPA import continues to reject it.
             let readback = try BoxArchiveInspection.materialize(localIPA, in: work,
-                supportedOS: ProcessInfo.processInfo.operatingSystemVersion, preparedMain: true)
+                supportedOS: ProcessInfo.processInfo.operatingSystemVersion, preparedMain: prepareMain)
             defer { try? fm.removeItem(at: readback.directory) }
-            guard let originalEntry = mainEntry, let recovered = readback.preparedMain,
-                  recovered.fileOffset == originalEntry.fileOffset,
-                  recovered.stackSize == originalEntry.stackSize else {
-                throw failure("重签准备包回读入口不一致。")
+            if prepareMain {
+                guard let originalEntry = mainEntry, let recovered = readback.preparedMain,
+                      recovered.fileOffset == originalEntry.fileOffset,
+                      recovered.stackSize == originalEntry.stackSize else {
+                    throw failure("重签准备包回读入口不一致。")
+                }
+            }
+            for plugin in plugins {
+                let path = BoxLiveProcess.pluginPath(plugin.record.id)
+                guard readback.embeddedLibraries.contains(where: { $0.relativePath == path && $0.hasSignature }) else {
+                    throw failure("重签插件回读失败。")
+                }
+                guard try BoxContainerExchange.digest(readback.appURL.appendingPathComponent(path)) ==
+                        BoxContainerExchange.digest(app.appendingPathComponent(path)) else {
+                    throw failure("重签插件归档字节不一致。")
+                }
             }
         }
         let hash = try BoxContainerExchange.digest(localIPA)

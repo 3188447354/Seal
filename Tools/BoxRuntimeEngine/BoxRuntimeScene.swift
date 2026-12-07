@@ -331,9 +331,10 @@ private struct BoxInterpreterView: View {
             }.value
             // The same data directory is used by management and runtime. The
             // lease stays alive until the extension process exits.
-            controller = try BoxNativeLoader.open(prepared, data: paths.data, lease: lease)
+            let plugins = request.pluginIDs ?? []
+            controller = try BoxNativeLoader.open(prepared, data: paths.data, lease: lease, pluginIDs: plugins)
             sharedDataActive = true
-            result = "已通过原生签名模块启动，正在直接读写所选 Box 容器。"
+            result = "已通过原生签名模块启动，加载 \(plugins.count) 个启用插件，正在直接读写所选 Box 容器。"
         } catch {
             result = (error as? ImportFailure)?.reason ?? error.localizedDescription
         }

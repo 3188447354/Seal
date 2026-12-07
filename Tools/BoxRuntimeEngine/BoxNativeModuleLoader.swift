@@ -16,6 +16,7 @@ enum BoxNativeLoader {
     private static var retainedHandle: UnsafeMutableRawPointer?
     private static var retainedLease: BoxRuntimeLease?
     private static var retainedModule: URL?
+    private static var retainedPlugins: [UnsafeMutableRawPointer] = []
     static var hasAttemptedLoad: Bool { retainedPackage != nil }
 
     /// The ABI requires the trusted module to quiesce its writers before
@@ -31,7 +32,8 @@ enum BoxNativeLoader {
         }
     }
 
-    static func open(_ prepared: BoxPreparedIPA, data: URL, lease: BoxRuntimeLease? = nil) throws -> UIViewController {
+    static func open(_ prepared: BoxPreparedIPA, data: URL, lease: BoxRuntimeLease? = nil,
+                     pluginIDs: [UUID] = []) throws -> UIViewController {
         var retain = false
         defer {
             if !retain { try? FileManager.default.removeItem(at: prepared.root) }
@@ -41,6 +43,7 @@ enum BoxNativeLoader {
         }
         let bundle = prepared.bundle
         let url = try BoxJITLess.moduleURL(prepared)
+        let plugins = try BoxTweakLoader.validate(pluginIDs, prepared: prepared, module: url)
         // dyld may already have run initializers even if symbol resolution
         // subsequently fails. Never unload code or try another guest.
         retainedPackage = prepared
@@ -49,6 +52,11 @@ enum BoxNativeLoader {
         let handle = try BoxJITLess.openSignedModule(url)
         retainedHandle = handle
         retainedModule = url
+        // Guest module first, then explicitly enabled plugins in manifest order,
+        // before the view entry. Never dlclose initialized Objective-C/Swift code.
+        for plugin in plugins {
+            retainedPlugins.append(try BoxJITLess.openSignedModule(plugin))
+        }
         let symbol = try BoxJITLess.entry("SealBoxCreateViewController", handle: handle, module: url)
         typealias CreateController = @convention(c) (UnsafePointer<CChar>, UnsafePointer<CChar>) -> UnsafeMutableRawPointer?
         let entry = unsafeBitCast(symbol, to: CreateController.self)

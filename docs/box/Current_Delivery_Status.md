@@ -91,3 +91,7 @@ CI 增加 Xcode 实际生成的 arm64 iOS executable 转换回读、原始代码
 ## 原生准备包二次准入与签名校验
 
 新增明确的 preparedMain 回读模式：普通 IPA 导入拒绝已转换的准备包，准备包校验重新解析 MH_DYLIB、LC_ID_DYLIB、签名范围和入口所在的可执行代码节。签名器对实际主映像和已发现的全部嵌入 dylib/framework 映像逐一验证 CMS、CodeDirectory 及签名身份，再重新解包并比较 LC_MAIN 入口记录。当前校验器仍有整块数据处理限制，保守限制单映像 128 MB；不把签名结构验证当作设备执行授权。未启用普通 IPA 运行，仍需早期独立进程、系统重定向和跨进程 UIApplication Scene 集成。新增非代码偏移拒绝测试，待 CI。
+
+## BoxTweakLoader：原生 ABI 2 插件实际加载
+
+启用的插件按管理清单顺序重新核对大小、SHA-256、Mach-O 兼容性，复制到宿主私有重签工作区 Frameworks 下的 UUID 文件名，原 IPA 和插件文件不变。CodeSignKit 重签并逐个验证，归档回读再次核对签名条目及签名后字节。共享请求携带明确插件 UUID 清单，独立扩展验证对应映像后在 Guest 模块加载完成、界面入口执行前调用正常 dyld；句柄保留至进程结束，失败不重试。不重签的共享启动若启用插件则明确拒绝，禁用插件不参与。仅支持可信 ABI 2 模块和兼容依赖布局的 dylib，不等同普通 IPA 的通用 TweakLoader。IPA 打包暂停保持不变；待 CI 和真机验证。

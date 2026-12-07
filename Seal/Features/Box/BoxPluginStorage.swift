@@ -71,6 +71,19 @@ struct BoxPluginStorage {
         return record
     }
 
+    /// Called under the host's exclusive Box lease, in manifest order.
+    /// Revalidate enabled files; disabled plugins never enter a runtime copy.
+    func enabledRuntimeFiles() throws -> [(record: Record, url: URL)] {
+        try records().filter(\.enabled).map { record in
+            let url = file(record.id)
+            let parent = root.resolvingSymlinksInPath().path
+            guard url.resolvingSymlinksInPath().path == parent + "/" + url.lastPathComponent,
+                  try checkedSize(url) == record.size, try digest(url) == record.sha256 else { throw invalid() }
+            _ = try BoxArchiveInspection.inspectPlugin(url, supportedOS: supportedOS)
+            return (record, url)
+        }
+    }
+
     func setEnabled(_ enabled: Bool, id: UUID) throws {
         var records = try records()
         guard let index = records.firstIndex(where: { $0.id == id }) else { throw invalid() }

@@ -137,10 +137,16 @@ actor BoxLibrary {
         let artifact = BoxLiveProcess.signedArtifact(requestID, root: sharedRoot)
         var published = false
         defer { if !published { try? files.removeItem(at: artifact) } }
-        let signedHash = resign ? try BoxJITLessSigning.resign(source, output: artifact, original: launch) : nil
+        let plugins = try pluginStore(for: guest.id).enabledRuntimeFiles()
+        guard resign || plugins.isEmpty else {
+            throw BoxSandbox.failure("已启用插件，请选择重签并运行，或先禁用插件。")
+        }
+        let signedHash = resign ? try BoxJITLessSigning.resign(source, output: artifact, original: launch,
+                                                              plugins: plugins) : nil
         let request = BoxLiveProcess.Request(id: requestID, createdAt: Date(), launch: launch,
                                              packageID: guest.package.id, storageID: guest.containerStorageID,
-                                             signedSHA256: signedHash)
+                                             signedSHA256: signedHash,
+                                             pluginIDs: plugins.map { $0.record.id })
         _ = try BoxLiveProcess.paths(for: request, root: sharedRoot)
         try BoxLiveProcess.publish(request, root: sharedRoot)
         published = true

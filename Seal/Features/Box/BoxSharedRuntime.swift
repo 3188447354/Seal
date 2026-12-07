@@ -63,6 +63,7 @@ enum BoxLiveProcess {
         let packageID: UUID
         let storageID: UUID?
         var signedSHA256: String? = nil
+        var pluginIDs: [UUID]? = nil
 
         var runtimeLaunch: BoxLaunchDescriptor {
             BoxLaunchDescriptor(guestID: launch.guestID, containerID: launch.containerID,
@@ -76,12 +77,23 @@ enum BoxLiveProcess {
 
     private static func pending(_ root: URL) -> URL { root.appendingPathComponent("Pending.json") }
 
+    static func pluginPath(_ id: UUID) -> String { "Frameworks/SealBoxPlugin-" + id.uuidString + ".dylib" }
+
+    private static func validatePlugins(_ request: Request) throws {
+        let ids = request.pluginIDs ?? []
+        guard ids.count <= 64, Set(ids).count == ids.count,
+              ids.isEmpty || request.signedSHA256 != nil else {
+            throw BoxSandbox.failure("Box 插件运行清单无效。")
+        }
+    }
+
     static func signedArtifact(_ id: UUID, root: URL) -> URL {
         root.appendingPathComponent("Signed-" + id.uuidString + ".ipa")
     }
 
     // Callers hold the same BoxRuntimeLease when publishing or consuming.
     static func publish(_ request: Request, root: URL) throws {
+        try validatePlugins(request)
         try JSONEncoder().encode(request).write(to: pending(root), options: .atomic)
     }
 
@@ -109,6 +121,7 @@ enum BoxLiveProcess {
         guard age >= -5, age <= 180 else { throw BoxSandbox.failure("启动请求已过期，请返回 Seal 重试。") }
         _ = try request.launch.encoded()
         _ = try request.runtimeLaunch.encoded()
+        try validatePlugins(request)
         try FileManager.default.removeItem(at: url)
         return request
     }
