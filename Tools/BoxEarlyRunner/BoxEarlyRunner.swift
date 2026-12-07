@@ -86,6 +86,13 @@ enum BoxEarlyRunner {
         if BoxGuestCFMainBundleMatches() == 0 {
             NSLog("[BoxEarlyRunner] CFBundleGetMainBundle still has runner identity.")
         }
+        // Compare actual Foundation paths, not only environment variables.
+        // No path or sandbox identity is forced at the OS level.
+        let homeMatches = URL(fileURLWithPath: NSHomeDirectory()).resolvingSymlinksInPath().path == data.path
+        let tempMatches = URL(fileURLWithPath: NSTemporaryDirectory()).resolvingSymlinksInPath().path ==
+            data.appendingPathComponent("tmp", isDirectory: true).path
+        NSLog("[BoxEarlyRunner] Foundation Home matches: %@; temp matches: %@",
+              homeMatches ? "YES" : "NO", tempMatches ? "YES" : "NO")
         // Observe actual application events inside this process. These are
         // not synthetic host events or evidence of remote Scene attachment.
         let lifecycle = BoxEarlyLifecycle(root: root, requestID: request.id)

@@ -3,7 +3,8 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-mkdir -p "$work/Guest.bundle/Contents" "$work/A/Library/Preferences" "$work/B/Library/Preferences"
+mkdir -p "$work/Guest.bundle/Contents/Resources" "$work/A/Library/Preferences" "$work/B/Library/Preferences"
+printf '%s' 'guest-resource' > "$work/Guest.bundle/Contents/Resources/box-identity.txt"
 python3 - "$work/Guest.bundle/Contents/Info.plist" <<'PY'
 import plistlib,sys
 with open(sys.argv[1],"wb") as f:

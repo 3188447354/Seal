@@ -135,3 +135,7 @@ Box 宿主将 EXHostViewController 的实际系统激活/断开 delegate 接入�
 ## Scene 桥接编译冲突及偏好写入失败回归
 
 专项 CI 47883201757 已通过六轮 Foundation 标准偏好检查（CF 主 Bundle 匹配仍为 0）；Xcode 在 BoxGuestSceneBridge.m:68 因不同 SDK 类的 identity selector 声明冲突退出 65。将进程 handle 的 identity 声明限定在具名协议，显式按该接口调用，保留原有系统身份解析及授权检查。新增真实文件系统写入失败时内存旧值保留、synchronize 失败及恢复后重新提交的 Foundation 回归断言。普通 IPA 原生启动/远程 Scene 仍未完成；待新 CI 验证，IPA 打包暂停不变。
+
+## CoreFoundation 显式 Guest Bundle 与路径校验
+
+独立 BoxEarlyRunner 在安装 Foundation 身份前使用公开 CFBundleCreate 验证实际 Guest Bundle 标识和解析后的路径；提供持有引用的 BoxCopyGuestCFBundle 给显式调用方使用，新增真实 CFBundleCopyResourceURL 资源读取测试。CFBundleGetMainBundle 的诊断现在同时验证路径与标识，避免同名 Bundle 假阳性。早期运行额外记录 NSHomeDirectory 和 NSTemporaryDirectory 实际路径是否匹配容器。此增量不重定向系统 CFBundleGetMainBundle、CFPreferences、Home API，也不宣称透明运行普通 IPA；待 macOS/iPhoneOS CI 执行。IPA 打包继续暂停。

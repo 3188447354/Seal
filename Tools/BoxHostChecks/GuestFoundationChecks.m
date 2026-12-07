@@ -9,6 +9,16 @@ int main(int argc, char **argv) {
         char error[512] = {0};
         assert(BoxInstallGuestFoundation(argv[1], argv[2], "org.seal.box.fixture", error, sizeof(error)) == 0);
         assert([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"org.seal.box.fixture"]);
+        CFBundleRef explicitBundle = BoxCopyGuestCFBundle();
+        assert(explicitBundle != NULL);
+        assert(CFEqual(CFBundleGetIdentifier(explicitBundle), CFSTR("org.seal.box.fixture")));
+        CFURLRef resource = CFBundleCopyResourceURL(explicitBundle, CFSTR("box-identity"), CFSTR("txt"), NULL);
+        assert(resource != NULL);
+        NSString *resourceText = [NSString stringWithContentsOfURL:(__bridge NSURL *)resource
+            encoding:NSUTF8StringEncoding error:nil];
+        assert([resourceText isEqualToString:@"guest-resource"]);
+        CFRelease(resource);
+        CFRelease(explicitBundle);
         NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
         if (strcmp(argv[3], "write") == 0) {
             [defaults registerDefaults:@{@"transient": @7}];

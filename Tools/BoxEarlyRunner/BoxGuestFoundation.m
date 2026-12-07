@@ -146,6 +146,26 @@
 @end
 
 static NSBundle *guestBundle;
+
+static BOOL BoxCFBundleMatches(CFBundleRef cfBundle, NSBundle *bundle) {
+    if (!cfBundle || !bundle) return NO;
+    CFStringRef identifier = CFBundleGetIdentifier(cfBundle);
+    if (!identifier || ![bundle.bundleIdentifier isEqualToString:(__bridge NSString *)identifier])
+        return NO;
+    NSURL *url = CFBridgingRelease(CFBundleCopyBundleURL(cfBundle));
+    return url && [url.URLByResolvingSymlinksInPath.path
+        isEqualToString:bundle.bundleURL.URLByResolvingSymlinksInPath.path];
+}
+
+CFBundleRef BoxCopyGuestCFBundle(void) {
+    if (!guestBundle) return NULL;
+    CFBundleRef bundle = CFBundleCreate(kCFAllocatorDefault, (__bridge CFURLRef)guestBundle.bundleURL);
+    if (!BoxCFBundleMatches(bundle, guestBundle)) {
+        if (bundle) CFRelease(bundle);
+        return NULL;
+    }
+    return bundle;
+}
 static NSUserDefaults *guestDefaults;
 static NSBundle *BoxMainBundle(id self, SEL cmd) { return guestBundle; }
 static NSUserDefaults *BoxStandardDefaults(id self, SEL cmd) { return guestDefaults; }
@@ -165,6 +185,11 @@ int BoxInstallGuestFoundation(const char *bundlePath, const char *containerPath,
         NSBundle *bundle = [NSBundle bundleWithPath:[NSString stringWithUTF8String:bundlePath]];
         if (!bundle || !identity.length || ![bundle.bundleIdentifier isEqualToString:identity])
             return BoxIdentityFailure(error, errorSize, @"Guest bundle identity mismatch.");
+        CFBundleRef cfBundle = CFBundleCreate(kCFAllocatorDefault, (__bridge CFURLRef)bundle.bundleURL);
+        BOOL cfMatches = BoxCFBundleMatches(cfBundle, bundle);
+        if (cfBundle) CFRelease(cfBundle);
+        if (!cfMatches)
+            return BoxIdentityFailure(error, errorSize, @"Guest CoreFoundation bundle identity mismatch.");
         // Prefer the real Guest preference filename when the identifier is a
         // valid single component. Keep the earlier Box format readable, without
         // deleting or overwriting an existing Guest domain during migration.
@@ -219,7 +244,5 @@ int BoxInstallGuestFoundation(const char *bundlePath, const char *containerPath,
 }
 
 int BoxGuestCFMainBundleMatches(void) {
-    CFBundleRef main = CFBundleGetMainBundle();
-    CFStringRef identifier = main ? CFBundleGetIdentifier(main) : NULL;
-    return identifier && guestBundle && [guestBundle.bundleIdentifier isEqualToString:(__bridge NSString *)identifier];
+    return BoxCFBundleMatches(CFBundleGetMainBundle(), guestBundle);
 }
