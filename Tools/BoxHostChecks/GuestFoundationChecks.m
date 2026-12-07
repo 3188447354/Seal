@@ -28,6 +28,21 @@ int main(int argc, char **argv) {
             [defaults registerDefaults:@{@"registeredNested": registered}];
             [registered addObject:@"caller mutation"];
             assert([[defaults arrayForKey:@"registeredNested"] isEqualToArray:@[@"volatile"]]);
+            // Force an actual filesystem write failure without changing the
+            // saved domain. Restore the folder and verify a subsequent commit.
+            NSString *preferences = [[NSString stringWithUTF8String:argv[2]]
+                stringByAppendingPathComponent:@"Library/Preferences"];
+            NSString *backup = [preferences stringByAppendingString:@".test-backup"];
+            NSFileManager *fm = NSFileManager.defaultManager;
+            assert([fm moveItemAtPath:preferences toPath:backup error:nil]);
+            assert([fm createFileAtPath:preferences contents:[NSData data] attributes:nil]);
+            [defaults setInteger:99 forKey:@"counter"];
+            assert(![defaults synchronize]);
+            assert([defaults integerForKey:@"counter"] == 42);
+            assert([fm removeItemAtPath:preferences error:nil]);
+            assert([fm moveItemAtPath:backup toPath:preferences error:nil]);
+            [defaults setInteger:42 forKey:@"counter"];
+            assert([defaults synchronize]);
         } else if (strcmp(argv[3], "migrate") == 0) {
             assert([defaults integerForKey:@"legacyCounter"] == 9);
             [defaults removeObjectForKey:@"legacyCounter"];

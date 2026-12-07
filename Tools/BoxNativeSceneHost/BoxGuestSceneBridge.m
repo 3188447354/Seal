@@ -7,7 +7,6 @@
 @interface NSObject (BoxGuestSceneCalls)
 + (id)predicateMatchingIdentifier:(NSNumber *)identifier;
 + (id)handleForPredicate:(id)predicate error:(NSError **)error;
-- (id)identity;
 + (id)specification;
 - (instancetype)initWithProcessIdentity:(id)identity;
 - (void)setSceneSpecification:(id)specification;
@@ -15,6 +14,12 @@
 - (instancetype)initWithAdvancedConfiguration:(id)configuration;
 - (UIViewController *)sceneViewController;
 - (void)invalidate;
+@end
+
+// Scope the identity selector to the expected process-handle interface;
+// other SDK classes have unrelated identity selectors with different types.
+@protocol BoxGuestProcessIdentity <NSObject>
+- (id)identity;
 @end
 
 @interface BoxGuestSceneHandle ()
@@ -65,7 +70,8 @@ BoxGuestSceneHandle *BoxOpenGuestScene(int32_t processID) {
         id predicate = [predicateClass predicateMatchingIdentifier:@(processID)];
         NSError *error = nil;
         id process = predicate ? [handleClass handleForPredicate:predicate error:&error] : nil;
-        id identity = [process respondsToSelector:@selector(identity)] ? [process identity] : nil;
+        id<BoxGuestProcessIdentity> processHandle = process;
+        id identity = [processHandle respondsToSelector:@selector(identity)] ? [processHandle identity] : nil;
         if (!identity) {
             result.errorMessage = error.localizedDescription ?: @"System did not resolve the Guest process.";
             return result;

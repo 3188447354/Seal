@@ -131,3 +131,7 @@ Box 宿主将 EXHostViewController 的实际系统激活/断开 delegate 接入�
 ## Swift 并发编译修复
 
 专项 CI 47873214437 在 BoxNativeGuestSession 的 AppExtensionProcess.Configuration 跨 actor 传递处失败。将配置构造移至 nonisolated 异步工厂，回调显式 Sendable 并回到 MainActor 更新会话；保留严格并发检查。合并已准备的偏好快照回归修复。待 Xcode 验证，未取得真机结果。
+
+## Scene 桥接编译冲突及偏好写入失败回归
+
+专项 CI 47883201757 已通过六轮 Foundation 标准偏好检查（CF 主 Bundle 匹配仍为 0）；Xcode 在 BoxGuestSceneBridge.m:68 因不同 SDK 类的 identity selector 声明冲突退出 65。将进程 handle 的 identity 声明限定在具名协议，显式按该接口调用，保留原有系统身份解析及授权检查。新增真实文件系统写入失败时内存旧值保留、synchronize 失败及恢复后重新提交的 Foundation 回归断言。普通 IPA 原生启动/远程 Scene 仍未完成；待新 CI 验证，IPA 打包暂停不变。
