@@ -11,12 +11,19 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdarg.h>
+#include <time.h>
 
 #define MAX_IMAGES 32
 #define MAX_SEGS 64
 #define MAX_MEMORY (128ULL*1024*1024)
 #define MAX_LINKEDIT (16U*1024*1024)
 #define MAX_FIXUPS 262144U
+#define MAX_INIT_SECTIONS 32U
+#define MAX_INIT_CALLS 128U
+#define MAX_HEAP_BLOCKS 4096U
+#define HEAP 0x700003000000ULL
+#define HEAP_SIZE (8ULL*1024*1024)
+#define MAX_ALLOC (1024ULL*1024)
 #define STACK 0x700000000000ULL
 #define STACK_SIZE (1024ULL*1024)
 #define STOP 0x700001000000ULL
@@ -27,12 +34,23 @@
 #define IMAGE_STRIDE 0x20000000ULL
 
 typedef struct {
+    uint64_t preferredAddress, size;
+    unsigned width;
+} InitSection;
+typedef struct {
+    uint64_t address, size;
+    unsigned live;
+} HeapBlock;
+typedef struct {
     struct segment_command_64 seg[MAX_SEGS];
     size_t nseg;
     uint64_t preferred, base, entry;
     uint32_t fixoff, fixsize, exportoff, exportsize;
     struct dyld_info_command legacy;
     unsigned hasLegacy;
+    InitSection initializers[MAX_INIT_SECTIONS];
+    size_t initializerCount;
+    unsigned initState;
     unsigned char *exports;
     const BoxImageInput *input;
     int fd;
@@ -46,7 +64,11 @@ typedef struct {
     size_t cap;
     int failed, interrupted;
     unsigned bridgeCalls, fixups;
-    uint64_t bridgeBytes;
+    uint64_t bridgeBytes, deadline, argv, envp;
+    unsigned initCalls;
+    HeapBlock heap[MAX_HEAP_BLOCKS];
+    size_t heapCount;
+    uint64_t heapUsed;
 } VM;
 static int fail(VM *v, const char *fmt, ...) {
     va_list a; va_start(a,fmt); vsnprintf(v->error,v->cap,fmt,a); va_end(a);
@@ -123,10 +145,18 @@ static int parse(VM *v,Image *im,size_t index) {
             for(uint32_t k=0;k<s->nsects;k++){
                 struct section_64 sec; memcpy(&sec,p+sizeof *s+k*sizeof sec,sizeof sec);
                 uint32_t type=sec.flags&SECTION_TYPE;
-                if(type==S_MOD_INIT_FUNC_POINTERS||type==S_MOD_TERM_FUNC_POINTERS||
-                   (type>=S_THREAD_LOCAL_REGULAR&&type<=S_THREAD_LOCAL_INIT_FUNCTION_POINTERS)||
-                   type==0x16 /* S_INIT_FUNC_OFFSETS */)
-                    PFAIL("Guest constructors or TLS require a runtime bridge");
+                if(type==S_MOD_TERM_FUNC_POINTERS||
+                   (type>=S_THREAD_LOCAL_REGULAR&&type<=S_THREAD_LOCAL_INIT_FUNCTION_POINTERS))
+                    PFAIL("Guest termination functions or TLS require a runtime bridge");
+                if(type==S_MOD_INIT_FUNC_POINTERS||type==0x16 /* S_INIT_FUNC_OFFSETS */){
+                    unsigned width=type==S_MOD_INIT_FUNC_POINTERS?8:4;
+                    if(sec.size%width||sec.size/width>MAX_INIT_CALLS||sec.addr%width||
+                       sec.addr<s->vmaddr||!range(sec.addr-s->vmaddr,sec.size,s->filesize)||
+                       (s->initprot&VM_PROT_EXECUTE)||!(s->initprot&VM_PROT_READ)||
+                       im->initializerCount==MAX_INIT_SECTIONS)
+                        PFAIL("Invalid initialization section");
+                    im->initializers[im->initializerCount++]=(InitSection){sec.addr,sec.size,width};
+                }
                 if(!strncmp(sec.sectname,"__objc_",7)||!strncmp(sec.sectname,"__swift5_",9))
                     PFAIL("Objective-C/Swift metadata registration not implemented");
             }
@@ -252,7 +282,8 @@ static int lookup_export(Image *im,const char *name,uint64_t *out){
         }if(!found)return 0;
     }return 0;
 }
-static const char *bridgeNames[]={"_strlen","_memcpy","_memmove","_memset","_memcmp"};
+static const char *bridgeNames[]={"_strlen","_memcpy","_memmove","_memset","_memcmp",
+    "_malloc","_calloc","_free","_realloc","_malloc_size"};
 #define BRIDGE_COUNT (sizeof bridgeNames/sizeof bridgeNames[0])
 static int resolve(VM *v,Image *im,int64_t ordinal,const char *name,int weak,uint64_t *out){
     if(ordinal==0){if(lookup_export(im,name,out))return 1;}
@@ -495,7 +526,18 @@ static int link_image(VM *v,Image *im){
 done:free(d);return result;
 #undef LFAIL
 }
+static HeapBlock *heap_find(VM *v,uint64_t address){
+    for(size_t i=0;i<v->heapCount;i++)if(v->heap[i].live&&v->heap[i].address==address)return &v->heap[i];
+    return NULL;
+}
 static int guest_access(VM *v,uint64_t addr,size_t n,int write){
+    if(addr>=HEAP&&addr-HEAP<HEAP_SIZE){
+        for(size_t i=0;i<v->heapCount;i++){
+            HeapBlock *b=&v->heap[i];
+            if(b->live&&addr>=b->address&&range(addr-b->address,n,b->size))return 1;
+        }
+        return fail(v,"Heap access outside live allocation");
+    }
     if(range(addr>=STACK?addr-STACK:UINT64_MAX,n,STACK_SIZE))return 1;
     for(size_t i=0;i<v->count;i++){
         Image *im=&v->images[i];
@@ -508,6 +550,63 @@ static int guest_access(VM *v,uint64_t addr,size_t n,int write){
         }
     }return fail(v,"System bridge invalid guest buffer");
 }
+static int zero_guest(VM *v,uint64_t a,uint64_t n){
+    unsigned char zero[4096]={0};
+    for(uint64_t i=0;i<n;){
+        size_t len=(size_t)(n-i>sizeof zero?sizeof zero:n-i);
+        U(uc_mem_write(v->uc,a+i,zero,len));i+=len;
+    }return 1;
+}
+static int heap_alloc(VM *v,uint64_t n,int clear,uint64_t *out){
+    *out=0;if(n>MAX_ALLOC)return 1;
+    n=(n?n:1);n=(n+15)&~15ULL;
+    HeapBlock *block=NULL;
+    for(size_t i=0;i<v->heapCount;i++){
+        HeapBlock *b=&v->heap[i];
+        if(!b->live&&b->size>=n&&(!block||b->size<block->size))block=b;
+    }
+    if(!block){
+        if(v->heapCount==MAX_HEAP_BLOCKS||n>HEAP_SIZE-v->heapUsed)return 1;
+        block=&v->heap[v->heapCount++];
+        *block=(HeapBlock){HEAP+v->heapUsed,n,0};v->heapUsed+=n;
+    }
+    if(clear&&!zero_guest(v,block->address,block->size))return 0;
+    block->live=1;*out=block->address;return 1;
+}
+static int heap_bridge(VM *v,unsigned id,uint64_t a,uint64_t b,uint64_t *out){
+    *out=0;
+    if(id==5)return heap_alloc(v,a,0,out);
+    if(id==6){
+        if(b&&a>MAX_ALLOC/b)return 1;
+        return heap_alloc(v,a*b,1,out);
+    }
+    if(id==7){
+        if(!a)return 1;
+        HeapBlock *block=heap_find(v,a);
+        if(!block)return fail(v,"Invalid guest free");
+        if(!zero_guest(v,block->address,block->size))return 0;
+        block->live=0;return 1;
+    }
+    if(id==9){
+        HeapBlock *block=heap_find(v,a);
+        *out=block?block->size:0;return 1;
+    }
+    if(id!=8)return fail(v,"Unknown allocation bridge");
+    if(!a)return heap_alloc(v,b,0,out);
+    HeapBlock *old=heap_find(v,a);
+    if(!old)return fail(v,"Invalid guest realloc");
+    if(!b)return heap_bridge(v,7,a,0,out);
+    if(b<=old->size){*out=a;return 1;}
+    if(!heap_alloc(v,b,0,out)||!*out)return !v->failed;
+    unsigned char chunk[4096];
+    for(uint64_t i=0;i<old->size;){
+        size_t len=(size_t)(old->size-i>sizeof chunk?sizeof chunk:old->size-i);
+        U(uc_mem_read(v->uc,old->address+i,chunk,len));
+        U(uc_mem_write(v->uc,*out+i,chunk,len));i+=len;
+    }
+    if(!zero_guest(v,old->address,old->size))return 0;
+    old->live=0;return 1;
+}
 static void interrupt(uc_engine *uc,uint32_t number,void *context){
     (void)number;VM *v=context;v->interrupted=1;uc_emu_stop(uc);
 }
@@ -519,7 +618,9 @@ static void bridge_call(uc_engine *uc,uint64_t address,uint32_t size,void *conte
         fail(v,"Invalid or excessive bridge calls");goto stop;
     }
     B(uc_reg_read(uc,UC_ARM64_REG_X0,&a));B(uc_reg_read(uc,UC_ARM64_REG_X1,&b));B(uc_reg_read(uc,UC_ARM64_REG_X2,&n));
-    if(id==0){
+    if(id>=5){
+        if(!heap_bridge(v,id,a,b,&result))goto stop;
+    }else if(id==0){
         for(n=0;n<MAX_BRIDGE_BYTES;n++){
             unsigned char ch;
             if(++v->bridgeBytes>4*MAX_BRIDGE_BYTES||a>UINT64_MAX-n||!guest_access(v,a+n,1,0)){fail(v,"strlen budget or address exceeded");goto stop;}
@@ -551,6 +652,70 @@ static void bridge_call(uc_engine *uc,uint64_t address,uint32_t size,void *conte
 stop:uc_emu_stop(uc);
 #undef B
 }
+static uint64_t monotonic_us(void){
+    struct timespec t;
+    if(clock_gettime(CLOCK_MONOTONIC,&t))return 0;
+    return (uint64_t)t.tv_sec*1000000+(uint64_t)t.tv_nsec/1000;
+}
+static int executable_address(Image *im,uint64_t address){
+    for(size_t i=0;i<im->nseg;i++){
+        struct segment_command_64 *s=&im->seg[i];
+        if(!(s->initprot&VM_PROT_EXECUTE)||s->vmaddr<im->preferred)continue;
+        uint64_t base=im->base+s->vmaddr-im->preferred;
+        if(address>=base&&range(address-base,4,s->filesize)&&!(address&3))return 1;
+    }return 0;
+}
+static int run_entry(VM *v,uint64_t entry,uint64_t instructions,uint64_t *value){
+    uint64_t now=monotonic_us();
+    if(!now||now>=v->deadline)return fail(v,"Guest time budget exhausted");
+    uint64_t sp=STACK+STACK_SIZE-256,lr=STOP,argc=1,zero=0;
+    U(uc_reg_write(v->uc,UC_ARM64_REG_SP,&sp));
+    U(uc_reg_write(v->uc,UC_ARM64_REG_X30,&lr));
+    U(uc_reg_write(v->uc,UC_ARM64_REG_X0,&argc));
+    U(uc_reg_write(v->uc,UC_ARM64_REG_X1,&v->argv));
+    U(uc_reg_write(v->uc,UC_ARM64_REG_X2,&v->envp));
+    U(uc_reg_write(v->uc,UC_ARM64_REG_X3,&v->envp));
+    U(uc_reg_write(v->uc,UC_ARM64_REG_X4,&zero));
+    uc_err e=uc_emu_start(v->uc,entry,STOP,v->deadline-now,(size_t)instructions);
+    if(v->failed)return 0;
+    if(v->interrupted)return fail(v,"Guest syscall/interrupt unsupported");
+    if(!ok(v,e,"Guest execution"))return 0;
+    uint64_t pc=0;U(uc_reg_read(v->uc,UC_ARM64_REG_PC,&pc));
+    if(pc!=STOP)return fail(v,"Guest instruction/time budget exhausted");
+    if(value){U(uc_reg_read(v->uc,UC_ARM64_REG_X0,value));}
+    return 1;
+}
+static int initialize_image(VM *v,size_t index){
+    Image *im=&v->images[index];
+    if(im->initState==2)return 1;
+    // Reject cycles rather than make unsupported initializer ordering claims.
+    if(im->initState==1)return fail(v,"Cyclic guest initialization dependency");
+    im->initState=1;
+    for(size_t i=0;i<im->input->dependencyCount;i++){
+        int32_t dep=im->input->dependencies[i];
+        if(dep>=0){
+            if((size_t)dep>=v->count)return fail(v,"Invalid initialization dependency");
+            if(!initialize_image(v,(size_t)dep))return 0;
+        }
+    }
+    for(size_t i=0;i<im->initializerCount;i++){
+        InitSection *s=&im->initializers[i];uint64_t section=0;
+        if(!s->size)continue;
+        if(!segment_address(im,s->preferredAddress,s->size,&section))return fail(v,"Initializer section outside image");
+        for(uint64_t offset=0;offset<s->size;offset+=s->width){
+            uint64_t target=0;
+            if(++v->initCalls>MAX_INIT_CALLS)return fail(v,"Guest initializer budget exceeded");
+            if(s->width==8){U(uc_mem_read(v->uc,section+offset,&target,8));}
+            else{
+                uint32_t relative=0;U(uc_mem_read(v->uc,section+offset,&relative,4));
+                target=im->base+relative;
+            }
+            if(!executable_address(im,target))return fail(v,"Initializer target outside guest text");
+            if(!run_entry(v,target,100000,NULL))return 0;
+        }
+    }
+    im->initState=2;return 1;
+}
 static int execute(VM *v,uint64_t *value){
     U(uc_open(UC_ARCH_ARM64,UC_MODE_ARM,&v->uc));
     U(uc_query(v->uc,UC_QUERY_PAGE_SIZE,&v->page));
@@ -558,6 +723,7 @@ static int execute(VM *v,uint64_t *value){
     for(size_t i=0;i<v->count;i++)if(!parse(v,&v->images[i],i)||!map_image(v,&v->images[i]))return 0;
     for(size_t i=0;i<v->count;i++)if(!link_image(v,&v->images[i])||!protect_image(v,&v->images[i]))return 0;
     U(uc_mem_map(v->uc,STACK,STACK_SIZE,UC_PROT_READ|UC_PROT_WRITE));
+    U(uc_mem_map(v->uc,HEAP,HEAP_SIZE,UC_PROT_READ|UC_PROT_WRITE));
     U(uc_mem_map(v->uc,BRIDGE,v->page,UC_PROT_READ|UC_PROT_WRITE));
     uint32_t ret=0xd65f03c0;
     for(size_t i=0;i<BRIDGE_COUNT;i++){U(uc_mem_write(v->uc,BRIDGE+4*i,&ret,4));}
@@ -565,17 +731,20 @@ static int execute(VM *v,uint64_t *value){
     uc_hook ih=0,bh=0;
     U(uc_hook_add(v->uc,&ih,UC_HOOK_INTR,(void *)interrupt,v,1,0));
     U(uc_hook_add(v->uc,&bh,UC_HOOK_CODE,(void *)bridge_call,v,BRIDGE,BRIDGE+BRIDGE_COUNT*4-1));
-    uint64_t sp=STACK+STACK_SIZE-32,lr=STOP,zero=0;
-    U(uc_reg_write(v->uc,UC_ARM64_REG_SP,&sp));U(uc_reg_write(v->uc,UC_ARM64_REG_X30,&lr));
-    U(uc_reg_write(v->uc,UC_ARM64_REG_X0,&zero));U(uc_reg_write(v->uc,UC_ARM64_REG_X1,&zero));
-    U(uc_reg_write(v->uc,UC_ARM64_REG_X2,&zero));U(uc_reg_write(v->uc,UC_ARM64_REG_X3,&zero));
-    uc_err e=uc_emu_start(v->uc,v->images[0].entry,STOP,1000000,2000000);
-    if(v->failed)return 0;
-    if(v->interrupted)return fail(v,"Guest syscall/interrupt unsupported");
-    if(!ok(v,e,"Guest execution"))return 0;
-    uint64_t pc=0;U(uc_reg_read(v->uc,UC_ARM64_REG_PC,&pc));
-    if(pc!=STOP)return fail(v,"Guest instruction/time budget exhausted");
-    U(uc_reg_read(v->uc,UC_ARM64_REG_X0,value));return 1;
+    // Build a guest-only argc/argv/environment. Never expose the extension's
+    // environment, paths, account state or signing credentials.
+    uint64_t name=STACK+STACK_SIZE-64,argv[2]={name,0},zero=0;
+    const char guestName[]="Guest";
+    v->argv=STACK+STACK_SIZE-128;v->envp=STACK+STACK_SIZE-96;
+    U(uc_mem_write(v->uc,name,guestName,sizeof guestName));
+    U(uc_mem_write(v->uc,v->argv,argv,sizeof argv));
+    U(uc_mem_write(v->uc,v->envp,&zero,sizeof zero));
+    uint64_t now=monotonic_us();
+    if(!now)return fail(v,"Unable to establish guest deadline");
+    v->deadline=now+1000000;
+    if(!initialize_image(v,0))return 0;
+    for(size_t i=1;i<v->count;i++)if(v->images[i].initState!=2)return fail(v,"Unreachable guest image");
+    return run_entry(v,v->images[0].entry,2000000,value);
 }
 int BoxInterpretImages(const BoxImageInput *images,size_t count,uint64_t *value,char *error,size_t cap){
     if(!error||!cap||!value)return -1;

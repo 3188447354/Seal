@@ -45,3 +45,7 @@ GitHub Actions 47748178295 的 device-test job 146394683047 没有分配 runner�
 ## 传统 dyld 修复链
 
 新增 LC_DYLD_INFO/ONLY 的指针型 rebase、普通 bind 及 eager lazy bind opcode 解释执行，支持有符号 addend、ULEB/SLEB、segment/offset、dylib ordinal，新增 chained fixup 多链页与全局 fixup 数限制。继续拒绝 legacy weak coalescing、threaded bind、PAC、构造函数/TLS 和 ObjC/Swift 元数据；不等同通用 UIKit/SwiftUI 运行。2026-12-07 构建 attempt 3 已成功分配 runner，Xcode 版本遍历导致 xcodebuild 退出 134；根据实际 runner 日志直接选择已存在的 26.3/26.2，避免调用其他版本。尚未取得本次编译通过证据。
+
+## Guest 初始化及专用堆
+
+接入真实 S_MOD_INIT_FUNC_POINTERS / S_INIT_FUNC_OFFSETS 初始化入口，按依赖顺序执行，拒绝循环依赖、跨映像初始化跳转及非法指针。所有初始化与 LC_MAIN 共用 1 秒运行预算；新增 guest 专用 8 MiB 堆、malloc/calloc/free/realloc/malloc_size，受控 C 桥接不泄露宿主内存指针；启动参数只含 guest 自身 argv[0]、空环境。未实现终止函数、TLS、ObjC/Swift 元数据或 UIKit/SwiftUI；不能用于通用普通 IPA。上一提交 2f4b11c 的实际云端 IPA 构建成功 (run 47754959142)，此新提交仍需独立编译、签名和真机验证。
