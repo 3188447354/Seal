@@ -4,6 +4,7 @@ import ExtensionFoundation
 import ExtensionKit
 import Foundation
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 @main
@@ -24,14 +25,19 @@ private struct ExecutionFailure: LocalizedError {
     init(_ message: String) { errorDescription = message }
 }
 
-private enum Interpreter {
-    static func run(_ source: URL, expected: String) throws -> UInt64 {
+struct BoxPreparedIPA: Sendable {
+    let root: URL
+    let bundle: BoxArchiveInspection.PreparedBundle
+    let digest: String
+
+    static func prepare(_ source: URL, expected: String) throws -> Self {
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
         let root = URL.cachesDirectory.appendingPathComponent("BoxRun-" + UUID().uuidString, isDirectory: true)
         let fm = FileManager.default
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? fm.removeItem(at: root) }
+        var keep = false
+        defer { if !keep { try? fm.removeItem(at: root) } }
         let input = root.appendingPathComponent("Guest.ipa")
         let attributes = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
         let limit = 512 * 1024 * 1024
@@ -59,6 +65,17 @@ private enum Interpreter {
         guard total == size, actual == expected else { throw ExecutionFailure("IPA 哈希不匹配。") }
         let bundle = try BoxArchiveInspection.materialize(input, in: root,
             supportedOS: ProcessInfo.processInfo.operatingSystemVersion)
+        try fm.removeItem(at: input)
+        keep = true
+        return Self(root: root, bundle: bundle, digest: actual)
+    }
+}
+
+private enum Interpreter {
+    static func run(_ source: URL, expected: String) throws -> UInt64 {
+        let prepared = try BoxPreparedIPA.prepare(source, expected: expected)
+        defer { try? FileManager.default.removeItem(at: prepared.root) }
+        let bundle = prepared.bundle
         let images = try GuestImageGraph.make(bundle)
         var value: UInt64 = 0
         var error = [CChar](repeating: 0, count: 512)
@@ -101,17 +118,45 @@ private struct BoxInterpreterView: View {
     @State private var expected = ""
     @State private var busy = false
     @State private var result = ""
+    @State private var mode: RunMode = .interpreted
+    @State private var controller: UIViewController?
+    @State private var nativeLocked = false
+    private enum RunMode: String, CaseIterable, Identifiable {
+        case interpreted = "解释执行"
+        case native = "原生签名模块"
+        var id: Self { self }
+    }
     private var digest: String { expected.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("ARM64 无 JIT 解释执行").font(.headline)
-            Text("执行 MH_EXECUTE 的 LC_MAIN，支持有限的包内 dylib、Chained Fixups、传统 dyld 重定位/绑定、依赖初始化及 Guest 堆内存函数。支持部分 Foundation Objective-C 类与消息调用；不支持 Guest 自定义类、Swift Runtime 或应用界面。仅运行可信自有程序。")
-                .font(.caption).foregroundStyle(.secondary)
-            TextField("IPA SHA-256", text: $expected)
-                .textInputAutocapitalization(.never).autocorrectionDisabled()
-                .textFieldStyle(.roundedBorder).disabled(busy)
-            Button("选择 IPA 并执行") { picker = true }
-                .disabled(busy || digest.utf8.count != 64 || !digest.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) })
+            if let controller {
+                BoxNativeController(controller: controller)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                Button("关闭原生界面") { self.controller = nil }
+            } else {
+                Text("Box · 无 JIT").font(.headline)
+                Picker("运行方式", selection: $mode) {
+                    ForEach(RunMode.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .disabled(busy || nativeLocked)
+                Text(mode == .native
+                     ? "仅支持本人开发、系统允许加载的签名 ABI 2 模块。使用真实 iOS Runtime 和界面框架，不运行普通 IPA 的主程序。原生模块与扩展共享进程权限，请勿加载不可信代码。"
+                     : "解释执行 LC_MAIN，支持部分动态链接和 Foundation 消息。Guest 自定义类、Swift Runtime 和应用界面仍不支持。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if controller == nil {
+                TextField("IPA SHA-256", text: $expected)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .textFieldStyle(.roundedBorder).disabled(busy || nativeLocked)
+                Button("选择 IPA 并执行") { picker = true }
+                    .disabled(busy || nativeLocked || BoxNativeModuleLoader.hasAttemptedLoad ||
+                              digest.utf8.count != 64 || !digest.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) })
+                if nativeLocked || BoxNativeModuleLoader.hasAttemptedLoad {
+                    Text("原生模块已占用本进程。重新启动 Box 运行扩展后才能选择其他 Guest。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
             if busy { ProgressView() }
             if !result.isEmpty { Text(result).font(.footnote).textSelection(.enabled) }
         }
@@ -121,15 +166,29 @@ private struct BoxInterpreterView: View {
             case .failure(let error): result = error.localizedDescription
             case .success(let url):
                 let hash = digest
+                let runMode = mode
                 busy = true
                 result = ""
                 Task {
                     defer { busy = false }
                     do {
-                        let value = try await Task.detached(priority: .userInitiated) {
-                            try Interpreter.run(url, expected: hash)
-                        }.value
-                        result = "真实 Guest LC_MAIN 已返回，X0 = \(value)。未执行应用 UI。"
+                        switch runMode {
+                        case .interpreted:
+                            guard !BoxNativeModuleLoader.hasAttemptedLoad else {
+                                throw ExecutionFailure("原生模块已占用当前运行进程。")
+                            }
+                            let value = try await Task.detached(priority: .userInitiated) {
+                                try Interpreter.run(url, expected: hash)
+                            }.value
+                            result = "真实 Guest LC_MAIN 已返回，X0 = \(value)。未执行应用 UI。"
+                        case .native:
+                            let prepared = try await Task.detached(priority: .userInitiated) {
+                                try BoxPreparedIPA.prepare(url, expected: hash)
+                            }.value
+                            defer { nativeLocked = BoxNativeModuleLoader.hasAttemptedLoad }
+                            controller = try BoxNativeModuleLoader.open(prepared)
+                            result = "已调用系统允许加载的原生模块入口；未申请 JIT。"
+                        }
                     } catch {
                         result = (error as? ImportFailure)?.reason ?? error.localizedDescription
                     }

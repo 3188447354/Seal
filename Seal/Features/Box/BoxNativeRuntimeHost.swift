@@ -63,6 +63,8 @@ struct BoxNativeRuntimeHost: View {
                     .disabled(busy)
                 Text("在独立运行进程中选择导出的文件并粘贴哈希。解释器执行真实 ARM64 指令，支持部分包内动态链接和受控 C 接口。支持部分 Foundation Objective-C 消息调用；Guest 自定义类、Swift Runtime 及 UIKit/SwiftUI 界面尚未接入。")
                     .font(.caption).foregroundStyle(.secondary)
+                Text("原生签名模块方式可使用系统 Objective-C/Swift Runtime 与 UIKit/SwiftUI；仅支持声明 ABI 2 的可信自有模块，仍不支持普通 IPA 的主程序。")
+                    .font(.caption).foregroundStyle(.secondary)
                 if embeddedBundleID != nil, let identities = monitor?.identities,
                    identities.count == 1, let identity = identities.first {
                     BoxNativeExtensionScene(identity: identity).frame(maxHeight: .infinity)

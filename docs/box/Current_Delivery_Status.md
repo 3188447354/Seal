@@ -53,3 +53,7 @@ GitHub Actions 47748178295 的 device-test job 146394683047 没有分配 runner�
 ## Objective-C 受限原生桥接
 
 新增 BoxObjCBridge.m，调用实际系统 objc_lookUpClass、sel_registerName 和 Foundation 的类型化 Objective-C 消息；支持 NSString、NSNumber、NSArray、NSMutableArray 的限定接口、系统类符号绑定、普通 objc_msgSend 与明确支持的 selector stubs。Guest 只见不透明 token，原生对象由每次运行的 ARC 对象表持有；ARC retain/release 类入口仅提供运行期保活语义，不等同完整 Objective-C 引用计数。支持重定位后的 selector 字符串引用，不注册自定义类、category、常量 NSString、Block 或 Swift 元数据。仍不支持普通 UIKit/SwiftUI IPA，未进行 Xcode 编译和真机验收。保留原生产发布门。
+
+## 原生签名模块运行路径（ABI 2）
+
+复用已校验的流式 IPA 暂存、SHA-256 及 Mach-O 检查，在独立 Box 运行扩展增加原生模块模式。对声明 SealBoxNativeGuestABI=2、SealBoxNativeGuestModule 指向包内已检查的 Frameworks 动态库的可信开发者模块，调用系统 dlopen(RTLD_NOW|RTLD_LOCAL|RTLD_FIRST)，由 iOS dyld 处理签名与动态链接、Objective-C 类和 Category、ARC、Blocks、Swift Runtime；仅解析固定 SealBoxCreateViewController 入口并在主线程承载返回的 UIViewController（可为 UIHostingController）。不加载模拟夹具，不绕过系统签名验证，不要求 JIT。一个扩展进程仅尝试加载一个原生模块；模块有该扩展的权限，目录按 IPA 哈希区分但不是多 Guest 安全边界。此路径要求专门编译、签名的模块，不将 MH_EXECUTE 转换成 dylib，不能宣称普通 IPA 可运行；解释器自定义类、Category、Block、Swift、完整 UIKit 仍未完成。真机实际加载资格、UI 与隔离仍需验收。

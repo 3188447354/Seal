@@ -1,0 +1,17 @@
+# Seal Box native module ABI 2
+
+This optional runtime path is for trusted developer-owned IPA packages that expose a signed iOS dynamic library. It is not an arbitrary application's LC_MAIN launcher. The normal iOS loader is authoritative; the presence of a signature command does not imply the OS will allow loading.
+
+The main application's Info.plist must declare:
+- SealBoxNativeGuestABI (integer): 2
+- SealBoxNativeGuestModule (string): relative path under Frameworks/ to a Mach-O dylib or framework executable.
+
+The module exports the following C ABI symbol with default visibility:
+
+    void *SealBoxCreateViewController(const char *resourceRoot, const char *dataDirectory);
+
+Both arguments are borrowed UTF-8 C strings valid for the duration of the call; copy them if retained. Return a +1 retained UIViewController or UIHostingController (or NULL on failure). The entry runs on the main actor. The module can use Objective-C and Swift code compiled normally, including categories, ARC, blocks and SwiftUI. iOS dyld must accept the module and all dependencies under the device's actual signing policy. No JIT or signature bypass is performed. The main IPA executable is not launched; the module should have no UIApplicationMain or @main application entry.
+
+The extension cannot safely unload a native module with registered classes or Swift metadata. One attempt is allowed per extension process, even if dlopen fails. Reopen the extension process to switch modules. Do not run untrusted modules or enter real account credentials. The data directory is a convenience path, not a security boundary; native modules run with the extension's privileges, not a separate guest-specific OS sandbox.
+
+This is a real native ABI, not a simulated UI. Building the Seal extension does not establish successful on-device code loading or compatibility with ordinary third-party IPA files.
