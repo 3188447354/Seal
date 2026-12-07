@@ -221,7 +221,7 @@ struct BoxLibraryView: View {
         .accessibilityIdentifier("box-app-row")
         .contextMenu {
             #if BOX_RUNTIME_TEST
-            Button("解释执行 IPA（无 JIT）", systemImage: "play") { runtimeGuest = guest }
+            Button("运行应用（开发版）", systemImage: "play") { runtimeGuest = guest }
             #endif
             Button("更新 IPA", systemImage: "arrow.triangle.2.circlepath") { chooseIPA(replacing: guest.id) }
             Button("应用操作", systemImage: "ellipsis.circle") { selectedGuestID = guest.id }

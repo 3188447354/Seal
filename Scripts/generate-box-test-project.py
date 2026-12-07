@@ -45,7 +45,8 @@ shared = root / "build/box-test-shared"
 shared.mkdir(parents=True, exist_ok=True)
 for filename in ("ArchivePathValidator", "ArchiveLimits", "IPAArchivePathPolicy"):
     shutil.copyfile(root / f"Seal/Core/Import/{filename}.swift", shared / f"{filename}.swift")
-shutil.copyfile(root / "Seal/Features/Box/BoxArchiveInspection.swift", shared / "BoxArchiveInspection.swift")
+for filename in ("BoxArchiveInspection", "BoxLaunchDescriptor"):
+    shutil.copyfile(root / f"Seal/Features/Box/{filename}.swift", shared / f"{filename}.swift")
 source = (root / "Seal/Infrastructure/Signing/SigningWorkspace.swift").read_text()
 marker = "enum IPAPluginMachO {"
 if source.count(marker) != 1:

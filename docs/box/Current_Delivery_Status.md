@@ -61,3 +61,7 @@ GitHub Actions 47748178295 的 device-test job 146394683047 没有分配 runner�
 ## ARC 生命周期增量
 
 解释器的 Foundation 对象桥接由执行期保活改为原生弱引用对象表、独立 Guest 强引用计数、自动释放池栈、retain/release/autorelease 以及 storeStrong、init/store/load/destroy/copy/moveWeak。弱存储通过 Guest 地址表管理，读取时检查原生 weak 是否已归零；不支持任意 Guest 类析构、Block 捕获及全部 ARC 优化 ABI，不声称完整 Objective-C ARC。原生模块模式则由 iOS 自身提供这些能力，是否能加载签名模块仍以真机结果为准。
+
+## LiveContainer 功能对齐：运行选择与数据身份
+
+对照已固定版本上游 LCAppModel.runApp、LCBootstrap.invokeAppMain、LiveProcess/main.m：上游按应用和所选容器 UUID 确定运行目录，并在原生进程使用 dyld；不是通用 Unicorn 解释器。Box 新增共享 BoxLaunchDescriptor，宿主选择容器后复制包含 guest UUID、container UUID、Bundle ID、IPA SHA-256 的版本化运行配置，独立扩展严格解码、校验 IPA 和 Bundle ID；原生 ABI 2 模块运行数据路径改为 NativeGuests/<guestUUID>/<containerUUID>，不因 IPA 更新变更。历史按哈希保存的模块数据不会自动迁移；扩展数据与宿主的克隆/备份/恢复目录仍不同步。继续保留独立进程和正常签名策略，不将外部 LiveContainer 作为 Box 的默认启动方式。上游原生主程序 Loader、JITLess 签名链、插件注入、完整应用生命周期与多任务仍未集成，不能将本次对齐标记为 LiveContainer 功能完整实现。

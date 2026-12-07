@@ -28,9 +28,9 @@ private struct ExecutionFailure: LocalizedError {
 struct BoxPreparedIPA: Sendable {
     let root: URL
     let bundle: BoxArchiveInspection.PreparedBundle
-    let digest: String
+    let launch: BoxLaunchDescriptor
 
-    static func prepare(_ source: URL, expected: String) throws -> Self {
+    static func prepare(_ source: URL, launch: BoxLaunchDescriptor) throws -> Self {
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
         let root = URL.cachesDirectory.appendingPathComponent("BoxRun-" + UUID().uuidString, isDirectory: true)
@@ -62,18 +62,24 @@ struct BoxPreparedIPA: Sendable {
             }
         }
         let actual = digest.finalize().map { String(format: "%02x", $0) }.joined()
-        guard total == size, actual == expected else { throw ExecutionFailure("IPA 哈希不匹配。") }
+        guard total == size, actual == launch.sha256 else { throw ExecutionFailure("IPA 哈希不匹配。") }
         let bundle = try BoxArchiveInspection.materialize(input, in: root,
             supportedOS: ProcessInfo.processInfo.operatingSystemVersion)
+        let info = try PropertyListSerialization.propertyList(
+            from: Data(contentsOf: bundle.appURL.appendingPathComponent("Info.plist")),
+            format: nil) as? [String: Any]
+        guard info?["CFBundleIdentifier"] as? String == launch.bundleIdentifier else {
+            throw ExecutionFailure("IPA Bundle ID 与运行配置不匹配。")
+        }
         try fm.removeItem(at: input)
         keep = true
-        return Self(root: root, bundle: bundle, digest: actual)
+        return Self(root: root, bundle: bundle, launch: launch)
     }
 }
 
 private enum Interpreter {
-    static func run(_ source: URL, expected: String) throws -> UInt64 {
-        let prepared = try BoxPreparedIPA.prepare(source, expected: expected)
+    static func run(_ source: URL, launch: BoxLaunchDescriptor) throws -> UInt64 {
+        let prepared = try BoxPreparedIPA.prepare(source, launch: launch)
         defer { try? FileManager.default.removeItem(at: prepared.root) }
         let bundle = prepared.bundle
         let images = try GuestImageGraph.make(bundle)
@@ -126,7 +132,7 @@ private struct BoxInterpreterView: View {
         case native = "原生签名模块"
         var id: Self { self }
     }
-    private var digest: String { expected.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+    private var launch: BoxLaunchDescriptor? { try? BoxLaunchDescriptor.decode(expected) }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let controller {
@@ -146,12 +152,19 @@ private struct BoxInterpreterView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             if controller == nil {
-                TextField("IPA SHA-256", text: $expected)
+                TextField("粘贴 Box 运行配置", text: $expected, axis: .vertical)
+                    .lineLimit(2...4)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                     .textFieldStyle(.roundedBorder).disabled(busy || nativeLocked)
+                if let launch {
+                    Text(launch.bundleIdentifier)
+                        .font(.caption)
+                    Text("容器：\(launch.containerID.uuidString)")
+                        .font(.caption2)
+                        .textSelection(.enabled)
+                }
                 Button("选择 IPA 并执行") { picker = true }
-                    .disabled(busy || nativeLocked || BoxNativeModuleLoader.hasAttemptedLoad ||
-                              digest.utf8.count != 64 || !digest.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) })
+                    .disabled(busy || nativeLocked || BoxNativeModuleLoader.hasAttemptedLoad || launch == nil)
                 if nativeLocked || BoxNativeModuleLoader.hasAttemptedLoad {
                     Text("原生模块已占用本进程。重新启动 Box 运行扩展后才能选择其他 Guest。")
                         .font(.caption).foregroundStyle(.secondary)
@@ -165,7 +178,7 @@ private struct BoxInterpreterView: View {
             switch selection {
             case .failure(let error): result = error.localizedDescription
             case .success(let url):
-                let hash = digest
+                guard let launch else { result = "请重新复制有效的 Box 运行配置。"; return }
                 let runMode = mode
                 busy = true
                 result = ""
@@ -178,12 +191,12 @@ private struct BoxInterpreterView: View {
                                 throw ExecutionFailure("原生模块已占用当前运行进程。")
                             }
                             let value = try await Task.detached(priority: .userInitiated) {
-                                try Interpreter.run(url, expected: hash)
+                                try Interpreter.run(url, launch: launch)
                             }.value
                             result = "真实 Guest LC_MAIN 已返回，X0 = \(value)。未执行应用 UI。"
                         case .native:
                             let prepared = try await Task.detached(priority: .userInitiated) {
-                                try BoxPreparedIPA.prepare(url, expected: hash)
+                                try BoxPreparedIPA.prepare(url, launch: launch)
                             }.value
                             defer { nativeLocked = BoxNativeModuleLoader.hasAttemptedLoad }
                             controller = try BoxNativeModuleLoader.open(prepared)

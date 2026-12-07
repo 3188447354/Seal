@@ -21,6 +21,12 @@ struct BoxNativeRuntimeHost: View {
     @State private var result = ""
     @State private var busy = false
     @State private var transfer: Transfer?
+    @State private var containerID: UUID
+
+    init(selectedGuest: BoxGuest) {
+        self.selectedGuest = selectedGuest
+        _containerID = State(initialValue: selectedGuest.selectedContainerID)
+    }
     private struct Transfer: Identifiable {
         let url: URL
         var id: URL { url }
@@ -49,8 +55,20 @@ struct BoxNativeRuntimeHost: View {
                         .font(.system(.caption, design: .monospaced))
                         .foregroundStyle(Color.sealTextSecondary)
                         .textSelection(.enabled)
-                    Button("复制 SHA-256") {
-                        UIPasteboard.general.string = selectedGuest.package.sha256
+                    Picker("数据容器", selection: $containerID) {
+                        ForEach(selectedGuest.containers) { container in
+                            Text(container.name).tag(container.id)
+                        }
+                    }
+                    .disabled(busy)
+                    Button("复制运行配置") {
+                        do {
+                            let descriptor = BoxLaunchDescriptor(
+                                guestID: selectedGuest.id, containerID: containerID,
+                                bundleIdentifier: selectedGuest.bundleIdentifier,
+                                sha256: selectedGuest.package.sha256)
+                            UIPasteboard.general.string = try descriptor.encoded()
+                        } catch { result = (error as? ImportFailure)?.reason ?? error.localizedDescription }
                     }
                     .font(.subheadline.weight(.semibold))
                     .tint(.sealAccent)
@@ -61,9 +79,9 @@ struct BoxNativeRuntimeHost: View {
                 Button("导出 IPA 到文件") { exportSelectedGuest() }
                     .sealPrimaryAction(cornerRadius: 14)
                     .disabled(busy)
-                Text("在独立运行进程中选择导出的文件并粘贴哈希。解释器执行真实 ARM64 指令，支持部分包内动态链接和受控 C 接口。支持部分 Foundation Objective-C 消息调用；Guest 自定义类、Swift Runtime 及 UIKit/SwiftUI 界面尚未接入。")
+                Text("在独立运行进程中粘贴运行配置，再选择导出的 IPA。原生模块以所选容器 UUID 保存数据，更新 IPA 不改变此目录。解释器执行真实 ARM64 指令，支持部分包内动态链接和受控 C 接口。支持部分 Foundation Objective-C 消息调用；Guest 自定义类、Swift Runtime 及 UIKit/SwiftUI 界面尚未接入。")
                     .font(.caption).foregroundStyle(.secondary)
-                Text("原生签名模块方式可使用系统 Objective-C/Swift Runtime 与 UIKit/SwiftUI；仅支持声明 ABI 2 的可信自有模块，仍不支持普通 IPA 的主程序。")
+                Text("原生签名模块方式可使用系统 Objective-C/Swift Runtime 与 UIKit/SwiftUI；仅支持声明 ABI 2 的可信自有模块，仍不支持普通 IPA 的主程序。扩展内实际数据与宿主容器管理目录暂未同步。")
                     .font(.caption).foregroundStyle(.secondary)
                 if embeddedBundleID != nil, let identities = monitor?.identities,
                    identities.count == 1, let identity = identities.first {

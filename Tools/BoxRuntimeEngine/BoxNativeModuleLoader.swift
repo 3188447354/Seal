@@ -46,11 +46,25 @@ enum BoxNativeModuleLoader {
         guard attributes.isRegularFile == true, attributes.isSymbolicLink != true else {
             throw BoxNativeFailure("原生模块不是普通文件。")
         }
-        // This directory is scoped by digest, not a security boundary between
-        // native modules. Only trusted developer code should use this mode.
-        let data = URL.documentsDirectory.appendingPathComponent("NativeGuests", isDirectory: true)
-            .appendingPathComponent(prepared.digest, isDirectory: true)
-        try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
+        // Stable per-app / per-container data identity, independent of IPA
+        // version. This is not an OS sandbox between native modules.
+        let fm = FileManager.default
+        var data = URL.documentsDirectory.resolvingSymlinksInPath()
+        for component in ["NativeGuests", prepared.launch.guestID.uuidString.lowercased(),
+                          prepared.launch.containerID.uuidString.lowercased()] {
+            let child = data.appendingPathComponent(component, isDirectory: true)
+            guard child.resolvingSymlinksInPath().path == child.path else {
+                throw BoxNativeFailure("容器目录不能为符号链接。")
+            }
+            if !fm.fileExists(atPath: child.path) {
+                try fm.createDirectory(at: child, withIntermediateDirectories: false)
+            }
+            let values = try child.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            guard values.isDirectory == true, values.isSymbolicLink != true else {
+                throw BoxNativeFailure("容器目录无效。")
+            }
+            data = child
+        }
         // dyld may already have run initializers even if symbol resolution
         // subsequently fails. Never unload code or try another guest.
         retainedPackage = prepared
