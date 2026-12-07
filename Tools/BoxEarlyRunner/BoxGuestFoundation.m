@@ -155,6 +155,17 @@
     [self.boxLock unlock];
 }
 
+// Suite search-list changes are not supported by this single-container
+// standard store. Do not delegate to NSUserDefaults' runner-backed state.
+- (void)addSuiteNamed:(NSString *)suiteName {
+    [NSException raise:NSInvalidArgumentException format:@"Box standard defaults do not support additional suites"];
+}
+- (void)removeSuiteNamed:(NSString *)suiteName {
+    // No additional suite can have been installed in this store.
+}
+- (BOOL)objectIsForcedForKey:(NSString *)key { return NO; }
+- (BOOL)objectIsForcedForKey:(NSString *)key inDomain:(NSString *)domain { return NO; }
+
 - (BOOL)synchronize {
     [self.boxLock lock];
     BOOL saved = !self.boxLastWriteFailed;

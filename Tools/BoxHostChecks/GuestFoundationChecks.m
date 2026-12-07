@@ -43,6 +43,17 @@ int main(int argc, char **argv) {
             }
             assert(rejected);
             assert([defaults objectForKey:@"leak"] == nil);
+            BOOL suiteRejected = NO;
+            @try {
+                [defaults addSuiteNamed:@"org.seal.box.unsupported-suite"];
+            } @catch (NSException *exception) {
+                suiteRejected = [exception.name isEqualToString:NSInvalidArgumentException];
+            }
+            assert(suiteRejected);
+            [defaults removeSuiteNamed:@"org.seal.box.unsupported-suite"];
+            assert(![defaults objectIsForcedForKey:@"counter"]);
+            assert(![defaults objectIsForcedForKey:@"counter" inDomain:@"org.seal.box.fixture"]);
+            assert([[defaults persistentDomainNames] isEqualToArray:@[@"org.seal.box.fixture"]]);
             [defaults registerDefaults:@{@"transient": @7}];
             [defaults setInteger:42 forKey:@"counter"];
             [defaults setObject:@"persisted" forKey:@"text"];

@@ -147,3 +147,7 @@ Box 宿主将 EXHostViewController 的实际系统激活/断开 delegate 接入�
 ## 注册临时域替换与隔离
 
 专项 CI 47915319660 六轮 Foundation 检查和两次 Xcode 构建通过，CF 主身份仍为 0。新增 setVolatileDomain:forName: 对 NSRegistrationDomain 的不可变快照替换；其他域明确拒绝而不落入宿主实现。测试覆盖替换、调用者变更、拒绝未知域和重启后不持久化。仅支持注册域，不声称任意临时域、CFPreferences 或普通 IPA 启动已实现。新测试待 Apple SDK CI，IPA 暂停不变。
+
+## 标准偏好 suite 搜索列表边界
+
+专项 CI 47927615606 六轮 Foundation 检查、两次 Xcode 构建通过，CF 主身份仍为 0。标准偏好单容器实现不支持附加 suite 搜索列表，显式拒绝 addSuiteNamed，removeSuiteNamed 不转发至宿主；不从宿主管理偏好查询 forced 状态。新增对应回归断言。此为隔离边界修正，不是显式 suite 初始化、系统 CFPreferences 或普通 IPA 启动实现；系统管理偏好语义不在该自定义存储中提供。待新 CI，IPA 打包暂停不变。
