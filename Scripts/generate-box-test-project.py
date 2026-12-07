@@ -23,8 +23,11 @@ for name, directory in (("Scene", "Scene"), ("GuestModule", "GuestModule"), ("Pl
     targets = once(targets, f"sources: [{name}]", f"sources: [Tools/BoxRuntimeProbe/{directory}]")
 targets = targets.replace("    platform: iOS\n", '    platform: iOS\n    deploymentTarget: "26.2"\n')
 # Target-level build settings override the inherited Base.xcconfig.
-targets = targets.replace("      base:\n", '      base:\n        IPHONEOS_DEPLOYMENT_TARGET: "26.2"\n')
-targets = targets.replace("      base:\n", '      base:\n        IPHONEOS_DEPLOYMENT_TARGET: "26.2"\n')
+targets = targets.replace("      base:\n", '      base:\n        IPHONEOS_DEPLOYMENT_TARGET: "26.2"\n'
+    '        DEPLOYMENT_POSTPROCESSING: NO\n'
+    '        STRIP_INSTALLED_PRODUCT: NO\n'
+    '        COPY_PHASE_STRIP: NO\n'
+    '        STRIP_SWIFT_SYMBOLS: NO\n')
 targets = targets.replace("        PRODUCT_BUNDLE_IDENTIFIER: org.seal.testing.BoxRuntimeProbe.Scene",
     '        PRODUCT_BUNDLE_IDENTIFIER: com.mjorb.seal.BoxProbeScene\n'
     '        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) BOX_RUNTIME_TEST"\n'
