@@ -136,6 +136,7 @@ private struct BoxInterpreterView: View {
     @State private var mode: RunMode = .interpreted
     @State private var controller: UIViewController?
     @State private var nativeLocked = false
+    @State private var triedSharedLaunch = false
     private enum RunMode: String, CaseIterable, Identifiable {
         case interpreted = "解释执行"
         case native = "原生签名模块"
@@ -201,6 +202,11 @@ private struct BoxInterpreterView: View {
             if !result.isEmpty { Text(result).font(.footnote).textSelection(.enabled) }
         }
         .padding()
+        .task {
+            guard !triedSharedLaunch, let root = BoxSandbox.root else { return }
+            triedSharedLaunch = true
+            await runShared(root: root)
+        }
         .fileImporter(isPresented: $picker, allowedContentTypes: pickerKind == .container ? [.zip] : [UTType("com.apple.itunes.ipa") ?? .data]) { selection in
             switch selection {
             case .failure(let error): result = error.localizedDescription
@@ -291,6 +297,28 @@ private struct BoxInterpreterView: View {
                 returned = output
                 result = "返回 ZIP 已生成。请保存到文件并在 Seal 同步运行数据。"
             } catch { result = (error as? ImportFailure)?.reason ?? error.localizedDescription }
+        }
+    }
+
+
+    @MainActor
+    private func runShared(root: URL) async {
+        guard !busy, !BoxNativeModuleLoader.hasAttemptedLoad else { return }
+        busy = true
+        defer { busy = false; nativeLocked = BoxNativeModuleLoader.hasAttemptedLoad }
+        do {
+            let lease = try BoxRuntimeLease(root: root)
+            let request = try BoxLiveProcess.consume(root: root)
+            let paths = try BoxLiveProcess.paths(for: request, root: root)
+            let prepared = try await Task.detached(priority: .userInitiated) {
+                try BoxPreparedIPA.prepare(paths.ipa, launch: request.launch)
+            }.value
+            // The same data directory is used by management and runtime. The
+            // lease stays alive until the extension process exits.
+            controller = try BoxNativeModuleLoader.open(prepared, data: paths.data, lease: lease)
+            result = "已通过原生签名模块启动，正在直接读写所选 Box 容器。"
+        } catch {
+            result = (error as? ImportFailure)?.reason ?? error.localizedDescription
         }
     }
 

@@ -13,8 +13,8 @@ extension AppExtensionPoint {
     }
 }
 
-/// The extension receives only a file chosen through the system document picker.
-/// The runtime does not get access to Seal's credentials or data directories.
+/// The extension receives only Box group files or explicit picker selections.
+/// Seal credentials and the widget group are not shared with the runtime.
 struct BoxNativeRuntimeHost: View {
     let selectedGuest: BoxGuest
     @Environment(\.dismiss) private var dismiss
@@ -27,6 +27,7 @@ struct BoxNativeRuntimeHost: View {
     @State private var confirmReturn = false
     @State private var pendingReturn: URL?
     @State private var returnContainerID: UUID?
+    @State private var sharedLaunch = false
 
     init(selectedGuest: BoxGuest) {
         self.selectedGuest = selectedGuest
@@ -65,7 +66,7 @@ struct BoxNativeRuntimeHost: View {
                             Text(container.name).tag(container.id)
                         }
                     }
-                    .disabled(busy)
+                    .disabled(busy || sharedLaunch)
                     Button("复制运行配置") {
                         do {
                             let descriptor = BoxLaunchDescriptor(
@@ -81,6 +82,16 @@ struct BoxNativeRuntimeHost: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(SealLayout.cardContentInset)
                 .sealContentCard(.standard)
+                if BoxSandbox.root != nil {
+                    Button("在 Box 中运行所选容器") { startSharedLaunch() }
+                        .sealPrimaryAction(cornerRadius: 14)
+                        .disabled(busy || sharedLaunch || monitor?.identities.count != 1)
+                    Text("使用 Box 专属共享目录，无需复制运行配置或 ZIP。仅限可信 ABI 2 原生模块。")
+                        .font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Text("当前签名没有 Box 专属 App Group 权限，自动启动不可用。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Button("导出 IPA 到文件") { exportSelectedGuest() }
                     .sealPrimaryAction(cornerRadius: 14)
                     .disabled(busy)
@@ -97,7 +108,11 @@ struct BoxNativeRuntimeHost: View {
                     .font(.caption).foregroundStyle(.secondary)
                 if embeddedBundleID != nil, let identities = monitor?.identities,
                    identities.count == 1, let identity = identities.first {
-                    BoxNativeExtensionScene(identity: identity).frame(maxHeight: .infinity)
+                    if sharedLaunch || BoxSandbox.root == nil {
+                        BoxNativeExtensionScene(identity: identity).frame(maxHeight: .infinity)
+                    } else {
+                        Text("请选择容器后运行。").font(.caption).foregroundStyle(.secondary)
+                    }
                 } else {
                     Text("独立运行扩展未注册，请检查安装签名与系统版本。")
                         .font(.footnote).foregroundStyle(.secondary)
@@ -142,6 +157,21 @@ struct BoxNativeRuntimeHost: View {
                 do { monitor = try await AppExtensionPoint.Monitor(appExtensionPoint: .boxProbeScene) }
                 catch { result = error.localizedDescription }
             }
+        }
+    }
+
+    private func startSharedLaunch() {
+        guard !busy, !sharedLaunch else { return }
+        busy = true
+        let id = containerID
+        Task {
+            defer { busy = false }
+            do {
+                try await BoxLibrary.shared.prepareSharedLaunch(id, for: selectedGuest.id,
+                    expectedSHA256: selectedGuest.package.sha256)
+                sharedLaunch = true
+                result = "已提交运行请求，等待独立扩展启动。"
+            } catch { result = (error as? ImportFailure)?.reason ?? error.localizedDescription }
         }
     }
 

@@ -14,6 +14,7 @@ private struct BoxNativeFailure: LocalizedError {
 enum BoxNativeModuleLoader {
     private static var retainedPackage: BoxPreparedIPA?
     private static var retainedHandle: UnsafeMutableRawPointer?
+    private static var retainedLease: BoxRuntimeLease?
     static var hasAttemptedLoad: Bool { retainedPackage != nil }
 
     /// The ABI requires the trusted module to quiesce its writers before
@@ -29,7 +30,7 @@ enum BoxNativeModuleLoader {
         }
     }
 
-    static func open(_ prepared: BoxPreparedIPA, data: URL) throws -> UIViewController {
+    static func open(_ prepared: BoxPreparedIPA, data: URL, lease: BoxRuntimeLease? = nil) throws -> UIViewController {
         var retain = false
         defer {
             if !retain { try? FileManager.default.removeItem(at: prepared.root) }
@@ -62,6 +63,7 @@ enum BoxNativeModuleLoader {
         // dyld may already have run initializers even if symbol resolution
         // subsequently fails. Never unload code or try another guest.
         retainedPackage = prepared
+        retainedLease = lease
         retain = true
         guard let handle = dlopen(url.path, RTLD_NOW | RTLD_LOCAL | RTLD_FIRST) else {
             let message = dlerror().map { String(cString: $0) } ?? "unknown dyld error"
