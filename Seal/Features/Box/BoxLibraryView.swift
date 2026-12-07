@@ -316,29 +316,47 @@ private struct BoxGuestSheet: View {
                    }, heightTier: .standard) {
             VStack(alignment: .leading, spacing: 16) {
                 if showContainers {
-                    ForEach(guest.containers) { container in
-                        Button {
-                            mutate { try await BoxLibrary.shared.selectContainer(container.id, for: guest.id) }
-                        } label: {
-                            HStack {
-                                row(container.name, sizes[container.id].map {
-                                    ByteCountFormatter.string(fromByteCount: $0, countStyle: .file)
-                                } ?? "—")
-                                if container.id == guest.selectedContainerID {
-                                    Image(systemName: "checkmark").accessibilityLabel("已选择")
+                    VStack(spacing: 0) {
+                        ForEach(guest.containers) { container in
+                            Button {
+                                mutate { try await BoxLibrary.shared.selectContainer(container.id, for: guest.id) }
+                            } label: {
+                                HStack(spacing: 8) {
+                                    row(container.name, sizes[container.id].map {
+                                        $0.formatted(.byteCount(style: .file))
+                                    } ?? "—")
+                                    if container.id == guest.selectedContainerID {
+                                        Image(systemName: "checkmark")
+                                            .foregroundStyle(Color.sealAccent)
+                                            .accessibilityLabel("已选择")
+                                    }
                                 }
                             }
+                            .buttonStyle(.plain)
+                            .contextMenu { containerActions(container) }
+                            if container.id != guest.containers.last?.id {
+                                Divider().padding(.leading, 14)
+                            }
                         }
-                        .buttonStyle(.plain)
-                        .contextMenu { containerActions(container) }
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 4)
+                    .sealContentCard(.standard)
                 } else if showPlugins {
                     Text("插件文件与启用偏好独立保存。运行引擎尚未接入，不会加载任何插件。")
                         .font(.footnote).foregroundStyle(Color.sealTextSecondary)
                     if let pluginReadError {
                         Text(pluginReadError).font(.footnote).foregroundStyle(Color.sealTextSecondary)
                     } else if let plugins {
-                        if plugins.isEmpty { Text("暂无插件").foregroundStyle(Color.sealTextSecondary) }
+                        if plugins.isEmpty {
+                            ContentUnavailableView {
+                                Label("暂无插件", systemImage: "puzzlepiece.extension")
+                            } description: {
+                                Text("点击下方按钮导入 dylib")
+                            }
+                            .frame(maxWidth: .infinity, minHeight: 160)
+                            .sealListCard(cornerRadius: SealLayout.appListCardRadius)
+                        }
                         ForEach(plugins) { plugin in
                             VStack(alignment: .leading, spacing: 6) {
                                 Toggle(isOn: Binding(get: { plugin.enabled }, set: { enabled in
@@ -348,8 +366,9 @@ private struct BoxGuestSheet: View {
                                 }
                                 Text("iOS \(plugin.minimumOS) · \(ByteCountFormatter.string(fromByteCount: plugin.size, countStyle: .file))")
                                     .font(.footnote).foregroundStyle(Color.sealTextSecondary)
+                                Divider()
                                 Button("移除插件", role: .destructive) { pluginToRemove = plugin }
-                                    .font(.footnote)
+                                    .font(.subheadline.weight(.semibold))
                             }
                             .padding(SealLayout.cardContentInset)
                             .sealListCard(cornerRadius: SealLayout.standardCardCornerRadius)

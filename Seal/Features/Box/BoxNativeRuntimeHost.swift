@@ -37,13 +37,30 @@ struct BoxNativeRuntimeHost: View {
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 12) {
-                Text(selectedGuest.name).font(.headline)
-                Text(selectedGuest.package.sha256).font(.caption2).textSelection(.enabled)
-                Button("复制 SHA-256") {
-                    UIPasteboard.general.string = selectedGuest.package.sha256
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text(selectedGuest.name)
+                        .font(.title3.weight(.semibold))
+                        .foregroundStyle(.primary)
+                    Text("SHA-256")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Color.sealTextSecondary)
+                    Text(selectedGuest.package.sha256)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(Color.sealTextSecondary)
+                        .textSelection(.enabled)
+                    Button("复制 SHA-256") {
+                        UIPasteboard.general.string = selectedGuest.package.sha256
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .tint(.sealAccent)
                 }
-                Button("导出 IPA 到文件") { exportSelectedGuest() }.disabled(busy)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(SealLayout.cardContentInset)
+                .sealContentCard(.standard)
+                Button("导出 IPA 到文件") { exportSelectedGuest() }
+                    .sealPrimaryAction(cornerRadius: 14)
+                    .disabled(busy)
                 Text("在独立运行进程中选择导出的文件并粘贴哈希。解释器执行真实 ARM64 指令，支持部分包内动态链接和受控 C 接口。未实现的系统库、Objective-C/Swift 运行时及 UIKit/SwiftUI 界面会明确拒绝。")
                     .font(.caption).foregroundStyle(.secondary)
                 if embeddedBundleID != nil, let identities = monitor?.identities,
@@ -56,7 +73,10 @@ struct BoxNativeRuntimeHost: View {
                 if busy { ProgressView() }
                 if !result.isEmpty { Text(result).font(.footnote).textSelection(.enabled) }
             }
-            .padding()
+            .padding(.horizontal, SealLayout.screenHorizontalInset)
+            .padding(.vertical, 12)
+            .sealReadableWidth()
+            .sealScreenBackground()
             .navigationTitle("Box · JIT-Less")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) {
