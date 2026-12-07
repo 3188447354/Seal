@@ -63,8 +63,12 @@ final class BoxNativeGuestSession: ObservableObject {
 
     private func attach(pid: Int32, error: String?, id: UUID) {
         guard generation == id, let connection else { return }
-        guard error == nil, pid > 0, connection.processIdentifier == pid else {
-            fail(error ?? "Guest PID 与系统 XPC 连接身份不匹配。", id: id)
+        if pid > 0, connection.processIdentifier != pid {
+            fail("Guest PID 与系统 XPC 连接身份不匹配。", id: id)
+            return
+        }
+        guard error == nil, pid > 0 else {
+            fail(error ?? "Guest PID 无效。", id: id)
             return
         }
         let scene = BoxOpenGuestScene(pid)

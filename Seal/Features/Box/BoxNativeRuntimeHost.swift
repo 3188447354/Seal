@@ -93,11 +93,11 @@ struct BoxNativeRuntimeHost: View {
                 .padding(SealLayout.cardContentInset)
                 .sealContentCard(.standard)
                 if BoxSandbox.root != nil {
-                    Button("原生运行普通 IPA（实验）") { startEarlyLaunch() }
+                    Button("检查普通 IPA 独立进程（实验）") { startEarlyLaunch() }
                         .sealPrimaryAction(cornerRadius: 14)
                         .disabled(busy || sharedLaunch || earlySession.running || earlyMonitor?.identities.count != 1)
                     if earlySession.running {
-                        Button("关闭 Guest 原生 Scene") { earlySession.stop() }
+                        Button("结束独立进程检查") { earlySession.stop() }
                             .sealOutlineAction(cornerRadius: 14)
                     }
                     if !earlySession.message.isEmpty {
@@ -138,7 +138,7 @@ struct BoxNativeRuntimeHost: View {
                     BoxNativeGuestSceneView(controller: controller)
                         .frame(maxHeight: .infinity)
                 } else if earlySession.running {
-                    ProgressView("正在连接普通 IPA 原生 Scene")
+                    ProgressView("正在检查独立进程及启动请求")
                 } else if embeddedBundleID != nil, let identities = monitor?.identities,
                    identities.count == 1, let identity = identities.first {
                     if sharedLaunch || BoxSandbox.root == nil {

@@ -66,7 +66,6 @@ targets = """  BoxProbeScene:
     platform: iOS
     deploymentTarget: "26.2"
     sources:
-      - path: Tools/BoxEarlyRunner
       - path: Tools/BoxLiveProcess
       - path: build/box-test-shared
     info:
@@ -81,12 +80,11 @@ targets = """  BoxProbeScene:
         PRODUCT_BUNDLE_IDENTIFIER: com.mjorb.seal.BoxLiveProcess
         IPHONEOS_DEPLOYMENT_TARGET: "26.2"
         CODE_SIGN_ENTITLEMENTS: Tools/BoxRuntimeEngine/Entitlements/BoxGuest.entitlements
-        APPLICATION_EXTENSION_API_ONLY: NO
+        APPLICATION_EXTENSION_API_ONLY: YES
         EX_ENABLE_EXTENSION_POINT_GENERATION: YES
         CLANG_ENABLE_OBJC_ARC: YES
         GENERATE_INFOPLIST_FILE: YES
         SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) BOX_LIVE_PROCESS"
-        SWIFT_OBJC_BRIDGING_HEADER: Tools/BoxEarlyRunner/BoxEarlyMain.h
         ENABLE_DEBUG_DYLIB: NO
         SKIP_INSTALL: YES
   BoxEarlyRunner:

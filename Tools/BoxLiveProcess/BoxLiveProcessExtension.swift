@@ -2,8 +2,8 @@ import Darwin
 import ExtensionFoundation
 import Foundation
 
-/// Non-UI extension: the system starts its XPC listener without creating an
-/// ExtensionKit UI scene. The Guest owns its original UIApplicationMain.
+/// Extension-safe independent process and request preflight. A non-UI
+/// extension is not an authorized UIApplication host.
 @main
 struct BoxLiveProcessExtension: AppExtension {
     @Bind var extensionPoint: AppExtensionPoint {
@@ -21,28 +21,29 @@ struct BoxLiveProcessExtension: AppExtension {
 }
 
 private final class BoxLiveProcessReceiver: NSObject, BoxLiveProcessRPC {
-    @MainActor private static var started = false
-
     func launch(_ requestID: String, reply: @escaping @Sendable (Int32, String?) -> Void) {
         guard let id = UUID(uuidString: requestID) else {
             reply(0, "无效启动 UUID。")
             return
         }
         Task { @MainActor in
-            guard !Self.started, let root = BoxSandbox.root else {
-                reply(0, "Guest 进程已使用或缺少共享容器权限。")
+            guard let root = BoxSandbox.root else {
+                reply(0, "缺少共享容器权限。")
                 return
             }
             do {
-                _ = try BoxLiveProcess.pendingRequest(root: root, preparedMain: true, expectedID: id)
-                guard BoxCanStartGuestMain() != 0 else {
-                    throw BoxSandbox.failure("UIKit 已初始化，无法进入 Guest 原始主入口。")
+                let lease = try BoxRuntimeLease(root: root)
+                defer { withExtendedLifetime(lease) {} }
+                let request = try BoxLiveProcess.pendingRequest(root: root, preparedMain: true, expectedID: id)
+                let paths = try BoxLiveProcess.paths(for: request, root: root)
+                _ = try BoxLiveProcess.consume(root: root, preparedMain: true, expectedID: id)
+                defer { BoxLiveProcess.report(root: root, id: id, stage: .failed) }
+                // The request is a one-use signed copy, never the original IPA.
+                guard paths.ipa == BoxLiveProcess.signedArtifact(id, root: root) else {
+                    throw BoxSandbox.failure("普通 IPA 请求缺少专用重签产物。")
                 }
-                Self.started = true
-                reply(getpid(), nil)
-                // Consume under the existing runtime lease; the UUID is
-                // checked again after acquiring it. Never accept a path from XPC.
-                BoxEarlyRunner.start(requestID: id)
+                try FileManager.default.removeItem(at: paths.ipa)
+                reply(getpid(), "独立扩展已响应并校验启动请求，但非 UI 扩展没有启动普通 UIApplication 的受支持路径。")
             } catch {
                 reply(0, (error as? ImportFailure)?.reason ?? error.localizedDescription)
             }
