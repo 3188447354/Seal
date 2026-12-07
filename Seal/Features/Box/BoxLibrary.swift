@@ -110,16 +110,23 @@ actor BoxLibrary {
         return lease
     }
 
-    func prepareSharedLaunch(_ containerID: UUID, for id: UUID, expectedSHA256: String) throws {
+    func prepareSharedLaunch(_ containerID: UUID, for id: UUID, expectedSHA256: String, resign: Bool = false) throws {
         guard let sharedRoot else { throw BoxSandbox.failure("当前签名未授权 Box 专属 App Group。") }
         let lease = try sharedAccess(mutating: true)
         defer { withExtendedLifetime(lease) {} }
         let (guest, launch) = try exchangeLaunch(id, containerID: containerID, expectedSHA256: expectedSHA256)
-        _ = try verifiedOriginal(for: guest)
-        let request = BoxLiveProcess.Request(id: UUID(), createdAt: Date(), launch: launch,
-                                             packageID: guest.package.id, storageID: guest.containerStorageID)
+        let source = try verifiedOriginal(for: guest)
+        let requestID = UUID()
+        let artifact = BoxLiveProcess.signedArtifact(requestID, root: sharedRoot)
+        var published = false
+        defer { if !published { try? files.removeItem(at: artifact) } }
+        let signedHash = resign ? try BoxJITLessSigning.resign(source, output: artifact, original: launch) : nil
+        let request = BoxLiveProcess.Request(id: requestID, createdAt: Date(), launch: launch,
+                                             packageID: guest.package.id, storageID: guest.containerStorageID,
+                                             signedSHA256: signedHash)
         _ = try BoxLiveProcess.paths(for: request, root: sharedRoot)
         try BoxLiveProcess.publish(request, root: sharedRoot)
+        published = true
     }
     #endif
 

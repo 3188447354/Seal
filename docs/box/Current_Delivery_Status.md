@@ -77,3 +77,7 @@ GitHub Actions 47748178295 的 device-test job 146394683047 没有分配 runner�
 ## Native loader / JIT-less / scene 分层
 
 BoxJITLess 校验 ABI 2 模块路径、架构和签名条目，通过系统 dlopen 原生加载；BoxNativeLoader 固定入口、模块来源校验、持有加载句柄和运行锁；BoxSceneHost 使用真正 UIKit 子控制器包含关系。共享数据关闭时要求模块 SealBoxFlushContainer 成功，之后仍须结束扩展进程才能释放锁。打包门检查实际 Mach-O ad-hoc group 声明和 Info.plist，不将其视为真实 profile 授权。普通 IPA MH_EXECUTE 加载、JITLess 重签和系统级沙盒重定向未完成。
+
+## JIT-Less 宿主证书重签（ABI 2）
+
+新增宿主 BoxJITLessSigning：读取已安装 Box 扩展实际 CMS 证书，选择 Seal 已导入且匹配团队/序列号、未过期的身份；复用 CodeSignKit 对私有工作区的 ABI 2 IPA 重签，验证模块的 CMS/CodeDirectory 和团队后仅交付签名产物及 SHA-256。密钥和临时 PKCS12 不写入共享组。原 IPA 不修改，运行请求独立记录产物哈希，扩展完成准备后删除一次性产物。iOS 最终执行权限仍由系统判定。普通 MH_EXECUTE 转换和 pre-UIKit 生命周期未接入；不能把原生 ABI 2 重签等同 LiveContainer 通用 IPA 重签运行。待 CI 与真机验证。

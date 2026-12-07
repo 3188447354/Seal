@@ -320,9 +320,14 @@ private struct BoxInterpreterView: View {
         do {
             let lease = try BoxRuntimeLease(root: root)
             let request = try BoxLiveProcess.consume(root: root)
+            defer {
+                if request.signedSHA256 != nil {
+                    try? FileManager.default.removeItem(at: BoxLiveProcess.signedArtifact(request.id, root: root))
+                }
+            }
             let paths = try BoxLiveProcess.paths(for: request, root: root)
             let prepared = try await Task.detached(priority: .userInitiated) {
-                try BoxPreparedIPA.prepare(paths.ipa, launch: request.launch)
+                try BoxPreparedIPA.prepare(paths.ipa, launch: request.runtimeLaunch)
             }.value
             // The same data directory is used by management and runtime. The
             // lease stays alive until the extension process exits.

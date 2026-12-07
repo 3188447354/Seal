@@ -62,6 +62,12 @@ enum BoxLiveProcess {
         let launch: BoxLaunchDescriptor
         let packageID: UUID
         let storageID: UUID?
+        var signedSHA256: String? = nil
+
+        var runtimeLaunch: BoxLaunchDescriptor {
+            BoxLaunchDescriptor(guestID: launch.guestID, containerID: launch.containerID,
+                                bundleIdentifier: launch.bundleIdentifier, sha256: signedSHA256 ?? launch.sha256)
+        }
     }
 
     static func store(_ root: URL) -> URL {
@@ -69,6 +75,10 @@ enum BoxLiveProcess {
     }
 
     private static func pending(_ root: URL) -> URL { root.appendingPathComponent("Pending.json") }
+
+    static func signedArtifact(_ id: UUID, root: URL) -> URL {
+        root.appendingPathComponent("Signed-" + id.uuidString + ".ipa")
+    }
 
     // Callers hold the same BoxRuntimeLease when publishing or consuming.
     static func publish(_ request: Request, root: URL) throws {
@@ -78,6 +88,14 @@ enum BoxLiveProcess {
     static func cancel(root: URL) throws {
         let url = pending(root)
         if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+        // Only disposable root-level artifacts of previously pending requests.
+        for file in try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) {
+            let name = file.deletingPathExtension().lastPathComponent
+            if file.pathExtension == "ipa", name.hasPrefix("Signed-"),
+               UUID(uuidString: String(name.dropFirst(7))) != nil {
+                try FileManager.default.removeItem(at: file)
+            }
+        }
     }
 
     static func consume(root: URL) throws -> Request {
@@ -90,6 +108,7 @@ enum BoxLiveProcess {
         let age = Date().timeIntervalSince(request.createdAt)
         guard age >= -5, age <= 180 else { throw BoxSandbox.failure("启动请求已过期，请返回 Seal 重试。") }
         _ = try request.launch.encoded()
+        _ = try request.runtimeLaunch.encoded()
         try FileManager.default.removeItem(at: url)
         return request
     }
@@ -98,7 +117,8 @@ enum BoxLiveProcess {
         let store = try BoxSandbox.directory(store(root))
         let library = try BoxSandbox.directory(store.appendingPathComponent("Library", isDirectory: true))
         let guest = try BoxSandbox.directory(library.appendingPathComponent(request.launch.guestID.uuidString, isDirectory: true))
-        let ipa = try BoxSandbox.regular(guest.appendingPathComponent(request.packageID.uuidString + ".ipa"))
+        let original = try BoxSandbox.regular(guest.appendingPathComponent(request.packageID.uuidString + ".ipa"))
+        let ipa = request.signedSHA256 == nil ? original : try BoxSandbox.regular(signedArtifact(request.id, root: root))
         let containers: URL
         if let storage = request.storageID {
             let versions = try BoxSandbox.directory(guest.appendingPathComponent("ContainerVersions", isDirectory: true))

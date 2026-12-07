@@ -83,8 +83,11 @@ struct BoxNativeRuntimeHost: View {
                 .padding(SealLayout.cardContentInset)
                 .sealContentCard(.standard)
                 if BoxSandbox.root != nil {
-                    Button("在 Box 中运行所选容器") { startSharedLaunch() }
+                    Button("在 Box 中运行所选容器") { startSharedLaunch(resign: false) }
                         .sealPrimaryAction(cornerRadius: 14)
+                        .disabled(busy || sharedLaunch || monitor?.identities.count != 1)
+                    Button("使用当前证书重签并运行") { startSharedLaunch(resign: true) }
+                        .sealOutlineAction(cornerRadius: 14)
                         .disabled(busy || sharedLaunch || monitor?.identities.count != 1)
                     Text("使用 Box 专属共享目录，无需复制运行配置或 ZIP。仅限可信 ABI 2 原生模块。")
                         .font(.caption).foregroundStyle(.secondary)
@@ -160,7 +163,7 @@ struct BoxNativeRuntimeHost: View {
         }
     }
 
-    private func startSharedLaunch() {
+    private func startSharedLaunch(resign: Bool) {
         guard !busy, !sharedLaunch else { return }
         busy = true
         let id = containerID
@@ -168,7 +171,7 @@ struct BoxNativeRuntimeHost: View {
             defer { busy = false }
             do {
                 try await BoxLibrary.shared.prepareSharedLaunch(id, for: selectedGuest.id,
-                    expectedSHA256: selectedGuest.package.sha256)
+                    expectedSHA256: selectedGuest.package.sha256, resign: resign)
                 sharedLaunch = true
                 result = "已提交运行请求，等待独立扩展启动。"
             } catch { result = (error as? ImportFailure)?.reason ?? error.localizedDescription }

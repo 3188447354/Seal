@@ -1,0 +1,102 @@
+#if BOX_RUNTIME_TEST
+import CodeSignKit
+import Foundation
+import ZIPFoundation
+
+/// Runs only in Seal, never in the Guest extension. Uses an explicitly
+/// imported identity matching the installed runtime's actual certificate.
+/// Only the signed artifact leaves Seal's private staging directory.
+enum BoxJITLessSigning {
+    static func failure(_ reason: String) -> ImportFailure {
+        ImportFailure(title: "Box 重签失败", reason: reason,
+                      recovery: "检查 Seal 的当前签名证书及原生模块兼容性。", code: "SEAL-BOX-023")
+    }
+
+    static func resign(_ source: URL, output: URL, original: BoxLaunchDescriptor) throws -> String {
+        let fm = FileManager.default
+        let runtime = Bundle.main.bundleURL
+            .appendingPathComponent("Extensions/BoxProbeScene.appex", isDirectory: true)
+        guard let bundle = Bundle(url: runtime), let executable = bundle.executableURL,
+              let parser = try? MachOParser(url: executable),
+              let team = parser.teamID(), !team.isEmpty else {
+            throw failure("无法读取已安装 Box 扩展的真实签名团队。")
+        }
+        let available = try ImportedSigningCertificate.loadAll()
+        let serials = Set(parser.x509Certificates().filter { $0.organizationalUnit == team }
+            .map { SigningCertificateSelectionPolicy.normalizedSerialNumber($0.serialNumberHex) })
+        guard serials.count == 1, let serial = serials.first,
+              let identity = ImportedSigningCertificate.matching(team: team, serial: serial, in: available),
+              identity.expires > Date() else {
+            throw failure("需要在 Seal 导入与当前 Box 扩展实际签名证书一致且未过期的证书和私钥。")
+        }
+        let work = URL.cachesDirectory.appendingPathComponent("BoxSign-" + UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: work, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: work) }
+        guard try BoxContainerExchange.digest(source) == original.sha256 else {
+            throw failure("原始 IPA 已变化。")
+        }
+        let prepared = try BoxArchiveInspection.materialize(source, in: work,
+            supportedOS: ProcessInfo.processInfo.operatingSystemVersion)
+        let app = prepared.appURL
+        let info = try PropertyListSerialization.propertyList(
+            from: Data(contentsOf: app.appendingPathComponent("Info.plist")), format: nil) as? [String: Any]
+        guard info?["CFBundleIdentifier"] as? String == original.bundleIdentifier,
+              info?["SealBoxNativeGuestABI"] as? Int == 2,
+              let module = info?["SealBoxNativeGuestModule"] as? String,
+              ArchivePathValidator.isSafe(module), module.hasPrefix("Frameworks/"),
+              prepared.embeddedLibraries.contains(where: { $0.relativePath == module }) else {
+            throw failure("此重签入口只支持原生 ABI 2 模块；普通 IPA 的主程序转换与启动仍未接入。")
+        }
+        // A private working copy is signed, never the original. Dylibs receive
+        // no app entitlements. The installed extension retains its own profile.
+        let password = UUID().uuidString + UUID().uuidString
+        let p12 = try identity.encryptedBackupP12(password: password)
+        guard let leaf = CMSSigner(p12Data: p12, password: password).leafCertificate,
+              SigningCertificateSelectionPolicy.normalizedSerialNumber(leaf.serialNumberHex) == serial,
+              leaf.organizationalUnit == team else { throw failure("签名身份解析不一致。") }
+        try CodeSigner.sign(appPath: app.path, keyData: p12, password: password, teamID: team,
+                            entitlementProvider: { _ in "" }, progress: {})
+        // Check the actual signed module; mere LC_CODE_SIGNATURE presence is
+        // not proof of a valid CMS. OS validation is still authoritative.
+        let moduleURL = app.appendingPathComponent(module)
+        let verification = SignatureVerifier.verify(binaryData: try Data(contentsOf: moduleURL, options: .mappedIfSafe),
+                                                   path: moduleURL.path)
+        guard verification.isValid, verification.teamIdentifier == team,
+              let signed = try? MachOParser(url: moduleURL),
+              signed.x509Certificates().contains(where: {
+                  $0.organizationalUnit == team &&
+                  SigningCertificateSelectionPolicy.normalizedSerialNumber($0.serialNumberHex) == serial
+              }) else { throw failure("重签模块未通过签名与身份校验。") }
+        let localIPA = work.appendingPathComponent("Signed.ipa")
+        let archive = try Archive(url: localIPA, accessMode: .create)
+        let keys: [URLResourceKey] = [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey]
+        var walkError: Error?
+        guard let walker = fm.enumerator(at: app, includingPropertiesForKeys: keys,
+                                         errorHandler: { _, error in walkError = error; return false }) else {
+            throw failure("无法归档重签后的应用。")
+        }
+        let prefix = app.resolvingSymlinksInPath().path + "/"
+        for case let file as URL in walker {
+            try Task.checkCancellation()
+            let values = try file.resourceValues(forKeys: Set(keys))
+            let path = file.resolvingSymlinksInPath().path
+            guard values.isSymbolicLink != true, path.hasPrefix(prefix) else {
+                throw failure("重签包存在不安全文件路径。")
+            }
+            if values.isDirectory == true { continue }
+            guard values.isRegularFile == true else { throw failure("重签包包含非普通文件。") }
+            let relative = String(path.dropFirst(prefix.count))
+            guard ArchivePathValidator.isSafe(relative) else { throw failure("重签包路径无效。") }
+            try archive.addEntry(with: "Payload/" + app.lastPathComponent + "/" + relative, fileURL: file)
+        }
+        if let walkError { throw walkError }
+        _ = try BoxArchiveInspection.validateLayout(archive, encoding: .utf8)
+        let size = try localIPA.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+        guard (1...536_870_912).contains(size) else { throw failure("重签产物超过当前 512 MB 运行限制。") }
+        let hash = try BoxContainerExchange.digest(localIPA)
+        try fm.copyItem(at: localIPA, to: output)
+        guard try BoxContainerExchange.digest(output) == hash else { throw failure("重签产物交付校验失败。") }
+        return hash
+    }
+}
+#endif
