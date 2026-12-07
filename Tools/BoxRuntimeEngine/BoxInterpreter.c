@@ -71,6 +71,8 @@ typedef struct {
     size_t heapCount;
     uint64_t heapUsed;
     void *objc;
+    struct { uint64_t address, token; } weakSlots[1024];
+    size_t weakCount;
 } VM;
 static int fail(VM *v, const char *fmt, ...) {
     va_list a; va_start(a,fmt); vsnprintf(v->error,v->cap,fmt,a); va_end(a);
@@ -302,7 +304,12 @@ static const char *bridgeNames[]={"_strlen","_memcpy","_memmove","_memset","_mem
     "_objc_msgSend$stringWithUTF8String:","_objc_msgSend$length","_objc_msgSend$isEqualToString:",
     "_objc_msgSend$numberWithInteger:","_objc_msgSend$numberWithBool:","_objc_msgSend$integerValue",
     "_objc_msgSend$boolValue","_objc_msgSend$array","_objc_msgSend$count",
-    "_objc_msgSend$addObject:","_objc_msgSend$objectAtIndex:"};
+    "_objc_msgSend$addObject:","_objc_msgSend$objectAtIndex:",
+    "_objc_autoreleasePoolPush","_objc_autoreleasePoolPop","_objc_storeStrong",
+    "_objc_initWeak","_objc_storeWeak","_objc_loadWeak","_objc_loadWeakRetained",
+    "_objc_destroyWeak","_objc_copyWeak","_objc_moveWeak",
+    "_objc_retainAutorelease","_objc_retainAutoreleaseReturnValue",
+    "_objc_unsafeClaimAutoreleasedReturnValue"};
 #define BRIDGE_COUNT (sizeof bridgeNames/sizeof bridgeNames[0])
 static int resolve(VM *v,Image *im,int64_t ordinal,const char *name,int weak,uint64_t *out){
     if(ordinal==0){if(lookup_export(im,name,out))return 1;}
@@ -644,6 +651,82 @@ static int guest_string(VM *v,uint64_t addr,char *buf,size_t cap){
     }
     return fail(v,"Guest string exceeds bridge limit");
 }
+static int objc_slot_access(VM *v,uint64_t address){
+    if(!address||(address&7))return fail(v,"Invalid Objective-C storage address");
+    return guest_access(v,address,8,1)&&guest_access(v,address,8,0);
+}
+static size_t weak_find(VM *v,uint64_t address){
+    for(size_t i=0;i<v->weakCount;i++)if(v->weakSlots[i].address==address)return i;
+    return SIZE_MAX;
+}
+static int weak_create(VM *v,uint64_t address,uint64_t token){
+    if(!objc_slot_access(v,address)||weak_find(v,address)!=SIZE_MAX||
+       v->weakCount==1024||!BoxObjCValidObject(v->objc,token))
+        return fail(v,"Invalid weak initialization");
+    U(uc_mem_write(v->uc,address,&token,8));
+    v->weakSlots[v->weakCount].address=address;
+    v->weakSlots[v->weakCount++].token=token;return 1;
+}
+static int weak_remove(VM *v,uint64_t address){
+    size_t i=weak_find(v,address);uint64_t zero=0;
+    if(i==SIZE_MAX||!objc_slot_access(v,address))return fail(v,"Invalid weak destruction");
+    U(uc_mem_write(v->uc,address,&zero,8));
+    v->weakSlots[i]=v->weakSlots[--v->weakCount];return 1;
+}
+static int arc_bridge(VM *v,const char *name,uint64_t a,uint64_t b,uint64_t *out){
+    *out=0;
+    if(!strcmp(name,"_objc_autoreleasePoolPush")){
+        *out=BoxObjCPoolPush(v->objc);
+        if(!*out)return fail(v,"Autorelease pool limit exceeded");
+        return 1;
+    }
+    if(!strcmp(name,"_objc_autoreleasePoolPop")){
+        if(!BoxObjCPoolPop(v->objc,a))return fail(v,"Invalid autorelease pool");
+        return 1;
+    }
+    if(!strcmp(name,"_objc_storeStrong")){
+        uint64_t old=0;
+        if(!objc_slot_access(v,a)||weak_find(v,a)!=SIZE_MAX)return fail(v,"Invalid strong storage");
+        U(uc_mem_read(v->uc,a,&old,8));
+        if(old==b)return BoxObjCValidObject(v->objc,b)||fail(v,"Invalid strong object");
+        if(!BoxObjCRetain(v->objc,b)||!BoxObjCRelease(v->objc,old,0))
+            return fail(v,"Invalid strong ownership");
+        U(uc_mem_write(v->uc,a,&b,8));return 1;
+    }
+    if(!strcmp(name,"_objc_retainAutorelease")||!strcmp(name,"_objc_retainAutoreleaseReturnValue")){
+        if(!BoxObjCRetain(v->objc,a)||!BoxObjCRelease(v->objc,a,1))return fail(v,"Invalid retain/autorelease");
+        *out=a;return 1;
+    }
+    if(!strcmp(name,"_objc_unsafeClaimAutoreleasedReturnValue")){
+        if(!BoxObjCValidObject(v->objc,a))return fail(v,"Invalid autoreleased value");
+        *out=a;return 1;
+    }
+    if(!strcmp(name,"_objc_initWeak")){
+        if(!weak_create(v,a,b))return 0;
+        *out=b;return 1;
+    }
+    if(!strcmp(name,"_objc_copyWeak")||!strcmp(name,"_objc_moveWeak")){
+        size_t i=weak_find(v,b);uint64_t token=0;
+        if(i==SIZE_MAX||!objc_slot_access(v,b)||!BoxObjCLoadWeak(v->objc,v->weakSlots[i].token,0,&token))
+            return fail(v,"Invalid weak source");
+        if(!weak_create(v,a,token))return 0;
+        return strcmp(name,"_objc_moveWeak")?1:weak_remove(v,b);
+    }
+    if(!strcmp(name,"_objc_destroyWeak"))return weak_remove(v,a);
+    size_t i=weak_find(v,a);
+    if(i==SIZE_MAX||!objc_slot_access(v,a))return fail(v,"Invalid weak storage");
+    if(!strcmp(name,"_objc_storeWeak")){
+        if(!BoxObjCValidObject(v->objc,b))return fail(v,"Invalid weak object");
+        U(uc_mem_write(v->uc,a,&b,8));v->weakSlots[i].token=b;*out=b;return 1;
+    }
+    if(!strcmp(name,"_objc_loadWeak")||!strcmp(name,"_objc_loadWeakRetained")){
+        if(!BoxObjCLoadWeak(v->objc,v->weakSlots[i].token,!strcmp(name,"_objc_loadWeakRetained"),out))
+            return fail(v,"Invalid weak object");
+        if(!*out){uint64_t zero=0;U(uc_mem_write(v->uc,a,&zero,8));v->weakSlots[i].token=0;}
+        return 1;
+    }
+    return fail(v,"Unknown ARC entry");
+}
 static int objc_bridge(VM *v,unsigned id,uint64_t a,uint64_t b,uint64_t n,uint64_t *out){
     char str[4096];*out=0;
     if(id<=13){
@@ -652,11 +735,14 @@ static int objc_bridge(VM *v,unsigned id,uint64_t a,uint64_t b,uint64_t n,uint64
         return 1;
     }
     if(id>=15&&id<=20){
-        // Scoped ownership: bridge objects are retained until VM teardown.
-        // No raw host pointer or guest ARC deallocation crosses the boundary.
-        if(!BoxObjCValidObject(v->objc,a))return fail(v,"Invalid Objective-C object token");
+        int ok=0;
+        if(id==16||id==18||id==19)ok=BoxObjCRelease(v->objc,a,id!=16);
+        else ok=BoxObjCRetain(v->objc,a);
+        if(!ok)return fail(v,"Invalid Objective-C ownership operation");
         *out=id==16?0:a;return 1;
     }
+    if(id>=21&&strncmp(bridgeNames[id],"_objc_msgSend$",14))
+        return arc_bridge(v,bridgeNames[id],a,b,out);
     uint64_t sel=b;
     if(id>=21){
         const char *stub=bridgeNames[id]+strlen("_objc_msgSend$");

@@ -37,8 +37,9 @@ enum BoxNativeModuleLoader {
         }
         let url = bundle.appURL.appendingPathComponent(module).standardizedFileURL
         let root = bundle.appURL.standardizedFileURL.path
+        let resolvedRoot = bundle.appURL.resolvingSymlinksInPath().path
         guard url.path.hasPrefix(root + "/"),
-              url.resolvingSymlinksInPath().path == url.path else {
+              url.resolvingSymlinksInPath().path == resolvedRoot + "/" + module else {
             throw BoxNativeFailure("原生模块路径不在已校验的 Guest 应用包中。")
         }
         let attributes = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])

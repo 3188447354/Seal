@@ -4,19 +4,33 @@
 #include <string.h>
 
 // Only these system classes and exact, typed message signatures are exposed.
-// Objects remain owned by this execution's ARC context, never by Guest memory.
+// Strong ownership and autorelease pools live here. Guest sees tokens only.
 static const char *classes[]={"NSString","NSNumber","NSMutableArray","NSArray"};
 static const char *selectors[]={"stringWithUTF8String:","length","isEqualToString:",
     "numberWithInteger:","numberWithBool:","integerValue","boolValue",
     "array","count","addObject:","objectAtIndex:"};
 #define COUNT(a) (sizeof(a)/sizeof((a)[0]))
+@interface BoxObjCSlot : NSObject
+@property(nonatomic,weak) id weakObject;
+@property(nonatomic,strong) id ownedObject;
+@property(nonatomic) NSUInteger owned;
+@end
+@implementation BoxObjCSlot
+@end
 @interface BoxObjCContext : NSObject
-@property(nonatomic,strong) NSMutableArray *objects;
+@property(nonatomic,strong) NSMutableArray<BoxObjCSlot *> *objects;
+@property(nonatomic,strong) NSMutableArray<NSMutableArray *> *pools;
+@property(nonatomic,strong) NSMutableArray<NSNumber *> *poolTokens;
+@property(nonatomic) uint64_t nextPool;
+@property(nonatomic) NSUInteger pooled;
 @end
 @implementation BoxObjCContext
 @end
 void *BoxObjCCreate(void){
-    BoxObjCContext *c=[BoxObjCContext new];c.objects=[NSMutableArray array];
+    BoxObjCContext *c=[BoxObjCContext new];
+    c.objects=[NSMutableArray array];
+    c.pools=[NSMutableArray arrayWithObject:[NSMutableArray array]];
+    c.poolTokens=[NSMutableArray arrayWithObject:@0];
     return (__bridge_retained void *)c;
 }
 void BoxObjCDestroy(void *context){
@@ -38,20 +52,77 @@ const char *BoxObjCSelectorName(uint64_t token){
     if(token<=BOX_OBJC_SEL_BASE||token-BOX_OBJC_SEL_BASE>COUNT(selectors))return NULL;
     return selectors[token-BOX_OBJC_SEL_BASE-1];
 }
-static id object(BoxObjCContext *c,uint64_t token){
+static int isClass(uint64_t token){
+    return token>BOX_OBJC_CLASS_BASE&&token-BOX_OBJC_CLASS_BASE<=COUNT(classes);
+}
+static BoxObjCSlot *slot(BoxObjCContext *c,uint64_t token){
     if(token<=BOX_OBJC_OBJ_BASE||token-BOX_OBJC_OBJ_BASE>c.objects.count)return nil;
     return c.objects[(NSUInteger)(token-BOX_OBJC_OBJ_BASE-1)];
 }
+static id object(BoxObjCContext *c,uint64_t token){
+    return slot(c,token).weakObject;
+}
+static int autoreleased(BoxObjCContext *c,id obj){
+    if(c.pooled>=4096)return 0;
+    [c.pools.lastObject addObject:obj];c.pooled++;return 1;
+}
 static int keep(BoxObjCContext *c,id obj,uint64_t *result){
     if(!obj){*result=0;return 1;}
-    NSUInteger i=[c.objects indexOfObjectIdenticalTo:obj];
-    if(i!=NSNotFound){*result=BOX_OBJC_OBJ_BASE+i+1;return 1;}
-    if(c.objects.count>=512)return 0;
-    [c.objects addObject:obj];*result=BOX_OBJC_OBJ_BASE+c.objects.count;return 1;
+    NSUInteger i=0;
+    for(;i<c.objects.count;i++)if(c.objects[i].weakObject==obj)break;
+    if(i==c.objects.count){
+        if(i>=512)return 0;
+        BoxObjCSlot *s=[BoxObjCSlot new];s.weakObject=obj;[c.objects addObject:s];
+    }
+    if(!autoreleased(c,obj))return 0;
+    *result=BOX_OBJC_OBJ_BASE+i+1;return 1;
 }
 int BoxObjCValidObject(void *context,uint64_t token){
     BoxObjCContext *c=(__bridge BoxObjCContext *)context;
-    return !token||(token>BOX_OBJC_CLASS_BASE&&token-BOX_OBJC_CLASS_BASE<=COUNT(classes))||object(c,token)!=nil;
+    return !token||isClass(token)||object(c,token)!=nil;
+}
+int BoxObjCRetain(void *context,uint64_t token){
+    if(!token||isClass(token))return 1;
+    BoxObjCContext *c=(__bridge BoxObjCContext *)context;
+    BoxObjCSlot *s=slot(c,token);id obj=s.weakObject;
+    if(!obj||s.owned>=4096)return 0;
+    s.ownedObject=obj;s.owned++;return 1;
+}
+int BoxObjCRelease(void *context,uint64_t token,int autorelease){
+    if(!token||isClass(token))return 1;
+    BoxObjCContext *c=(__bridge BoxObjCContext *)context;
+    BoxObjCSlot *s=slot(c,token);
+    if(!s||!s.owned||!s.ownedObject)return 0;
+    if(autorelease&&!autoreleased(c,s.ownedObject))return 0;
+    s.owned--;
+    if(!s.owned)s.ownedObject=nil;
+    return 1;
+}
+uint64_t BoxObjCPoolPush(void *context){
+    BoxObjCContext *c=(__bridge BoxObjCContext *)context;
+    if(!c||c.pools.count>=64||c.nextPool>=4096)return 0;
+    uint64_t token=0x710003000000ULL+(++c.nextPool);
+    [c.pools addObject:[NSMutableArray array]];[c.poolTokens addObject:@(token)];
+    return token;
+}
+int BoxObjCPoolPop(void *context,uint64_t token){
+    BoxObjCContext *c=(__bridge BoxObjCContext *)context;
+    if(c.pools.count<2||c.poolTokens.lastObject.unsignedLongLongValue!=token)return 0;
+    c.pooled-=c.pools.lastObject.count;
+    [c.pools removeLastObject];[c.poolTokens removeLastObject];return 1;
+}
+int BoxObjCLoadWeak(void *context,uint64_t token,int retained,uint64_t *out){
+    BoxObjCContext *c=(__bridge BoxObjCContext *)context;
+    *out=0;
+    if(!token||isClass(token)){*out=token;return 1;}
+    BoxObjCSlot *s=slot(c,token);
+    if(!s)return 0;
+    id obj=s.weakObject;
+    if(!obj)return 1;
+    if(retained){
+        if(!BoxObjCRetain(context,token))return 0;
+    }else if(!autoreleased(c,obj))return 0;
+    *out=token;return 1;
 }
 int BoxObjCDispatch(void *context,uint64_t receiver,uint64_t selector,
                     uint64_t arg,const char *string,uint64_t *result){

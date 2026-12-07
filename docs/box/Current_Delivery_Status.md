@@ -57,3 +57,7 @@ GitHub Actions 47748178295 的 device-test job 146394683047 没有分配 runner�
 ## 原生签名模块运行路径（ABI 2）
 
 复用已校验的流式 IPA 暂存、SHA-256 及 Mach-O 检查，在独立 Box 运行扩展增加原生模块模式。对声明 SealBoxNativeGuestABI=2、SealBoxNativeGuestModule 指向包内已检查的 Frameworks 动态库的可信开发者模块，调用系统 dlopen(RTLD_NOW|RTLD_LOCAL|RTLD_FIRST)，由 iOS dyld 处理签名与动态链接、Objective-C 类和 Category、ARC、Blocks、Swift Runtime；仅解析固定 SealBoxCreateViewController 入口并在主线程承载返回的 UIViewController（可为 UIHostingController）。不加载模拟夹具，不绕过系统签名验证，不要求 JIT。一个扩展进程仅尝试加载一个原生模块；模块有该扩展的权限，目录按 IPA 哈希区分但不是多 Guest 安全边界。此路径要求专门编译、签名的模块，不将 MH_EXECUTE 转换成 dylib，不能宣称普通 IPA 可运行；解释器自定义类、Category、Block、Swift、完整 UIKit 仍未完成。真机实际加载资格、UI 与隔离仍需验收。
+
+## ARC 生命周期增量
+
+解释器的 Foundation 对象桥接由执行期保活改为原生弱引用对象表、独立 Guest 强引用计数、自动释放池栈、retain/release/autorelease 以及 storeStrong、init/store/load/destroy/copy/moveWeak。弱存储通过 Guest 地址表管理，读取时检查原生 weak 是否已归零；不支持任意 Guest 类析构、Block 捕获及全部 ARC 优化 ABI，不声称完整 Objective-C ARC。原生模块模式则由 iOS 自身提供这些能力，是否能加载签名模块仍以真机结果为准。
