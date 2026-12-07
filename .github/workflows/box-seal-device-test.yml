@@ -35,21 +35,11 @@ jobs:
           set -euo pipefail
           mkdir -p build/box-ci-environment
           ls -d /Applications/Xcode*.app | tee build/box-ci-environment/installed-xcodes.log
-          selected=""
-          for candidate in /Applications/Xcode*.app; do
-            [ -d "$candidate/Contents/Developer" ] || continue
-            version="$(DEVELOPER_DIR="$candidate/Contents/Developer" xcodebuild -version | head -n 1)"
-            if [[ "$version" =~ ^Xcode[[:space:]]26\.([2-9]|[1-9][0-9])(\.[0-9]+)?$ ]]; then
-              selected="$candidate/Contents/Developer"
-            fi
-          done
-          if [[ -d /Applications/Xcode_26.5.app/Contents/Developer ]]; then
-            selected=/Applications/Xcode_26.5.app/Contents/Developer
+          selected=/Applications/Xcode_26.3.app/Contents/Developer
+          if [[ ! -d "$selected" ]]; then
+            selected=/Applications/Xcode_26.2.app/Contents/Developer
           fi
-          if [[ -z "$selected" ]]; then
-            echo "::error::No supported Xcode installed on runner"
-            exit 1
-          fi
+          test -d "$selected"
           sudo xcode-select --switch "$selected"
           xcodebuild -version | tee build/box-ci-environment/xcode-version.log
           xcrun --sdk iphoneos --show-sdk-version | tee build/box-ci-environment/iphoneos-sdk.log

@@ -105,7 +105,7 @@ private struct BoxInterpreterView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("ARM64 无 JIT 解释执行").font(.headline)
-            Text("执行 MH_EXECUTE 的 LC_MAIN，支持有限的包内 dylib、Chained Fixups 和 libSystem 内存函数。尚不支持 Objective-C/Swift 运行时或应用界面。仅运行可信自有程序。")
+            Text("执行 MH_EXECUTE 的 LC_MAIN，支持有限的包内 dylib、Chained Fixups、传统 dyld 重定位/绑定和 libSystem 内存函数。尚不支持 Objective-C/Swift 运行时或应用界面。仅运行可信自有程序。")
                 .font(.caption).foregroundStyle(.secondary)
             TextField("IPA SHA-256", text: $expected)
                 .textInputAutocapitalization(.never).autocorrectionDisabled()

@@ -41,3 +41,7 @@
 ## 构建阻塞定位
 
 GitHub Actions 47748178295 的 device-test job 146394683047 没有分配 runner（runner_id=0，steps=[]，耗时约 3 秒），因此不是已经执行的 Xcode 编译失败。该作业切换到仓库曾成功使用的 macos-15，记录实际 Xcode 和 SDK 版本，前置执行真实 C Loader 的 iPhoneOS SDK 语法检查。不降级运行目标，不跳过签名/归档检查。若仍无 runner，需检查 GitHub Actions 配额、账单和 runner 调度。LiveContainer 原生加载依赖独立进程、签名证书与实际系统支持；尚未适配 Seal 的权限与独立凭据边界。未开启生产发布。
+
+## 传统 dyld 修复链
+
+新增 LC_DYLD_INFO/ONLY 的指针型 rebase、普通 bind 及 eager lazy bind opcode 解释执行，支持有符号 addend、ULEB/SLEB、segment/offset、dylib ordinal，新增 chained fixup 多链页与全局 fixup 数限制。继续拒绝 legacy weak coalescing、threaded bind、PAC、构造函数/TLS 和 ObjC/Swift 元数据；不等同通用 UIKit/SwiftUI 运行。2026-12-07 构建 attempt 3 已成功分配 runner，Xcode 版本遍历导致 xcodebuild 退出 134；根据实际 runner 日志直接选择已存在的 26.3/26.2，避免调用其他版本。尚未取得本次编译通过证据。

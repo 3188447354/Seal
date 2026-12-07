@@ -16,6 +16,7 @@
 #define MAX_SEGS 64
 #define MAX_MEMORY (128ULL*1024*1024)
 #define MAX_LINKEDIT (16U*1024*1024)
+#define MAX_FIXUPS 262144U
 #define STACK 0x700000000000ULL
 #define STACK_SIZE (1024ULL*1024)
 #define STOP 0x700001000000ULL
@@ -30,6 +31,8 @@ typedef struct {
     size_t nseg;
     uint64_t preferred, base, entry;
     uint32_t fixoff, fixsize, exportoff, exportsize;
+    struct dyld_info_command legacy;
+    unsigned hasLegacy;
     unsigned char *exports;
     const BoxImageInput *input;
     int fd;
@@ -42,7 +45,7 @@ typedef struct {
     char *error;
     size_t cap;
     int failed, interrupted;
-    unsigned bridgeCalls;
+    unsigned bridgeCalls, fixups;
     uint64_t bridgeBytes;
 } VM;
 static int fail(VM *v, const char *fmt, ...) {
@@ -146,8 +149,15 @@ static int parse(VM *v,Image *im,size_t index) {
             struct dyld_info_command d;
             if(size<sizeof d)PFAIL("Invalid legacy dyld info");
             memcpy(&d,p,sizeof d);
-            if(d.rebase_size||d.bind_size||d.weak_bind_size||d.lazy_bind_size)
-                PFAIL("Legacy dyld opcode streams not yet supported");
+            if(im->hasLegacy)PFAIL("Duplicate dyld info");
+            im->hasLegacy=1;im->legacy=d;
+            uint32_t spans[][2]={{d.rebase_off,d.rebase_size},{d.bind_off,d.bind_size},
+                                 {d.weak_bind_off,d.weak_bind_size},{d.lazy_bind_off,d.lazy_bind_size}};
+            for(size_t k=0;k<4;k++){
+                if(spans[k][1]>MAX_LINKEDIT||!range(spans[k][0],spans[k][1],im->input->sliceSize))
+                    PFAIL("Invalid dyld opcode range");
+            }
+            if(d.weak_bind_size)PFAIL("Legacy weak coalescing not yet supported");
             if(d.export_size){
                 if(im->exportsize||d.export_size>MAX_LINKEDIT||
                    !range(d.export_off,d.export_size,im->input->sliceSize))PFAIL("Invalid legacy exports");
@@ -160,6 +170,8 @@ static int parse(VM *v,Image *im,size_t index) {
     }
     if(pos!=h.sizeofcmds||headers!=1||deps!=im->input->dependencyCount||
        mainCount!=(index?0U:1U))PFAIL("Incomplete image or dependency list");
+    if(im->fixsize&&(im->legacy.rebase_size||im->legacy.bind_size||im->legacy.lazy_bind_size))
+        PFAIL("Conflicting legacy and chained fixups");
     im->base=IMAGE_BASE+index*IMAGE_STRIDE;
     if(!index&&im->base!=im->preferred&&!(h.flags&MH_PIE))PFAIL("Non-PIE main image requires preferred address");
     // If the executable was linked at a fixed preferred base, its relative
@@ -262,9 +274,10 @@ static int fix_chain(VM *v,Image *im,const unsigned char *data,size_t len,
                      uint32_t imports,uint32_t symbols,uint32_t count,uint32_t format,
                      uint16_t ptrformat,uint64_t addr,uint64_t end){
     uint32_t stride=format==1?4:format==2?8:format==3?16:0;
-    if(!stride||!range(imports,(uint64_t)count*stride,len)||symbols>=len)
+    if(!stride||!range(imports,(uint64_t)count*stride,len)||symbols>len)
         return fail(v,"Invalid chained import table");
     for(size_t steps=0;steps<65536;steps++){
+        if(++v->fixups>MAX_FIXUPS)return fail(v,"Global fixup budget exceeded");
         if(addr>end||end-addr<8)return fail(v,"Fixup outside segment page");
         uint64_t raw=0,value=0;
         U(uc_mem_read(v->uc,addr,&raw,8));
@@ -304,8 +317,137 @@ static int fix_chain(VM *v,Image *im,const unsigned char *data,size_t len,
         addr+=next*4;
     }return fail(v,"Chained fixup budget exhausted");
 }
+// Interpret dyld's classic pointer rebase and bind bytecode against guest
+// addresses. No host address is accepted and no native code is executed.
+static int sleb(const unsigned char **p,const unsigned char *end,int64_t *out){
+    uint64_t n=0;
+    for(unsigned shift=0;shift<64;shift+=7){
+        if(*p>=end)return 0;
+        unsigned b=*(*p)++;
+        if(shift==63 && (b!=0 && b!=127))return 0;
+        n|=(uint64_t)(b&127)<<shift;
+        if(!(b&128)){
+            if(shift+7<64&&(b&64))n|=UINT64_MAX<<(shift+7);
+            *out=(int64_t)n;return 1;
+        }
+    }return 0;
+}
+static int advance(VM *v,uint64_t *offset,uint64_t delta){
+    if(delta>UINT64_MAX-*offset)return fail(v,"Dyld offset overflow");
+    *offset+=delta;return 1;
+}
+static int classic_pointer(VM *v,Image *im,size_t seg,uint64_t offset,
+                           int type,int binding,int64_t ordinal,const char *name,
+                           int weak,int64_t addend){
+    if(++v->fixups>MAX_FIXUPS)return fail(v,"Global fixup budget exceeded");
+    if(type!=1||seg>=im->nseg)return fail(v,"Unsupported dyld pointer type/segment");
+    struct segment_command_64 *s=&im->seg[seg];
+    if(s->vmaddr<im->preferred||!s->vmsize||(s->initprot&VM_PROT_EXECUTE)||
+       !strncmp(s->segname,"__PAGEZERO",16)||!range(offset,8,s->filesize))
+        return fail(v,"Dyld pointer outside guest data");
+    uint64_t addr=im->base+(s->vmaddr-im->preferred)+offset,value=0;
+    if(binding){
+        if(!name)return fail(v,"Missing dyld bind symbol");
+        if(!resolve(v,im,ordinal,name,weak,&value))return 0;
+        if(value){
+            if(addend>=0){if((uint64_t)addend>UINT64_MAX-value)return fail(v,"Bind overflow");value+=(uint64_t)addend;}
+            else{uint64_t mag=0-(uint64_t)addend;if(mag>value)return fail(v,"Bind underflow");value-=mag;}
+        }
+    }else{
+        uint64_t target=0;
+        U(uc_mem_read(v->uc,addr,&target,8));
+        if(!segment_address(im,target,1,&value))return fail(v,"Legacy rebase outside image");
+    }
+    U(uc_mem_write(v->uc,addr,&value,8));return 1;
+}
+static int classic_stream(VM *v,Image *im,uint32_t off,uint32_t len,int binding,int lazy){
+    if(!len)return 1;
+    unsigned char *buf=malloc(len);
+    if(!buf)return fail(v,"Dyld stream allocation failed");
+    int result=0;
+    if(!read_image(im,buf,len,off)){fail(v,"Unreadable dyld stream");goto done;}
+    const unsigned char *p=buf,*end=buf+len;
+    size_t seg=SIZE_MAX;uint64_t offset=0;
+    int type=lazy?1:0,weak=0,terminated=0,entryBound=0;
+    int64_t ordinal=0,addend=0;const char *name=NULL;
+    unsigned ops=0;
+#define CFAIL(...) do{fail(v,__VA_ARGS__);goto done;}while(0)
+#define GET(x) do{if(!leb(&p,end,&(x)))CFAIL("Malformed dyld ULEB");}while(0)
+#define ADV(x) do{if(!advance(v,&offset,(x)))goto done;}while(0)
+    while(p<end){
+        if(++ops>MAX_FIXUPS)CFAIL("Dyld opcode budget exceeded");
+        unsigned byte=*p++,op=byte&0xf0,imm=byte&15;
+        uint64_t n=0,skip=0;
+        if(op==0){
+            if(imm)CFAIL("Invalid dyld DONE");
+            terminated=1;
+            if(!lazy){
+                while(p<end)if(*p++)CFAIL("Trailing dyld opcodes");
+                break;
+            }
+            if(!entryBound){
+                while(p<end)if(*p++)CFAIL("Empty lazy bind record");
+                break;
+            }
+            seg=SIZE_MAX;offset=0;type=1;weak=0;ordinal=0;addend=0;name=NULL;entryBound=0;
+            continue;
+        }
+        terminated=0;
+        if(!binding){
+            switch(op){
+                case 0x10:type=imm;continue;
+                case 0x20:seg=imm;GET(offset);continue;
+                case 0x30:GET(n);ADV(n);continue;
+                case 0x40:ADV((uint64_t)imm*8);continue;
+                case 0x50:n=imm;break;
+                case 0x60:GET(n);break;
+                case 0x70:n=1;GET(skip);break;
+                case 0x80:GET(n);GET(skip);break;
+                default:CFAIL("Unsupported rebase opcode 0x%x",op);
+            }
+        }else{
+            switch(op){
+                case 0x10:ordinal=imm;continue;
+                case 0x20:GET(n);if(n>INT64_MAX)CFAIL("Invalid dylib ordinal");ordinal=(int64_t)n;continue;
+                case 0x30:ordinal=imm?signext(imm,4):0;continue;
+                case 0x40:{
+                    if(imm&~1U)CFAIL("Unsupported symbol flags");
+                    const unsigned char *z=memchr(p,0,(size_t)(end-p));
+                    if(!z||z==p)CFAIL("Invalid bind symbol");
+                    weak=imm&1;name=(const char *)p;p=z+1;continue;
+                }
+                case 0x50:type=imm;continue;
+                case 0x60:if(!sleb(&p,end,&addend))CFAIL("Malformed dyld SLEB");continue;
+                case 0x70:seg=imm;GET(offset);continue;
+                case 0x80:GET(n);ADV(n);continue;
+                case 0x90:n=1;break;
+                case 0xa0:n=1;GET(skip);break;
+                case 0xb0:n=1;skip=(uint64_t)imm*8;break;
+                case 0xc0:GET(n);GET(skip);break;
+                default:CFAIL("Unsupported bind opcode 0x%x",op);
+            }
+        }
+        if(n>MAX_FIXUPS-v->fixups||skip>UINT64_MAX-8)CFAIL("Dyld pointer budget exceeded");
+        for(uint64_t k=0;k<n;k++){
+            if(!classic_pointer(v,im,seg,offset,type,binding,ordinal,name,weak,addend))goto done;
+            ADV(8+skip);entryBound=1;
+        }
+    }
+    if(!terminated)CFAIL("Unterminated dyld stream");
+    result=1;
+done:free(buf);return result;
+#undef ADV
+#undef GET
+#undef CFAIL
+}
+static int classic_link(VM *v,Image *im){
+    struct dyld_info_command *d=&im->legacy;
+    return classic_stream(v,im,d->rebase_off,d->rebase_size,0,0)&&
+           classic_stream(v,im,d->bind_off,d->bind_size,1,0)&&
+           classic_stream(v,im,d->lazy_bind_off,d->lazy_bind_size,1,1);
+}
 static int link_image(VM *v,Image *im){
-    if(!im->fixsize)return 1;
+    if(!im->fixsize)return classic_link(v,im);
     size_t len=im->fixsize;unsigned char *d=malloc(len);
     if(!d)return fail(v,"Fixup allocation failed");
     int result=0;
@@ -332,13 +474,21 @@ static int link_image(VM *v,Image *im){
         for(uint16_t page=0;page<pages;page++){
             uint16_t start;memcpy(&start,p+22+page*2,2);
             if(start==0xffff)continue;
-            if(start&0x8000)LFAIL("Multiple chains on a page not yet supported");
             uint64_t pageoff=(uint64_t)page*pg;
-            if(start>=pg||start%4||pageoff>=seg->filesize||start>seg->filesize-pageoff||
-               seg->filesize-pageoff-start<8)LFAIL("Invalid chained page start");
+            if(pageoff>=seg->filesize)LFAIL("Invalid chained page");
             uint64_t a=im->base+segOff+pageoff;
             uint64_t extent=seg->filesize-pageoff<pg?seg->filesize-pageoff:pg;
-            if(!fix_chain(v,im,d,len,imports,symbols,count,format,fmt,a+start,a+extent))goto done;
+            size_t entries=(sz-22)/2,overflow=start&0x7fff;
+            int multi=(start&0x8000)!=0,last=!multi;
+            do{
+                if(multi){
+                    if(overflow<pages||overflow>=entries)LFAIL("Invalid overflow chain index");
+                    uint16_t next;memcpy(&next,p+22+overflow*2,2);overflow++;
+                    start=next&0x7fff;last=(next&0x8000)!=0;
+                }
+                if(start>=pg||start%4||!range(start,8,extent))LFAIL("Invalid chained page start");
+                if(!fix_chain(v,im,d,len,imports,symbols,count,format,fmt,a+start,a+extent))goto done;
+            }while(!last);
         }
     }
     result=1;
