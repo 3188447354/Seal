@@ -192,6 +192,7 @@ struct ArchiveChecks {
         let added = try store.add(plugin)
         try check(!added.enabled && added.sha256 == digest(plugin), "default disabled and hash")
         try check(try store.records().count == 1, "persistent import")
+        try check(try store.enabledRuntimeFiles().isEmpty, "disabled plugin must not enter runtime")
         print("PASS plugin import defaults to disabled")
         func reject(_ name: String, _ block: () throws -> Void) throws {
             do { try block(); throw TestFailure(message: "accepted \(name)") }
@@ -205,8 +206,19 @@ struct ArchiveChecks {
         }
         try store.setEnabled(true, id: added.id)
         try check(try store.records().first?.enabled == true, "persist enabled")
+        let enabled = try store.enabledRuntimeFiles()
+        try check(enabled.map { $0.record.id } == [added.id], "enabled runtime selection")
+        try check(try digest(enabled[0].url) == added.sha256, "runtime source fingerprint")
+        let originalPluginBytes = try Data(contentsOf: enabled[0].url)
+        var altered = originalPluginBytes
+        altered[0] ^= 1
+        try altered.write(to: enabled[0].url)
+        try reject("plugin tampered after enabling") { _ = try store.enabledRuntimeFiles() }
+        try originalPluginBytes.write(to: enabled[0].url)
+        try check(try store.enabledRuntimeFiles().count == 1, "restored runtime selection")
         try store.setEnabled(false, id: added.id)
         try check(try store.records().first?.enabled == false, "persist disabled")
+        try check(try store.enabledRuntimeFiles().isEmpty, "disabled plugin excluded again")
         print("PASS plugin selection persisted")
         let retained = pluginRoot.appendingPathComponent(added.id.uuidString + ".dylib")
         var tampered = try Data(contentsOf: retained)
@@ -221,6 +233,6 @@ struct ArchiveChecks {
         try store.remove(added.id)
         try check(try store.records().isEmpty && !fm.fileExists(atPath: retained.path), "plugin removal")
         print("PASS plugin deletion + orphan cleanup")
-        print("9 plugin storage checks passed; no plugin was executed.")
+        print("Plugin storage and runtime selection checks passed; no plugin was executed.")
     }
 }
