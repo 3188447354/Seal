@@ -11,6 +11,12 @@ extension AppExtensionPoint {
         Name("BoxProbeScene")
         UserInterface(true)
     }
+
+    @Definition
+    static var boxLiveProcess: AppExtensionPoint {
+        Name("BoxLiveProcess")
+        UserInterface(false)
+    }
 }
 
 /// The extension receives only Box group files or explicit picker selections.
@@ -30,6 +36,8 @@ struct BoxNativeRuntimeHost: View {
     @State private var sharedLaunch = false
     @State private var sharedRequestID: UUID?
     @State private var remoteConnection = BoxRemoteConnection.waiting
+    @State private var earlyMonitor: AppExtensionPoint.Monitor?
+    @StateObject private var earlySession = BoxNativeGuestSession()
 
     init(selectedGuest: BoxGuest) {
         self.selectedGuest = selectedGuest
@@ -68,7 +76,7 @@ struct BoxNativeRuntimeHost: View {
                             Text(container.name).tag(container.id)
                         }
                     }
-                    .disabled(busy || sharedLaunch)
+                    .disabled(busy || sharedLaunch || earlySession.running)
                     Button("复制运行配置") {
                         do {
                             let descriptor = BoxLaunchDescriptor(
@@ -85,12 +93,22 @@ struct BoxNativeRuntimeHost: View {
                 .padding(SealLayout.cardContentInset)
                 .sealContentCard(.standard)
                 if BoxSandbox.root != nil {
+                    Button("原生运行普通 IPA（实验）") { startEarlyLaunch() }
+                        .sealPrimaryAction(cornerRadius: 14)
+                        .disabled(busy || sharedLaunch || earlySession.running || earlyMonitor?.identities.count != 1)
+                    if earlySession.running {
+                        Button("关闭 Guest 原生 Scene") { earlySession.stop() }
+                            .sealOutlineAction(cornerRadius: 14)
+                    }
+                    if !earlySession.message.isEmpty {
+                        Text(earlySession.message).font(.caption).foregroundStyle(.secondary)
+                    }
                     Button("在 Box 中运行所选容器") { startSharedLaunch(resign: false) }
                         .sealPrimaryAction(cornerRadius: 14)
-                        .disabled(busy || sharedLaunch || monitor?.identities.count != 1)
+                        .disabled(busy || sharedLaunch || earlySession.running || monitor?.identities.count != 1)
                     Button("使用当前证书重签并运行") { startSharedLaunch(resign: true) }
                         .sealOutlineAction(cornerRadius: 14)
-                        .disabled(busy || sharedLaunch || monitor?.identities.count != 1)
+                        .disabled(busy || sharedLaunch || earlySession.running || monitor?.identities.count != 1)
                     Text("使用 Box 专属共享目录，无需复制运行配置或 ZIP。已启用的可信 dylib 随重签副本加载；仅支持 ABI 2 原生模块。")
                         .font(.caption).foregroundStyle(.secondary)
                 } else {
@@ -99,7 +117,7 @@ struct BoxNativeRuntimeHost: View {
                 }
                 Button("准备并重签普通 IPA 主程序") { prepareNativeMain() }
                     .sealOutlineAction(cornerRadius: 14)
-                    .disabled(busy || sharedLaunch)
+                    .disabled(busy || sharedLaunch || earlySession.running)
                 Text("生成原生加载准备包，仅供后续早期启动进程使用，不能直接安装或运行。")
                     .font(.caption).foregroundStyle(.secondary)
                 Button("导出 IPA 到文件") { exportSelectedGuest() }
@@ -116,7 +134,12 @@ struct BoxNativeRuntimeHost: View {
                     .font(.caption).foregroundStyle(.secondary)
                 Text("原生签名模块方式可使用系统 Objective-C/Swift Runtime 与 UIKit/SwiftUI；仅支持声明 ABI 2 的可信自有模块，仍不支持普通 IPA 的主程序。运行前导出并导入容器 ZIP；关闭原生界面后导出返回 ZIP，再在此同步。仅同步持久文件，不是实时共享。")
                     .font(.caption).foregroundStyle(.secondary)
-                if embeddedBundleID != nil, let identities = monitor?.identities,
+                if let controller = earlySession.controller {
+                    BoxNativeGuestSceneView(controller: controller)
+                        .frame(maxHeight: .infinity)
+                } else if earlySession.running {
+                    ProgressView("正在连接普通 IPA 原生 Scene")
+                } else if embeddedBundleID != nil, let identities = monitor?.identities,
                    identities.count == 1, let identity = identities.first {
                     if sharedLaunch || BoxSandbox.root == nil {
                         BoxNativeExtensionScene(identity: identity, connection: $remoteConnection)
@@ -187,11 +210,38 @@ struct BoxNativeRuntimeHost: View {
                 do { monitor = try await AppExtensionPoint.Monitor(appExtensionPoint: .boxProbeScene) }
                 catch { result = error.localizedDescription }
             }
+            .task {
+                do { earlyMonitor = try await AppExtensionPoint.Monitor(appExtensionPoint: .boxLiveProcess) }
+                catch { result = error.localizedDescription }
+            }
+            .onDisappear { earlySession.stop() }
+        }
+    }
+
+    private func startEarlyLaunch() {
+        guard !busy, !sharedLaunch, !earlySession.running,
+              let identities = earlyMonitor?.identities, identities.count == 1,
+              let identity = identities.first,
+              let host = Bundle.main.bundleIdentifier,
+              let bundle = Bundle(url: Bundle.main.bundleURL
+                  .appendingPathComponent("Extensions/BoxLiveProcess.appex", isDirectory: true)),
+              bundle.bundleIdentifier == host + ".BoxLiveProcess",
+              identity.bundleIdentifier == bundle.bundleIdentifier else { return }
+        busy = true
+        let id = containerID
+        Task {
+            defer { busy = false }
+            do {
+                let requestID = try await BoxLibrary.shared.prepareEarlyMainLaunch(id, for: selectedGuest.id,
+                    expectedSHA256: selectedGuest.package.sha256)
+                sharedRequestID = requestID
+                try await earlySession.start(identity: identity, requestID: requestID)
+            } catch { result = (error as? ImportFailure)?.reason ?? error.localizedDescription }
         }
     }
 
     private func startSharedLaunch(resign: Bool) {
-        guard !busy, !sharedLaunch else { return }
+        guard !busy, !sharedLaunch, !earlySession.running else { return }
         busy = true
         let id = containerID
         Task {

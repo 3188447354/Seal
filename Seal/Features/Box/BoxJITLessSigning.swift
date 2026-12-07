@@ -16,8 +16,9 @@ enum BoxJITLessSigning {
                        prepareMain: Bool = false,
                        plugins: [(record: BoxPluginStorage.Record, url: URL)] = []) throws -> String {
         let fm = FileManager.default
+        let runtimeName = prepareMain ? "BoxLiveProcess" : "BoxProbeScene"
         let runtime = Bundle.main.bundleURL
-            .appendingPathComponent("Extensions/BoxProbeScene.appex", isDirectory: true)
+            .appendingPathComponent("Extensions/" + runtimeName + ".appex", isDirectory: true)
         guard let bundle = Bundle(url: runtime), let executable = bundle.executableURL,
               let parser = try? MachOParser(url: executable),
               let team = parser.teamID(), !team.isEmpty else {

@@ -85,6 +85,10 @@ fi
 
 test -d "$product"
 if [[ "${SEAL_COMPILE_ONLY:-0}" == "1" ]]; then
+  if [[ "${SEAL_BOX_RUNTIME_TEST:-0}" == "1" ]]; then
+    test -f "$product/Extensions/BoxLiveProcess.appex/BoxLiveProcess"
+    test -f "$product/Extensions/BoxProbeScene.appex/BoxProbeScene"
+  fi
   echo "Release compilation complete; no IPA generated."
   exit 0
 fi
@@ -161,10 +165,12 @@ for binary in Seal PlugIns/SealLiveActivity.appex/SealLiveActivity; do
   mv "$entitlement_binary" "$packaged_binary"
 done
 if [[ "${SEAL_BOX_RUNTIME_TEST:-0}" == "1" ]]; then
-  box_binary="$work_dir/package/Payload/Seal.app/Extensions/BoxProbeScene.appex/BoxProbeScene"
-  test -f "$box_binary"
-  /usr/bin/codesign --force --sign - --timestamp=none --generate-entitlement-der \
-    --entitlements "$repo_root/Tools/BoxRuntimeEngine/Entitlements/BoxGuest.entitlements" "$box_binary"
+  for runtime in BoxProbeScene BoxLiveProcess; do
+    box_binary="$work_dir/package/Payload/Seal.app/Extensions/$runtime.appex/$runtime"
+    test -f "$box_binary"
+    /usr/bin/codesign --force --sign - --timestamp=none --generate-entitlement-der \
+      --entitlements "$repo_root/Tools/BoxRuntimeEngine/Entitlements/BoxGuest.entitlements" "$box_binary"
+  done
 fi
 
 # Xcode treats .so as Mach-O binaries and skips them in resources; package the

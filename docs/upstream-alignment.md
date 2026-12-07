@@ -1,3 +1,7 @@
+# Box｜独立早期进程与远程 Scene 实验链路
+
+- 对照 LiveContainer 的 LiveProcess/main.m 与 AppSceneViewController.m，沿用真正的独立进程和系统原生 Scene 宿主概念。Seal 使用自己的 ExtensionFoundation extension point 和系统 AppExtensionProcess、普通 NSXPCConnection，不采用上游私有 dyld patch 或 XPC 解码验证关闭；按实际连接身份尝试系统 Scene 承载。保持既有签名安装路径不变。
+
 # 2026-12-07｜证书 OTA 恢复标记识别
 
 - 用户要求恢复 1.1.1 的安装体验。移除近期新增的证书专用本机代理状态与设备清单核对，证书 OTA 回到共享的签名包标记声明确认路径。系统类型声明的残留存在误确认风险。

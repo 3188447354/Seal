@@ -181,7 +181,7 @@ enum BoxLiveProcess {
         }
     }
 
-    static func consume(root: URL, preparedMain: Bool = false) throws -> Request {
+    static func pendingRequest(root: URL, preparedMain: Bool = false, expectedID: UUID? = nil) throws -> Request {
         let url = try BoxSandbox.regular(pending(root))
         let attributes = try url.resourceValues(forKeys: [.fileSizeKey])
         guard let size = attributes.fileSize, (1...8192).contains(size) else {
@@ -196,7 +196,15 @@ enum BoxLiveProcess {
         guard (request.preparedMain == true) == preparedMain else {
             throw BoxSandbox.failure("启动请求需要对应的独立运行目标。")
         }
-        try FileManager.default.removeItem(at: url)
+        guard expectedID == nil || expectedID == request.id else {
+            throw BoxSandbox.failure("启动请求 UUID 不匹配。")
+        }
+        return request
+    }
+
+    static func consume(root: URL, preparedMain: Bool = false, expectedID: UUID? = nil) throws -> Request {
+        let request = try pendingRequest(root: root, preparedMain: preparedMain, expectedID: expectedID)
+        try FileManager.default.removeItem(at: pending(root))
         report(root: root, id: request.id, stage: .preparing)
         return request
     }

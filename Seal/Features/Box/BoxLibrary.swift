@@ -127,9 +127,8 @@ actor BoxLibrary {
         }
     }
 
-    /// Early executable target only. The current ExtensionKit scene must never
-    /// consume this request. Scene activation for this target is not wired yet.
-    func prepareEarlyMainLaunch(_ containerID: UUID, for id: UUID, expectedSHA256: String) throws {
+    /// Only the embedded early process may consume this request.
+    func prepareEarlyMainLaunch(_ containerID: UUID, for id: UUID, expectedSHA256: String) throws -> UUID {
         guard let sharedRoot else { throw BoxSandbox.failure("当前签名未授权 Box 专属 App Group。") }
         let lease = try sharedAccess(mutating: true)
         defer { withExtendedLifetime(lease) {} }
@@ -149,6 +148,7 @@ actor BoxLibrary {
         _ = try BoxLiveProcess.paths(for: request, root: sharedRoot)
         try BoxLiveProcess.publish(request, root: sharedRoot)
         published = true
+        return requestID
     }
 
     @discardableResult

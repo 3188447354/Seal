@@ -6,12 +6,21 @@ import UIKit
 /// It deliberately does not start UIApplicationMain itself; the selected
 /// Guest's original entry owns its lifecycle. No private dyld hooks, signature
 /// policy changes, or XPC validation modifications.
+#if !BOX_LIVE_PROCESS
 @main
-struct BoxEarlyRunner {
+struct BoxEarlyRunnerMain {
     @MainActor
     static func main() {
+        BoxEarlyRunner.start(requestID: nil)
+    }
+}
+#endif
+
+enum BoxEarlyRunner {
+    @MainActor
+    static func start(requestID: UUID?) -> Never {
         do {
-            try run()
+            try run(requestID: requestID)
         } catch {
             let message = (error as? ImportFailure)?.reason ?? error.localizedDescription
             NSLog("[BoxEarlyRunner] %@", message)
@@ -20,14 +29,17 @@ struct BoxEarlyRunner {
     }
 
     @MainActor
-    private static func run() throws -> Never {
+    private static func run(requestID: UUID?) throws -> Never {
         guard let root = BoxSandbox.root else {
             throw BoxSandbox.failure("早期运行目标没有 Box 专属 App Group 权限。")
         }
         let lease = try BoxRuntimeLease(root: root)
         defer { withExtendedLifetime(lease) {} }
-        let request = try BoxLiveProcess.consume(root: root, preparedMain: true)
+        let request = try BoxLiveProcess.consume(root: root, preparedMain: true, expectedID: requestID)
         defer { BoxLiveProcess.report(root: root, id: request.id, stage: .failed) }
+        guard BoxCanStartGuestMain() != 0 else {
+            throw BoxSandbox.failure("运行进程已经初始化 UIApplication，拒绝重复启动。")
+        }
         let paths = try BoxLiveProcess.paths(for: request, root: root)
         defer { try? FileManager.default.removeItem(at: paths.ipa) }
         let prepared = try BoxPreparedIPA.prepare(paths.ipa, launch: request.runtimeLaunch, preparedMain: true)

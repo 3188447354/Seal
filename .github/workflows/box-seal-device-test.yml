@@ -6,6 +6,8 @@ on:
       - 'Seal/Features/Box/**'
       - 'Tools/BoxRuntimeEngine/**'
       - 'Tools/BoxEarlyRunner/**'
+      - 'Tools/BoxLiveProcess/**'
+      - 'Tools/BoxNativeSceneHost/**'
       - 'Tools/BoxHostChecks/guest-foundation.sh'
       - 'Tools/BoxHostChecks/GuestFoundationChecks.m'
       - 'Tools/BoxHostChecks/ArchiveChecks.swift'
@@ -104,7 +106,7 @@ jobs:
         run: |
           python3 Scripts/generate-box-test-project.py
           xcodegen generate --spec project-box-test.yml
-          for target in Seal BoxProbeScene; do
+          for target in Seal BoxProbeScene BoxLiveProcess; do
             actual="$(xcodebuild -project Seal.xcodeproj -target "$target" -configuration Release -sdk iphoneos -showBuildSettings | awk -F ' = ' '/^[[:space:]]*IPHONEOS_DEPLOYMENT_TARGET = / {print $2; exit}')"
             echo "$target deployment: $actual"
             test "$actual" = 26.2

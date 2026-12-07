@@ -12,7 +12,8 @@ project = once(project, '  Seal:\n    type: application\n    platform: iOS\n    
                '  Seal:\n    type: application\n    platform: iOS\n    deploymentTarget: "26.2"\n')
 project = once(project, '      - target: SealTunnel\n        embed: true\n',
     '      - target: SealTunnel\n        embed: true\n'
-    '      - target: BoxProbeScene\n        embed: true\n')
+    '      - target: BoxProbeScene\n        embed: true\n'
+    '      - target: BoxLiveProcess\n        embed: true\n')
 project = once(project, '          - group.com.mjorb.seal.widgets\n    settings:\n',
     '          - group.com.mjorb.seal.widgets\n          - group.com.mjorb.seal.box\n    settings:\n')
 project = once(project, 'CODE_SIGN_ENTITLEMENTS: Seal/Resources/Seal.entitlements',
@@ -22,6 +23,12 @@ project = once(project, 'CODE_SIGN_ENTITLEMENTS: Seal/Resources/SealEnterprise.e
 project = once(project, '        PRODUCT_NAME: Seal\n',
     '        PRODUCT_NAME: Seal\n        IPHONEOS_DEPLOYMENT_TARGET: "26.2"\n        EX_ENABLE_EXTENSION_POINT_GENERATION: YES\n'
     '        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) BOX_RUNTIME_TEST"\n')
+project = once(project, '      - path: Shared\n      - path: Vendor/StikDebugScripts\n',
+    '      - path: Shared\n      - path: Tools/BoxNativeSceneHost\n      - path: Vendor/StikDebugScripts\n')
+project = once(project, '        EX_ENABLE_EXTENSION_POINT_GENERATION: YES\n',
+    '        EX_ENABLE_EXTENSION_POINT_GENERATION: YES\n'
+    '        CLANG_ENABLE_OBJC_ARC: YES\n'
+    '        SWIFT_OBJC_BRIDGING_HEADER: Tools/BoxNativeSceneHost/BoxGuestSceneBridge.h\n')
 targets = """  BoxProbeScene:
     type: extensionkit-extension
     platform: iOS
@@ -54,6 +61,34 @@ targets = """  BoxProbeScene:
         STRIP_INSTALLED_PRODUCT: NO
         COPY_PHASE_STRIP: NO
         DEPLOYMENT_POSTPROCESSING: NO
+  BoxLiveProcess:
+    type: extensionkit-extension
+    platform: iOS
+    deploymentTarget: "26.2"
+    sources:
+      - path: Tools/BoxEarlyRunner
+      - path: Tools/BoxLiveProcess
+      - path: build/box-test-shared
+    info:
+      path: build/BoxLiveProcessInfo.plist
+      properties:
+        ALTAppGroups:
+          - group.com.mjorb.seal.box
+    dependencies:
+      - package: ZIPFoundation
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.mjorb.seal.BoxLiveProcess
+        IPHONEOS_DEPLOYMENT_TARGET: "26.2"
+        CODE_SIGN_ENTITLEMENTS: Tools/BoxRuntimeEngine/Entitlements/BoxGuest.entitlements
+        APPLICATION_EXTENSION_API_ONLY: NO
+        EX_ENABLE_EXTENSION_POINT_GENERATION: YES
+        CLANG_ENABLE_OBJC_ARC: YES
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) BOX_LIVE_PROCESS"
+        SWIFT_OBJC_BRIDGING_HEADER: Tools/BoxEarlyRunner/BoxEarlyMain.h
+        ENABLE_DEBUG_DYLIB: NO
+        SKIP_INSTALL: YES
   BoxEarlyRunner:
     type: application
     platform: iOS
@@ -80,7 +115,7 @@ shared = root / "build/box-test-shared"
 shared.mkdir(parents=True, exist_ok=True)
 for filename in ("ArchivePathValidator", "ArchiveLimits", "IPAArchivePathPolicy"):
     shutil.copyfile(root / f"Seal/Core/Import/{filename}.swift", shared / f"{filename}.swift")
-for filename in ("BoxArchiveInspection", "BoxLaunchDescriptor", "BoxContainerExchange", "BoxSharedRuntime", "BoxNativeMainImage", "BoxPreparedIPA"):
+for filename in ("BoxArchiveInspection", "BoxLaunchDescriptor", "BoxContainerExchange", "BoxSharedRuntime", "BoxNativeMainImage", "BoxPreparedIPA", "BoxLiveProcessRPC"):
     shutil.copyfile(root / f"Seal/Features/Box/{filename}.swift", shared / f"{filename}.swift")
 source = (root / "Seal/Infrastructure/Signing/SigningWorkspace.swift").read_text()
 marker = "enum IPAPluginMachO {"

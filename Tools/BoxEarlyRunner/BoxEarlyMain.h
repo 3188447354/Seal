@@ -8,4 +8,5 @@ int BoxExecutePreparedMain(const char *path, uint64_t entryOffset, int32_t *resu
 int BoxInstallGuestFoundation(const char *bundlePath, const char *containerPath,
                               const char *bundleID, char *error, size_t errorSize);
 int BoxGuestCFMainBundleMatches(void);
+int BoxCanStartGuestMain(void);
 #endif

@@ -115,3 +115,7 @@ BoxEarlyRunner 在原入口调用前订阅本进程真实 UIKit UIApplication �
 ## ExtensionKit 真实远程 Scene 激活回调
 
 Box 宿主将 EXHostViewController 的实际系统激活/断开 delegate 接入独立连接状态，按请求 ID 重建承载目标，销毁时解除 delegate 和 configuration。连接成功与 Guest 执行状态分别呈现，避免把已发布的启动请求或扩展激活误当普通 IPA 运行成功。此处仅为系统授权的 ExtensionKit 原生模块路径，BoxEarlyRunner 普通主程序的宿主内嵌启动和 UIApplication 远程 Scene 仍未接通。不引入额外应用，不修改系统验证策略。待 CI，保持 IPA 打包暂停。
+
+## BoxLiveProcess 独立进程激活与原生 Scene 实验链路
+
+新增嵌入式非 UI ExtensionFoundation 目标 BoxLiveProcess（并非额外安装的应用），Seal 通过 AppExtensionProcess 创建真实系统扩展进程、NSXPCConnection 只传递单次启动 UUID，消费前后二次核验共享请求；仅按实际 XPC 连接 PID 查找系统进程身份，并调用系统原生 UIApplication Scene hosting controller，交给 Seal 的 UIKit 容器。系统远程控制器承担原生事件派发，未模拟触摸或键盘。Guest 复用 BoxEarlyRunner 真实主入口，拒绝已初始化 UIApplication 的进程。普通原生准备产物使用新扩展实际签名证书。无需伪造 extension point、不禁用 XPC 安全校验、不改变系统 dyld/签名权限。Scene API 非公开，系统可能拒绝；独立进程创建、XPC、原始 Guest 主入口、远程控制器均需实际编译与运行核对，尚不声称成功。保留原 ABI2 路径与 IPA 打包暂停。
