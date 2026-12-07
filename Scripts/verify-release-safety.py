@@ -6826,9 +6826,9 @@ def violations(load=read):
     r137_widget_code = strip_comments(
         load("SealLiveActivity/PairingLiveActivityWidget.swift"))
     r137_show_code_section = section(
-        r137_controller_code, "func showCode(_ code: String)", "func markPaired()")
+        r137_controller_code, "func showCode(_ code: String)", "func markCredentialsSaved()")
     r137_mark_paired_section = section(
-        r137_controller_code, "func markPaired()", "func markFailed()")
+        r137_controller_code, "func markCredentialsSaved()", "func markFailed()")
 
     check("alertConfiguration: Self.codeAlertConfiguration(code)" in r137_show_code_section
           and ".init(state: Self.codeState(code), staleDate: nil)" in r137_show_code_section
@@ -6838,11 +6838,13 @@ def violations(load=read):
           "静默 update 只换紧凑态，用户在设置页看不到码到了；staleDate 或本地计时器"
           "在输码途中收掉活动，用户正输一半岛没了")
 
-    check("alertConfiguration: Self.pairedAlertConfiguration" in r137_mark_paired_section
+    check("alertConfiguration: Self.credentialsSavedAlertConfiguration" in r137_mark_paired_section
+          and 'detail: "返回 Seal 验证连接"' in r137_mark_paired_section
           and "await activityForEnd.update(content, alertConfiguration: alertConfiguration)"
               in r137_controller_code
-          and 'case .paired: return "配对成功"' in r137_widget_code
-          and 'return "配对完成"' not in r137_widget_code,
+          and 'case .paired: return "配对信息已保存"' in r137_widget_code
+          and 'return "配对完成"' not in r137_widget_code
+          and 'return "配对成功"' not in r137_widget_code,
           "R137②: 配对成功必须带 alert 送达终态、岛上文案为「配对成功」 ✗ —— "
           "不带 alert 时完成态只剩紧凑区小绿勾（R134 的老问题换个时点重演）；"
           "文案回退「配对完成」与 MJ 拍板不一致")

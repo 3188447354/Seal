@@ -872,7 +872,22 @@ struct InstalledRecordRecoveryPolicyTests {
 
     @Test
     func recoveredRecordWithoutSourceMarkerDropsOldGuessedAccountOrCertificateCategory() {
-        var record = InstalledRecordRecoveryPolicy.makeRecord(from: makeDraft(), accountID: UUID())
+        let draft = makeDraft()
+        let installed = InstalledRecordRecoveryPolicy.InstalledAppDraft(
+            bundleIdentifier: draft.bundleIdentifier,
+            originalBundleIdentifier: draft.originalBundleIdentifier,
+            teamIdentifier: draft.teamIdentifier,
+            profileUUID: draft.profileUUID,
+            profileName: draft.profileName,
+            profileCreationDate: draft.profileCreationDate,
+            profileExpirationDate: draft.profileExpirationDate,
+            profileBinding: nil,
+            sealManagedMarkerVersion: nil,
+            displayName: draft.displayName,
+            version: "1.0",
+            buildNumber: "1"
+        )
+        var record = InstalledRecordRecoveryPolicy.makeRecord(from: installed, accountID: UUID())
         record.capabilityValidationStatus = "使用导入的描述文件"
         InstalledRecordRecoveryPolicy.restoreSigningSource(
             on: &record, bundleIdentifier: "org.example.no-signing-source-marker", accounts: []
