@@ -46,20 +46,84 @@ struct BoxGuest: Identifiable, Codable, Sendable {
 }
 
 actor BoxLibrary {
+    #if BOX_RUNTIME_TEST
+    static let shared = BoxLibrary(sharedRoot: BoxSandbox.root)
+    #else
     static let shared = BoxLibrary()
-    private let root: URL
+    #endif
+    private var root: URL
+    private let privateRoot: URL
+    private let sharedRoot: URL?
     private let supportedOS: OperatingSystemVersion
     private let files = FileManager.default
 
     init(
         root: URL = URL.applicationSupportDirectory.appending(path: "Box", directoryHint: .isDirectory),
-        supportedOS: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion
+        supportedOS: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion,
+        sharedRoot: URL? = nil
     ) {
         self.root = root
+        self.privateRoot = root
+        self.sharedRoot = sharedRoot
         self.supportedOS = supportedOS
     }
 
+    #if BOX_RUNTIME_TEST
+    private func sharedAccess(mutating: Bool = false) throws -> BoxRuntimeLease? {
+        let marker = privateRoot.appendingPathComponent("SharedStoreMigrated")
+        guard let sharedRoot else {
+            if files.fileExists(atPath: marker.path) {
+                throw BoxSandbox.failure("Box 共享组权限丢失，已停止访问旧数据副本以避免分叉。")
+            }
+            return nil
+        }
+        let lease = try BoxRuntimeLease(root: sharedRoot)
+        let destination = BoxLiveProcess.store(sharedRoot)
+        if !files.fileExists(atPath: destination.path) {
+            guard !files.fileExists(atPath: marker.path) else {
+                throw BoxSandbox.failure("Box 共享数据目录缺失，请恢复备份。")
+            }
+            let temporary = sharedRoot.appendingPathComponent("Migration-" + UUID().uuidString, isDirectory: true)
+            defer { try? files.removeItem(at: temporary) }
+            if files.fileExists(atPath: privateRoot.path) {
+                try files.copyItem(at: privateRoot, to: temporary)
+            } else {
+                try files.createDirectory(at: temporary, withIntermediateDirectories: false)
+            }
+            try files.moveItem(at: temporary, to: destination)
+        }
+        _ = try BoxSandbox.directory(destination)
+        if !files.fileExists(atPath: marker.path) {
+            try files.createDirectory(at: privateRoot, withIntermediateDirectories: true)
+            try Data("1".utf8).write(to: marker, options: .atomic)
+        }
+        root = destination
+        if mutating { try BoxLiveProcess.cancel(root: sharedRoot) }
+        return lease
+    }
+
+    func prepareSharedLaunch(_ containerID: UUID, for id: UUID, expectedSHA256: String) throws {
+        guard let sharedRoot else { throw BoxSandbox.failure("当前签名未授权 Box 专属 App Group。") }
+        let lease = try sharedAccess(mutating: true)
+        defer { withExtendedLifetime(lease) {} }
+        let (guest, launch) = try exchangeLaunch(id, containerID: containerID, expectedSHA256: expectedSHA256)
+        _ = try verifiedOriginal(for: guest)
+        let request = BoxLiveProcess.Request(id: UUID(), createdAt: Date(), launch: launch,
+                                             packageID: guest.package.id, storageID: guest.containerStorageID)
+        _ = try BoxLiveProcess.paths(for: request, root: sharedRoot)
+        try BoxLiveProcess.publish(request, root: sharedRoot)
+    }
+    #endif
+
     func guests() throws -> [BoxGuest] {
+        #if BOX_RUNTIME_TEST
+        let lease = try sharedAccess()
+        defer { withExtendedLifetime(lease) {} }
+        #endif
+        return try guestsUnlocked()
+    }
+
+    private func guestsUnlocked() throws -> [BoxGuest] {
         try open()
         return try files.contentsOfDirectory(at: library, includingPropertiesForKeys: nil).compactMap { url in
             guard let id = UUID(uuidString: url.lastPathComponent) else { return nil }
@@ -72,7 +136,11 @@ actor BoxLibrary {
 
     @discardableResult
     func importIPA(_ source: URL, replacing id: UUID? = nil) throws -> BoxGuest {
-        let guests = try guests()
+        #if BOX_RUNTIME_TEST
+        let lease = try sharedAccess(mutating: true)
+        defer { withExtendedLifetime(lease) {} }
+        #endif
+        let guests = try guestsUnlocked()
         let old = try id.map(read)
         guard source.isFileURL else { throw CocoaError(.fileReadUnsupportedScheme) }
         let transaction = staging.appending(path: UUID().uuidString, directoryHint: .isDirectory)
@@ -142,6 +210,11 @@ actor BoxLibrary {
     }
 
     func icon(for id: UUID, packageID: UUID, customIconID: UUID?) -> Data? {
+        #if BOX_RUNTIME_TEST
+        let lease: BoxRuntimeLease?
+        do { lease = try sharedAccess() } catch { return nil }
+        defer { withExtendedLifetime(lease) {} }
+        #endif
         let folder = directory(id)
         if let customIconID, let data = try? Data(contentsOf: iconURL(customIconID, in: folder)) {
             return data
@@ -150,6 +223,10 @@ actor BoxLibrary {
     }
 
     func setGuestIcon(_ id: UUID, from source: URL?) throws {
+        #if BOX_RUNTIME_TEST
+        let lease = try sharedAccess(mutating: true)
+        defer { withExtendedLifetime(lease) {} }
+        #endif
         var guest = try read(id)
         let folder = directory(id)
         let previous = guest.customIconID
@@ -187,6 +264,10 @@ actor BoxLibrary {
     }
 
     func renameGuest(_ id: UUID, name: String) throws {
+        #if BOX_RUNTIME_TEST
+        let lease = try sharedAccess(mutating: true)
+        defer { withExtendedLifetime(lease) {} }
+        #endif
         var guest = try read(id)
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guest.customName = trimmed.isEmpty ? nil : try validatedName(trimmed)
@@ -194,6 +275,10 @@ actor BoxLibrary {
     }
 
     func plugins(for id: UUID) throws -> [BoxPluginStorage.Record] {
+        #if BOX_RUNTIME_TEST
+        let lease = try sharedAccess()
+        defer { withExtendedLifetime(lease) {} }
+        #endif
         _ = try read(id)
         let store = pluginStore(for: id)
         try store.cleanUnreferencedFiles()
@@ -201,6 +286,10 @@ actor BoxLibrary {
     }
 
     func importPlugin(_ source: URL, for id: UUID) throws {
+        #if BOX_RUNTIME_TEST
+        let lease = try sharedAccess(mutating: true)
+        defer { withExtendedLifetime(lease) {} }
+        #endif
         _ = try read(id)
         let accessing = source.startAccessingSecurityScopedResource()
         defer { if accessing { source.stopAccessingSecurityScopedResource() } }
@@ -208,11 +297,19 @@ actor BoxLibrary {
     }
 
     func setPluginEnabled(_ enabled: Bool, pluginID: UUID, for id: UUID) throws {
+        #if BOX_RUNTIME_TEST
+        let lease = try sharedAccess(mutating: true)
+        defer { withExtendedLifetime(lease) {} }
+        #endif
         _ = try read(id)
         try pluginStore(for: id).setEnabled(enabled, id: pluginID)
     }
 
     func removePlugin(_ pluginID: UUID, for id: UUID) throws {
+        #if BOX_RUNTIME_TEST
+        let lease = try sharedAccess(mutating: true)
+        defer { withExtendedLifetime(lease) {} }
+        #endif
         _ = try read(id)
         try pluginStore(for: id).remove(pluginID)
     }
@@ -223,11 +320,19 @@ actor BoxLibrary {
     }
 
     func originalIPA(for id: UUID) throws -> URL {
+        #if BOX_RUNTIME_TEST
+        let lease = try sharedAccess()
+        defer { withExtendedLifetime(lease) {} }
+        #endif
         let guest = try read(id)
         return packageURL(guest.package.id, in: directory(id))
     }
 
     func exportIPA(for id: UUID, expectedSHA256: String? = nil) throws -> URL {
+        #if BOX_RUNTIME_TEST
+        let lease = try sharedAccess()
+        defer { withExtendedLifetime(lease) {} }
+        #endif
         let guest = try read(id)
         if let expectedSHA256, guest.package.sha256 != expectedSHA256 {
             throw failure("所选 IPA 版本已变化，请重新打开运行入口。", code: "SEAL-BOX-008")
@@ -252,6 +357,10 @@ actor BoxLibrary {
     /// Runs the real, non-executing preparation stage and removes the transient app.
     /// No launch, JIT or entitlement claim is made by a successful preparation.
     func validateRuntimePreparation(for id: UUID) throws -> BoxArchiveInspection.PreparationReport {
+        #if BOX_RUNTIME_TEST
+        let lease = try sharedAccess()
+        defer { withExtendedLifetime(lease) {} }
+        #endif
         let guest = try read(id)
         _ = try checkedContainer(guest.selectedContainerID, in: guest)
         let source = try verifiedOriginal(for: guest)
@@ -277,6 +386,10 @@ actor BoxLibrary {
     }
 
     func rollbackPackage(for id: UUID) throws {
+        #if BOX_RUNTIME_TEST
+        let lease = try sharedAccess(mutating: true)
+        defer { withExtendedLifetime(lease) {} }
+        #endif
         var guest = try read(id)
         guard let previous = guest.previousPackage else { throw CocoaError(.fileNoSuchFile) }
         let candidate = packageURL(previous.id, in: directory(id))
@@ -302,6 +415,10 @@ actor BoxLibrary {
     }
 
     func addContainer(for id: UUID, name: String, cloning sourceID: UUID? = nil) throws {
+        #if BOX_RUNTIME_TEST
+        let lease = try sharedAccess(mutating: true)
+        defer { withExtendedLifetime(lease) {} }
+        #endif
         var guest = try read(id)
         let container = BoxGuest.Container(id: UUID(), name: try validatedName(name))
         let folder = directory(id)
@@ -322,6 +439,10 @@ actor BoxLibrary {
     }
 
     func selectContainer(_ containerID: UUID, for id: UUID) throws {
+        #if BOX_RUNTIME_TEST
+        let lease = try sharedAccess(mutating: true)
+        defer { withExtendedLifetime(lease) {} }
+        #endif
         var guest = try read(id)
         guard guest.containers.contains(where: { $0.id == containerID }) else { throw CocoaError(.fileNoSuchFile) }
         guest.selectedContainerID = containerID
@@ -329,6 +450,10 @@ actor BoxLibrary {
     }
 
     func renameContainer(_ containerID: UUID, for id: UUID, name: String) throws {
+        #if BOX_RUNTIME_TEST
+        let lease = try sharedAccess(mutating: true)
+        defer { withExtendedLifetime(lease) {} }
+        #endif
         var guest = try read(id)
         guard let index = guest.containers.firstIndex(where: { $0.id == containerID }) else {
             throw CocoaError(.fileNoSuchFile)
@@ -338,6 +463,10 @@ actor BoxLibrary {
     }
 
     func removeContainer(_ containerID: UUID, for id: UUID) throws {
+        #if BOX_RUNTIME_TEST
+        let lease = try sharedAccess(mutating: true)
+        defer { withExtendedLifetime(lease) {} }
+        #endif
         var guest = try read(id)
         guard guest.selectedContainerID != containerID,
               guest.containers.contains(where: { $0.id == containerID }) else {
@@ -349,6 +478,10 @@ actor BoxLibrary {
     }
 
     func containerSizes(for id: UUID) throws -> [UUID: Int64] {
+        #if BOX_RUNTIME_TEST
+        let lease = try sharedAccess()
+        defer { withExtendedLifetime(lease) {} }
+        #endif
         let guest = try read(id)
         let keys: Set<URLResourceKey> = [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
         var sizes: [UUID: Int64] = [:]
@@ -373,6 +506,10 @@ actor BoxLibrary {
     }
 
     func clearContainerCaches(_ containerID: UUID, for id: UUID) throws {
+        #if BOX_RUNTIME_TEST
+        let lease = try sharedAccess(mutating: true)
+        defer { withExtendedLifetime(lease) {} }
+        #endif
         let source = try checkedContainer(containerID, in: read(id)).resolvingSymlinksInPath()
         for path in ["Library/Caches", "tmp"] {
             let cache = source.appendingPathComponent(path, isDirectory: true)
@@ -396,6 +533,10 @@ actor BoxLibrary {
     }
 
     func exportContainerForRuntime(_ containerID: UUID, for id: UUID, expectedSHA256: String) throws -> URL {
+        #if BOX_RUNTIME_TEST
+        let lease = try sharedAccess()
+        defer { withExtendedLifetime(lease) {} }
+        #endif
         let (guest, launch) = try exchangeLaunch(id, containerID: containerID, expectedSHA256: expectedSHA256)
         let folder = files.temporaryDirectory.appending(path: "BoxExchange-\(UUID())", directoryHint: .isDirectory)
         try files.createDirectory(at: folder, withIntermediateDirectories: false)
@@ -410,6 +551,10 @@ actor BoxLibrary {
     }
 
     func importContainerFromRuntime(_ containerID: UUID, for id: UUID, expectedSHA256: String, source: URL) throws {
+        #if BOX_RUNTIME_TEST
+        let lease = try sharedAccess(mutating: true)
+        defer { withExtendedLifetime(lease) {} }
+        #endif
         let (guest, launch) = try exchangeLaunch(id, containerID: containerID, expectedSHA256: expectedSHA256)
         let target = try checkedContainer(containerID, in: guest)
         let transaction = staging.appending(path: UUID().uuidString, directoryHint: .isDirectory)
@@ -432,6 +577,10 @@ actor BoxLibrary {
     }
 
     func backupContainer(_ containerID: UUID, for id: UUID) throws -> URL {
+        #if BOX_RUNTIME_TEST
+        let lease = try sharedAccess()
+        defer { withExtendedLifetime(lease) {} }
+        #endif
         let guest = try read(id)
         let source = try checkedContainer(containerID, in: guest)
         let export = files.temporaryDirectory.appending(path: "BoxBackup-\(UUID())", directoryHint: .isDirectory)
@@ -486,6 +635,10 @@ actor BoxLibrary {
     }
 
     func restoreContainer(_ containerID: UUID, for id: UUID, from source: URL) throws {
+        #if BOX_RUNTIME_TEST
+        let lease = try sharedAccess(mutating: true)
+        defer { withExtendedLifetime(lease) {} }
+        #endif
         let guest = try read(id)
         let target = try checkedContainer(containerID, in: guest)
         let transaction = staging.appending(path: UUID().uuidString, directoryHint: .isDirectory)
@@ -559,6 +712,10 @@ actor BoxLibrary {
     }
 
     func removeGuest(_ id: UUID) throws {
+        #if BOX_RUNTIME_TEST
+        let lease = try sharedAccess(mutating: true)
+        defer { withExtendedLifetime(lease) {} }
+        #endif
         _ = try read(id)
         let retired = staging.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try files.moveItem(at: directory(id), to: retired)
