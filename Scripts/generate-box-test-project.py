@@ -54,13 +54,32 @@ targets = """  BoxProbeScene:
         STRIP_INSTALLED_PRODUCT: NO
         COPY_PHASE_STRIP: NO
         DEPLOYMENT_POSTPROCESSING: NO
+  BoxEarlyRunner:
+    type: application
+    platform: iOS
+    deploymentTarget: "26.2"
+    sources:
+      - path: Tools/BoxEarlyRunner
+      - path: build/box-test-shared
+    dependencies:
+      - package: ZIPFoundation
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.mjorb.seal.BoxEarlyRunner
+        IPHONEOS_DEPLOYMENT_TARGET: "26.2"
+        CODE_SIGN_ENTITLEMENTS: Tools/BoxRuntimeEngine/Entitlements/BoxGuest.entitlements
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_OBJC_BRIDGING_HEADER: Tools/BoxEarlyRunner/BoxEarlyMain.h
+        ENABLE_DEBUG_DYLIB: NO
+        SKIP_INSTALL: YES
+        TARGETED_DEVICE_FAMILY: "1,2"
 """
 # Only the test extension receives these production read-only validators.
 shared = root / "build/box-test-shared"
 shared.mkdir(parents=True, exist_ok=True)
 for filename in ("ArchivePathValidator", "ArchiveLimits", "IPAArchivePathPolicy"):
     shutil.copyfile(root / f"Seal/Core/Import/{filename}.swift", shared / f"{filename}.swift")
-for filename in ("BoxArchiveInspection", "BoxLaunchDescriptor", "BoxContainerExchange", "BoxSharedRuntime", "BoxNativeMainImage"):
+for filename in ("BoxArchiveInspection", "BoxLaunchDescriptor", "BoxContainerExchange", "BoxSharedRuntime", "BoxNativeMainImage", "BoxPreparedIPA"):
     shutil.copyfile(root / f"Seal/Features/Box/{filename}.swift", shared / f"{filename}.swift")
 source = (root / "Seal/Infrastructure/Signing/SigningWorkspace.swift").read_text()
 marker = "enum IPAPluginMachO {"
@@ -80,6 +99,6 @@ enum IPAPluginEdit {
     }
 }
 """)
-project = once(project, "\nschemes:\n", "\n" + targets.rstrip() + "\nschemes:\n")
+project = once(project, "\nschemes:\n", "\n" + targets.rstrip() + "\nschemes:\n  BoxEarlyRunner:\n    build:\n      targets:\n        BoxEarlyRunner: all\n")
 (root / "project-box-test.yml").write_text(project)
 print("Generated opt-in isolated interpreter project; no probe fixture frameworks")

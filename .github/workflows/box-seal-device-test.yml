@@ -5,6 +5,8 @@ on:
     paths:
       - 'Seal/Features/Box/**'
       - 'Tools/BoxRuntimeEngine/**'
+      - 'Tools/BoxEarlyRunner/**'
+      - 'Tools/BoxHostChecks/ArchiveChecks.swift'
       - 'Tools/BoxHostChecks/native-main-image.sh'
       - 'Tools/BoxHostChecks/NativeMainImageChecks.swift'
       - 'Scripts/generate-box-test-project.py'
@@ -101,6 +103,12 @@ jobs:
             echo "$target deployment: $actual"
             test "$actual" = 26.2
           done
+      - name: Compile independent early Guest executable
+        run: |
+          set -o pipefail
+          xcodebuild -project Seal.xcodeproj -scheme BoxEarlyRunner -configuration Release \
+            -destination 'generic/platform=iOS' -derivedDataPath build/box-early-derived \
+            CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build/box-ci-environment/early-runner.log
       - name: Compile Seal Box without IPA packaging
         run: |
           set -o pipefail

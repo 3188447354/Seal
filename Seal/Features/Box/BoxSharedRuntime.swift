@@ -64,6 +64,7 @@ enum BoxLiveProcess {
         let storageID: UUID?
         var signedSHA256: String? = nil
         var pluginIDs: [UUID]? = nil
+        var preparedMain: Bool? = nil
 
         var runtimeLaunch: BoxLaunchDescriptor {
             BoxLaunchDescriptor(guestID: launch.guestID, containerID: launch.containerID,
@@ -82,7 +83,8 @@ enum BoxLiveProcess {
     private static func validatePlugins(_ request: Request) throws {
         let ids = request.pluginIDs ?? []
         guard ids.count <= 64, Set(ids).count == ids.count,
-              ids.isEmpty || request.signedSHA256 != nil else {
+              ids.isEmpty || request.signedSHA256 != nil,
+              request.preparedMain != true || (request.signedSHA256 != nil && ids.isEmpty) else {
             throw BoxSandbox.failure("Box 插件运行清单无效。")
         }
     }
@@ -110,7 +112,7 @@ enum BoxLiveProcess {
         }
     }
 
-    static func consume(root: URL) throws -> Request {
+    static func consume(root: URL, preparedMain: Bool = false) throws -> Request {
         let url = try BoxSandbox.regular(pending(root))
         let attributes = try url.resourceValues(forKeys: [.fileSizeKey])
         guard let size = attributes.fileSize, (1...8192).contains(size) else {
@@ -122,6 +124,9 @@ enum BoxLiveProcess {
         _ = try request.launch.encoded()
         _ = try request.runtimeLaunch.encoded()
         try validatePlugins(request)
+        guard (request.preparedMain == true) == preparedMain else {
+            throw BoxSandbox.failure("启动请求需要对应的独立运行目标。")
+        }
         try FileManager.default.removeItem(at: url)
         return request
     }

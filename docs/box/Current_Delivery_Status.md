@@ -95,3 +95,7 @@ CI 增加 Xcode 实际生成的 arm64 iOS executable 转换回读、原始代码
 ## BoxTweakLoader：原生 ABI 2 插件实际加载
 
 启用的插件按管理清单顺序重新核对大小、SHA-256、Mach-O 兼容性，复制到宿主私有重签工作区 Frameworks 下的 UUID 文件名，原 IPA 和插件文件不变。CodeSignKit 重签并逐个验证，归档回读再次核对签名条目及签名后字节。共享请求携带明确插件 UUID 清单，独立扩展验证对应映像后在 Guest 模块加载完成、界面入口执行前调用正常 dyld；句柄保留至进程结束，失败不重试。不重签的共享启动若启用插件则明确拒绝，禁用插件不参与。仅支持可信 ABI 2 模块和兼容依赖布局的 dylib，不等同普通 IPA 的通用 TweakLoader。IPA 打包暂停保持不变；待 CI 和真机验证。
+
+## 独立早期原生主入口（编译目标）
+
+新增 BoxEarlyRunner 独立 iOS application 编译目标（不嵌入 Seal、不生成 IPA），从真实 main 消费专用已重签请求，校验哈希、主程序入口和容器，设置 HOME/CFFIXED_USER_HOME/TMPDIR，调用系统 dlopen 后按实际 dyld image 路径、可执行节和 dladdr 验证原 LC_MAIN 地址，再调用 Guest main；不自行启动 UIKit、不修改系统 dyld 或签名策略。Seal 宿主提供 prepareEarlyMainLaunch 接口，普通 ExtensionKit 不消费早期请求；尚未接入启动 UI 或独立进程的真实激活、远程 Scene。环境变量不保证系统 NSHomeDirectory/NSBundle/CFBundle/UserDefaults 的重定向，权限和签名仍须真实设备验证。CI 编译独立目标，不代表已运行。保持 IPA 打包暂停。
