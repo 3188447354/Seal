@@ -61,7 +61,7 @@ struct BoxNativeRuntimeHost: View {
                 Button("导出 IPA 到文件") { exportSelectedGuest() }
                     .sealPrimaryAction(cornerRadius: 14)
                     .disabled(busy)
-                Text("在独立运行进程中选择导出的文件并粘贴哈希。解释器执行真实 ARM64 指令，支持部分包内动态链接和受控 C 接口。未实现的系统库、Objective-C/Swift 运行时及 UIKit/SwiftUI 界面会明确拒绝。")
+                Text("在独立运行进程中选择导出的文件并粘贴哈希。解释器执行真实 ARM64 指令，支持部分包内动态链接和受控 C 接口。支持部分 Foundation Objective-C 消息调用；Guest 自定义类、Swift Runtime 及 UIKit/SwiftUI 界面尚未接入。")
                     .font(.caption).foregroundStyle(.secondary)
                 if embeddedBundleID != nil, let identities = monitor?.identities,
                    identities.count == 1, let identity = identities.first {

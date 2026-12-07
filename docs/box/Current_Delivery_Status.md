@@ -49,3 +49,7 @@ GitHub Actions 47748178295 的 device-test job 146394683047 没有分配 runner�
 ## Guest 初始化及专用堆
 
 接入真实 S_MOD_INIT_FUNC_POINTERS / S_INIT_FUNC_OFFSETS 初始化入口，按依赖顺序执行，拒绝循环依赖、跨映像初始化跳转及非法指针。所有初始化与 LC_MAIN 共用 1 秒运行预算；新增 guest 专用 8 MiB 堆、malloc/calloc/free/realloc/malloc_size，受控 C 桥接不泄露宿主内存指针；启动参数只含 guest 自身 argv[0]、空环境。未实现终止函数、TLS、ObjC/Swift 元数据或 UIKit/SwiftUI；不能用于通用普通 IPA。上一提交 2f4b11c 的实际云端 IPA 构建成功 (run 47754959142)，此新提交仍需独立编译、签名和真机验证。
+
+## Objective-C 受限原生桥接
+
+新增 BoxObjCBridge.m，调用实际系统 objc_lookUpClass、sel_registerName 和 Foundation 的类型化 Objective-C 消息；支持 NSString、NSNumber、NSArray、NSMutableArray 的限定接口、系统类符号绑定、普通 objc_msgSend 与明确支持的 selector stubs。Guest 只见不透明 token，原生对象由每次运行的 ARC 对象表持有；ARC retain/release 类入口仅提供运行期保活语义，不等同完整 Objective-C 引用计数。支持重定位后的 selector 字符串引用，不注册自定义类、category、常量 NSString、Block 或 Swift 元数据。仍不支持普通 UIKit/SwiftUI IPA，未进行 Xcode 编译和真机验收。保留原生产发布门。

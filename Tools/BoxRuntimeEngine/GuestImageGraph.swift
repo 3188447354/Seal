@@ -35,6 +35,10 @@ enum GuestImageGraph {
             "/usr/lib/libSystem.B.dylib", "/usr/lib/libSystem.dylib",
             "/usr/lib/system/libsystem_c.dylib", "/usr/lib/system/libsystem_platform.dylib"
         ]
+        let objcNames: Set<String> = [
+            "/usr/lib/libobjc.A.dylib", "/usr/lib/libobjc.dylib",
+            "/System/Library/Frameworks/Foundation.framework/Foundation"
+        ]
         func inside(_ url: URL) -> Bool {
             url.standardizedFileURL.path.hasPrefix(rootPath + "/")
         }
@@ -61,6 +65,7 @@ enum GuestImageGraph {
                 guard let name = IPAPluginMachO.libraryPath(command) else { continue }
                 let weak = IPAPluginMachO.requiredLibraryPath(command) == nil
                 if systemNames.contains(name) { targets.append(-1); continue }
+                if objcNames.contains(name) { targets.append(-3); continue }
                 let candidates: [URL]
                 if name.hasPrefix("@rpath/") {
                     let tail = String(name.dropFirst("@rpath/".count))

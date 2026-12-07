@@ -1,4 +1,5 @@
 #include "BoxInterpreter.h"
+#include "BoxObjCBridge.h"
 #include <unicorn/unicorn.h>
 #include <unicorn/arm64.h>
 #include <mach-o/loader.h>
@@ -69,6 +70,7 @@ typedef struct {
     HeapBlock heap[MAX_HEAP_BLOCKS];
     size_t heapCount;
     uint64_t heapUsed;
+    void *objc;
 } VM;
 static int fail(VM *v, const char *fmt, ...) {
     va_list a; va_start(a,fmt); vsnprintf(v->error,v->cap,fmt,a); va_end(a);
@@ -157,8 +159,18 @@ static int parse(VM *v,Image *im,size_t index) {
                         PFAIL("Invalid initialization section");
                     im->initializers[im->initializerCount++]=(InitSection){sec.addr,sec.size,width};
                 }
-                if(!strncmp(sec.sectname,"__objc_",7)||!strncmp(sec.sectname,"__swift5_",9))
-                    PFAIL("Objective-C/Swift metadata registration not implemented");
+                if(!strncmp(sec.sectname,"__swift5_",9))
+                    PFAIL("Swift metadata registration not implemented");
+                if(!strncmp(sec.sectname,"__objc_",7)&&
+                   strncmp(sec.sectname,"__objc_selrefs",16)&&
+                   strncmp(sec.sectname,"__objc_classrefs",16)&&
+                   strncmp(sec.sectname,"__objc_methname",16)&&
+                   strncmp(sec.sectname,"__objc_classname",16)&&
+                   strncmp(sec.sectname,"__objc_methtype",16)&&
+                   strncmp(sec.sectname,"__objc_imageinfo",16))
+                    PFAIL("Guest Objective-C class/category metadata unsupported");
+                if(!strncmp(sec.sectname,"__cfstring",16))
+                    PFAIL("Guest constant NSString objects unsupported");
             }
         }else if(cmd==LC_MAIN){
             struct entry_point_command m;
@@ -283,7 +295,14 @@ static int lookup_export(Image *im,const char *name,uint64_t *out){
     }return 0;
 }
 static const char *bridgeNames[]={"_strlen","_memcpy","_memmove","_memset","_memcmp",
-    "_malloc","_calloc","_free","_realloc","_malloc_size"};
+    "_malloc","_calloc","_free","_realloc","_malloc_size",
+    "_objc_getClass","_objc_lookUpClass","_sel_registerName","_sel_getUid","_objc_msgSend",
+    "_objc_retain","_objc_release","_objc_retainAutoreleasedReturnValue",
+    "_objc_autoreleaseReturnValue","_objc_autorelease","_objc_claimAutoreleasedReturnValue",
+    "_objc_msgSend$stringWithUTF8String:","_objc_msgSend$length","_objc_msgSend$isEqualToString:",
+    "_objc_msgSend$numberWithInteger:","_objc_msgSend$numberWithBool:","_objc_msgSend$integerValue",
+    "_objc_msgSend$boolValue","_objc_msgSend$array","_objc_msgSend$count",
+    "_objc_msgSend$addObject:","_objc_msgSend$objectAtIndex:"};
 #define BRIDGE_COUNT (sizeof bridgeNames/sizeof bridgeNames[0])
 static int resolve(VM *v,Image *im,int64_t ordinal,const char *name,int weak,uint64_t *out){
     if(ordinal==0){if(lookup_export(im,name,out))return 1;}
@@ -292,9 +311,14 @@ static int resolve(VM *v,Image *im,int64_t ordinal,const char *name,int weak,uin
         int32_t target=im->input->dependencies[ordinal-1];
         if(target>=0&&(size_t)target<v->count){
             if(lookup_export(&v->images[target],name,out))return 1;
-        }else if(target==-1){
-            for(size_t i=0;i<BRIDGE_COUNT;i++)if(!strcmp(name,bridgeNames[i])){
+        }else if(target==-1||target==-3){
+            size_t first=target==-1?0:10,last=target==-1?10:BRIDGE_COUNT;
+            for(size_t i=first;i<last;i++)if(!strcmp(name,bridgeNames[i])){
                 *out=BRIDGE+4*i;return 1;
+            }
+            if(target==-3&&!strncmp(name,"_OBJC_CLASS_$_",14)){
+                uint64_t token=BoxObjCClass(name+14);
+                if(token){*out=token;return 1;}
             }
         }else if(target==-2&&weak){*out=0;return 1;}
     }else return fail(v,"Unsupported library ordinal %lld",(long long)ordinal);
@@ -610,6 +634,49 @@ static int heap_bridge(VM *v,unsigned id,uint64_t a,uint64_t b,uint64_t *out){
 static void interrupt(uc_engine *uc,uint32_t number,void *context){
     (void)number;VM *v=context;v->interrupted=1;uc_emu_stop(uc);
 }
+static int guest_string(VM *v,uint64_t addr,char *buf,size_t cap){
+    if(!addr)return fail(v,"Null Guest string");
+    for(size_t i=0;i<cap;i++){
+        if(addr>UINT64_MAX-i||++v->bridgeBytes>4*MAX_BRIDGE_BYTES||
+           !guest_access(v,addr+i,1,0))return fail(v,"Invalid Guest string buffer");
+        U(uc_mem_read(v->uc,addr+i,buf+i,1));
+        if(!buf[i])return 1;
+    }
+    return fail(v,"Guest string exceeds bridge limit");
+}
+static int objc_bridge(VM *v,unsigned id,uint64_t a,uint64_t b,uint64_t n,uint64_t *out){
+    char str[4096];*out=0;
+    if(id<=13){
+        if(!guest_string(v,a,str,sizeof str))return 0;
+        *out=id<=11?BoxObjCClass(str):BoxObjCSelector(str);
+        return 1;
+    }
+    if(id>=15&&id<=20){
+        // Scoped ownership: bridge objects are retained until VM teardown.
+        // No raw host pointer or guest ARC deallocation crosses the boundary.
+        if(!BoxObjCValidObject(v->objc,a))return fail(v,"Invalid Objective-C object token");
+        *out=id==16?0:a;return 1;
+    }
+    uint64_t sel=b;
+    if(id>=21){
+        const char *stub=bridgeNames[id]+strlen("_objc_msgSend$");
+        sel=BoxObjCSelector(stub);
+        // x2 already holds the first explicit Objective-C argument.
+    }else if(!BoxObjCSelectorName(sel)){
+        if(!guest_string(v,b,str,sizeof str))return 0;
+        sel=BoxObjCSelector(str);
+    }
+    const char *name=BoxObjCSelectorName(sel);
+    if(!name)return fail(v,"Unsupported Objective-C selector");
+    const char *input=NULL;
+    if(a&&!strcmp(name,"stringWithUTF8String:")){
+        if(!guest_string(v,n,str,sizeof str))return 0;
+        input=str;
+    }
+    if(!BoxObjCDispatch(v->objc,a,sel,n,input,out))
+        return fail(v,"Unsupported Objective-C receiver/message: %.120s",name);
+    return 1;
+}
 static void bridge_call(uc_engine *uc,uint64_t address,uint32_t size,void *context){
     (void)size;VM *v=context;uint64_t a=0,b=0,n=0,result=0;
     unsigned id=(unsigned)((address-BRIDGE)/4);
@@ -618,7 +685,9 @@ static void bridge_call(uc_engine *uc,uint64_t address,uint32_t size,void *conte
         fail(v,"Invalid or excessive bridge calls");goto stop;
     }
     B(uc_reg_read(uc,UC_ARM64_REG_X0,&a));B(uc_reg_read(uc,UC_ARM64_REG_X1,&b));B(uc_reg_read(uc,UC_ARM64_REG_X2,&n));
-    if(id>=5){
+    if(id>=10){
+        if(!objc_bridge(v,id,a,b,n,&result))goto stop;
+    }else if(id>=5){
         if(!heap_bridge(v,id,a,b,&result))goto stop;
     }else if(id==0){
         for(n=0;n<MAX_BRIDGE_BYTES;n++){
@@ -759,8 +828,10 @@ int BoxInterpretImages(const BoxImageInput *images,size_t count,uint64_t *value,
             free(v.images);snprintf(error,cap,"Invalid image input");return -1;
         }
     }
-    int success=execute(&v,value);
+    v.objc=BoxObjCCreate();
+    int success=v.objc?execute(&v,value):fail(&v,"Objective-C context allocation failed");
     if(v.uc)uc_close(v.uc);
+    BoxObjCDestroy(v.objc);
     for(size_t i=0;i<count;i++){if(v.images[i].fd>=0)close(v.images[i].fd);free(v.images[i].exports);}
     free(v.images);
     if(success)error[0]=0;

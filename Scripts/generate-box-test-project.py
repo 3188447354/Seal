@@ -30,6 +30,7 @@ targets = """  BoxProbeScene:
         PRODUCT_BUNDLE_IDENTIFIER: com.mjorb.seal.BoxProbeScene
         IPHONEOS_DEPLOYMENT_TARGET: "26.2"
         APPLICATION_EXTENSION_API_ONLY: YES
+        CLANG_ENABLE_OBJC_ARC: YES
         EX_ENABLE_EXTENSION_POINT_GENERATION: YES
         GENERATE_INFOPLIST_FILE: YES
         SWIFT_OBJC_BRIDGING_HEADER: Tools/BoxRuntimeEngine/BoxInterpreter.h
