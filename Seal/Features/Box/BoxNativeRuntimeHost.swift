@@ -29,6 +29,7 @@ struct BoxNativeRuntimeHost: View {
     @State private var returnContainerID: UUID?
     @State private var sharedLaunch = false
     @State private var sharedRequestID: UUID?
+    @State private var remoteConnection = BoxRemoteConnection.waiting
 
     init(selectedGuest: BoxGuest) {
         self.selectedGuest = selectedGuest
@@ -118,7 +119,11 @@ struct BoxNativeRuntimeHost: View {
                 if embeddedBundleID != nil, let identities = monitor?.identities,
                    identities.count == 1, let identity = identities.first {
                     if sharedLaunch || BoxSandbox.root == nil {
-                        BoxNativeExtensionScene(identity: identity).frame(maxHeight: .infinity)
+                        BoxNativeExtensionScene(identity: identity, connection: $remoteConnection)
+                            .id(sharedRequestID)
+                            .frame(maxHeight: .infinity)
+                        Text(remoteConnection.label)
+                            .font(.caption).foregroundStyle(.secondary)
                     } else {
                         Text("请选择容器后运行。").font(.caption).foregroundStyle(.secondary)
                     }
@@ -194,6 +199,7 @@ struct BoxNativeRuntimeHost: View {
             do {
                 let requestID = try await BoxLibrary.shared.prepareSharedLaunch(id, for: selectedGuest.id,
                     expectedSHA256: selectedGuest.package.sha256, resign: resign)
+                remoteConnection = .waiting
                 sharedRequestID = requestID
                 sharedLaunch = true
                 result = "已提交运行请求，等待独立扩展启动。"
@@ -258,13 +264,82 @@ struct BoxNativeRuntimeHost: View {
     }
 }
 
+private enum BoxRemoteConnection: Equatable {
+    case waiting
+    case connected
+    case disconnected
+    case failed(String)
+
+    var label: String {
+        switch self {
+        case .waiting: "正在请求系统激活 Box 远程扩展"
+        case .connected: "系统已激活扩展并连接远程 Scene（不代表普通 IPA 已运行）"
+        case .disconnected: "系统已断开远程 Scene"
+        case .failed(let message): "远程 Scene 连接失败：" + message
+        }
+    }
+}
+
+/// Real ExtensionKit activation and remote Scene lifetime for the supported
+/// module route. This does not start a second UIApplication or attach a
+/// standalone BoxEarlyRunner application to the host.
 private struct BoxNativeExtensionScene: UIViewControllerRepresentable {
     let identity: AppExtensionIdentity
+    @Binding var connection: BoxRemoteConnection
+
+    @MainActor
+    final class Coordinator: NSObject, EXHostViewControllerDelegate {
+        var connection: Binding<BoxRemoteConnection>
+        private var attached = true
+
+        init(connection: Binding<BoxRemoteConnection>) {
+            self.connection = connection
+        }
+
+        func hostViewControllerDidActivate(_ viewController: EXHostViewController) {
+            publish(.connected)
+        }
+
+        func hostViewControllerWillDeactivate(_ viewController: EXHostViewController, error: (any Error)?) {
+            if let error {
+                publish(.failed(error.localizedDescription))
+            } else {
+                publish(.disconnected)
+            }
+        }
+
+        private func publish(_ next: BoxRemoteConnection) {
+            // Avoid mutating SwiftUI state synchronously during creation.
+            Task { @MainActor [weak self] in
+                guard let self, self.attached else { return }
+                self.connection.wrappedValue = next
+            }
+        }
+
+        func detach() {
+            attached = false
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(connection: $connection)
+    }
+
     func makeUIViewController(context: Context) -> EXHostViewController {
         let controller = EXHostViewController()
+        controller.delegate = context.coordinator
         controller.configuration = .init(appExtension: identity, sceneID: "box-probe")
         return controller
     }
-    func updateUIViewController(_ controller: EXHostViewController, context: Context) {}
+
+    func updateUIViewController(_ controller: EXHostViewController, context: Context) {
+        context.coordinator.connection = $connection
+    }
+
+    static func dismantleUIViewController(_ controller: EXHostViewController, coordinator: Coordinator) {
+        coordinator.detach()
+        controller.delegate = nil
+        controller.configuration = nil
+    }
 }
 #endif

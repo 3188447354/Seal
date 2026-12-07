@@ -111,3 +111,7 @@ CI 增加 Xcode 实际生成的 arm64 iOS executable 转换回读、原始代码
 ## 早期 Guest 生命周期观察与偏好文件兼容
 
 BoxEarlyRunner 在原入口调用前订阅本进程真实 UIKit UIApplication 启动、活跃、后台、前台及 UIWindow 可见通知，将对应状态写入匹配请求的诊断记录；不创建第二个 UIApplication，不等同远程 Scene 激活或输入转发。标准偏好优先使用安全 Bundle ID 对应的 Library/Preferences/<bundle-id>.plist；旧 SealBoxStandardDefaults.plist 仅在原域不存在时迁移，保留旧文件，已有原域优先。新增迁移、旧值删除后重启及原域优先的 macOS Foundation 检查。CFPreferences 直接调用、CFBundle 主身份、Seal 内嵌普通 Guest 进程激活、远程 Scene 仍未实现，待真机验收。
+
+## ExtensionKit 真实远程 Scene 激活回调
+
+Box 宿主将 EXHostViewController 的实际系统激活/断开 delegate 接入独立连接状态，按请求 ID 重建承载目标，销毁时解除 delegate 和 configuration。连接成功与 Guest 执行状态分别呈现，避免把已发布的启动请求或扩展激活误当普通 IPA 运行成功。此处仅为系统授权的 ExtensionKit 原生模块路径，BoxEarlyRunner 普通主程序的宿主内嵌启动和 UIApplication 远程 Scene 仍未接通。不引入额外应用，不修改系统验证策略。待 CI，保持 IPA 打包暂停。
