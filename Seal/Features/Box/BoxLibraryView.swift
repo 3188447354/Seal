@@ -16,6 +16,9 @@ struct BoxLibraryView: View {
     @State private var busy = false
     @State private var failure: String?
     @State private var loading = true
+    @State private var loadFailed = false
+    @ScaledMetric(relativeTo: .largeTitle) private var sealTitleSize = 38
+    @Environment(\.colorScheme) private var colorScheme
 
     private let library = BoxLibrary.shared
 
@@ -27,41 +30,53 @@ struct BoxLibraryView: View {
     }
 
     var body: some View {
-        List {
-            if loading {
-                ProgressView()
-            } else if guests.isEmpty {
-                Button("导入 IPA") { chooseIPA() }
-            } else if filteredGuests.isEmpty {
-                Text("没有匹配的应用").foregroundStyle(Color.sealTextSecondary)
-            } else {
-                Section("容器应用") {
-                    ForEach(filteredGuests) { guest in
-                        guestRow(guest)
+        VStack(alignment: .leading, spacing: 18) {
+            SealRootPageHeader(
+                title: "Box", titleSize: sealTitleSize,
+                buttonLabel: "导入应用", buttonIdentifier: "box-import-toolbar-button",
+                isButtonEnabled: !busy,
+                action: { chooseIPA() }
+            )
+            searchField
+            ScrollView(showsIndicators: false) {
+                VStack(alignment: .leading, spacing: SealLayout.appListSectionSpacing) {
+                    HStack {
+                        Text("容器应用")
+                            .font(.system(size: 22, weight: .semibold))
+                            .foregroundStyle(.primary)
+                            .accessibilityAddTraits(.isHeader)
+                        Spacer(minLength: 12)
+                        Text("\(filteredGuests.count) 个")
+                            .font(.subheadline)
+                            .foregroundStyle(Color.sealTextSecondary)
                     }
+                    .frame(height: SealLayout.appListHeaderHeight)
+                    if busy {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small)
+                            Text("正在处理应用")
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(Color.sealTextSecondary)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(14)
+                        .sealListCard(cornerRadius: SealLayout.appListCardRadius)
+                    }
+                    guestList
                 }
+                .padding(.bottom, 30)
             }
+            .refreshable { await reloadGuests() }
+            .scrollDismissesKeyboard(.interactively)
         }
-        .navigationTitle("Box")
-        .searchable(text: $search, prompt: "搜索容器应用")
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { chooseIPA() } label: {
-                    Image(systemName: "plus").sealNavigationActionLabel(primary: true)
-                }
-                .accessibilityLabel("导入 IPA")
-                .disabled(busy)
-            }
-        }
+        .padding(.horizontal, SealLayout.screenHorizontalInset)
+        .padding(.top, 18)
+        .sealReadableWidth()
+        .toolbar(.hidden, for: .navigationBar)
+        .sealScreenBackground()
         .task(id: isActive) {
-            guard isActive, !busy else { return }
-            defer { loading = false }
-            do {
-                let records = try await library.guests()
-                if !Task.isCancelled { guests = records }
-            } catch {
-                if !Task.isCancelled { show(error) }
-            }
+            guard isActive else { return }
+            await reloadGuests()
         }
         .fileImporter(isPresented: $importPicker, allowedContentTypes: [UTType("com.apple.itunes.ipa") ?? .data]) { result in
             let id = replacement
@@ -90,30 +105,144 @@ struct BoxLibraryView: View {
         }
     }
 
-    private func guestRow(_ guest: BoxGuest) -> some View {
-        Button { selectedGuestID = guest.id } label: {
+    private var searchField: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 17))
+                .foregroundStyle(Color.sealTextSecondary)
+            TextField("搜索容器应用", text: $search)
+                .font(.callout)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .accessibilityIdentifier("box-app-search")
+            if !search.isEmpty {
+                Button { search = "" } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(Color.sealTextSecondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清除搜索")
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 46)
+        .sealListCard(cornerRadius: 16)
+        .overlay {
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .inset(by: 1)
+                .strokeBorder(
+                    LinearGradient(colors: [.white.opacity(colorScheme == .dark ? 0.12 : 0.8), .clear],
+                                   startPoint: .top, endPoint: .center),
+                    lineWidth: 0.75
+                )
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+
+    @ViewBuilder
+    private var guestList: some View {
+        if guests.isEmpty && loading {
             HStack(spacing: 12) {
-                BoxGuestIcon(guest: guest)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(guest.name).foregroundStyle(.primary)
-                    Text("v\(guest.package.version) · \(ByteCountFormatter.string(fromByteCount: guest.package.size, countStyle: .file))")
-                        .font(.footnote).foregroundStyle(Color.sealTextSecondary)
+                ProgressView()
+                Text("正在读取应用列表").foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, minHeight: 160)
+            .sealListCard(cornerRadius: SealLayout.appListCardRadius)
+        } else if guests.isEmpty && loadFailed {
+            VStack(spacing: 10) {
+                Label("无法读取应用列表", systemImage: "exclamationmark.triangle")
+                    .font(.body.weight(.medium))
+                Button("重新读取") { Task { await reloadGuests() } }
+                    .font(.subheadline.weight(.semibold))
+                    .tint(.sealAccent)
+            }
+            .frame(maxWidth: .infinity, minHeight: 160)
+            .sealListCard(cornerRadius: SealLayout.appListCardRadius)
+        } else if filteredGuests.isEmpty {
+            ContentUnavailableView {
+                Label(guests.isEmpty ? "暂无容器应用" : "没有匹配的应用",
+                      systemImage: guests.isEmpty ? "shippingbox" : "magnifyingglass")
+            } description: {
+                Text(guests.isEmpty ? "点击右上角 + 导入 IPA" : "请尝试其他搜索词")
+                    .singleLine()
+            }
+            .frame(maxWidth: .infinity, minHeight: 160)
+            .sealListCard(cornerRadius: SealLayout.appListCardRadius)
+        } else {
+            LazyVStack(spacing: 0) {
+                ForEach(filteredGuests) { guest in
+                    VStack(spacing: 0) {
+                        guestRow(guest)
+                        if guest.id != filteredGuests.last?.id {
+                            SealAppListDivider()
+                        }
+                    }
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
+            .sealListCard(cornerRadius: SealLayout.appListCardRadius)
+        }
+    }
+
+    private func guestRow(_ guest: BoxGuest) -> some View {
+        Button { selectedGuestID = guest.id } label: {
+            SealAppListRow {
+                BoxGuestIcon(guest: guest)
+            } content: {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    SealAppListRowTitle(title: guest.name)
+                    Text("v\(guest.package.version)")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(Color.sealTextSecondary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                }
+                Text(guest.bundleIdentifier)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(Color.sealTextSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .minimumScaleFactor(0.85)
+            } accessory: {
+                VStack(alignment: .trailing, spacing: 5) {
+                    Text(guest.package.size.formatted(.byteCount(style: .file)))
+                        .font(.subheadline)
+                        .singleLine()
+                    Text(AppImportTimeFormatter.string(from: guest.importedAt))
+                        .font(.caption)
+                        .singleLine()
+                }
+                .foregroundStyle(Color.sealTextSecondary)
+                .frame(minWidth: 82, alignment: .trailing)
+            }
+            .accessibilityElement(children: .combine)
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("box-app-row")
         .contextMenu {
             #if BOX_RUNTIME_TEST
-            Button("解释执行 IPA（无 JIT）") {
-                runtimeGuest = guest
-            }
+            Button("解释执行 IPA（无 JIT）", systemImage: "play") { runtimeGuest = guest }
             #endif
-            Button("更新 IPA") { chooseIPA(replacing: guest.id) }
-            Button("应用操作") { selectedGuestID = guest.id }
+            Button("更新 IPA", systemImage: "arrow.triangle.2.circlepath") { chooseIPA(replacing: guest.id) }
+            Button("应用操作", systemImage: "ellipsis.circle") { selectedGuestID = guest.id }
         }
         .disabled(busy)
+    }
+
+    private func reloadGuests() async {
+        guard !busy else { return }
+        loading = true
+        defer { loading = false }
+        do {
+            let records = try await library.guests()
+            guard !Task.isCancelled else { return }
+            guests = records
+            loadFailed = false
+        } catch {
+            guard !Task.isCancelled else { return }
+            loadFailed = true
+            show(error)
+        }
     }
 
     private func chooseIPA(replacing id: UUID? = nil) {
@@ -129,6 +258,7 @@ struct BoxLibraryView: View {
             do {
                 try await action()
                 guests = try await library.guests()
+                loadFailed = false
             } catch { show(error) }
         }
     }
@@ -184,7 +314,7 @@ private struct BoxGuestSheet: View {
                        else if showPlugins { showPlugins = false }
                        else { dismiss() }
                    }, heightTier: .standard) {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 16) {
                 if showContainers {
                     ForEach(guest.containers) { container in
                         Button {
@@ -241,43 +371,63 @@ private struct BoxGuestSheet: View {
                     .padding(SealLayout.cardContentInset)
                     .sealListCard(cornerRadius: SealLayout.standardCardCornerRadius)
                 } else {
-                    HStack(spacing: 12) {
-                        BoxGuestIcon(guest: guest)
-                        VStack(alignment: .leading) {
-                            Text(guest.name).font(.headline)
-                            Text("v\(guest.package.version) · \(ByteCountFormatter.string(fromByteCount: guest.package.size, countStyle: .file))")
-                                .font(.footnote).foregroundStyle(Color.sealTextSecondary)
+                    HStack(spacing: 14) {
+                        BoxGuestIcon(guest: guest, size: 56)
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(guest.name)
+                                .font(.title3.weight(.semibold))
+                                .foregroundStyle(.primary)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.85)
+                            Text("v\(guest.package.version) · \(guest.package.size.formatted(.byteCount(style: .file)))")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(Color.sealTextSecondary)
+                                .singleLine()
                         }
+                        Spacer(minLength: 0)
                     }
-                    Button { name = guest.name; rename = true } label: { row("App 名称", guest.name) }
-                        .buttonStyle(.plain)
-                    Button { showIconOptions = true } label: {
-                        row("App 图标", guest.customIconID == nil ? "使用原图" : "自定义")
-                    }
-                    .buttonStyle(.plain)
-                    row("Bundle ID", guest.bundleIdentifier)
-                        .contextMenu {
-                            Button("复制 Bundle ID") { UIPasteboard.general.string = guest.bundleIdentifier }
+                    VStack(spacing: 0) {
+                        Button { name = guest.name; rename = true } label: { row("App 名称", guest.name) }
+                            .buttonStyle(.plain)
+                        Divider().padding(.leading, 14)
+                        Button { showIconOptions = true } label: {
+                            row("App 图标", guest.customIconID == nil ? "使用原图" : "自定义")
                         }
-                    Button { showContainers = true } label: {
-                        row("容器管理", guest.containers.first(where: { $0.id == guest.selectedContainerID })?.name ?? "")
-                    }
-                    .buttonStyle(.plain)
-                    Button {
-                        preparationResult = nil
-                        showRuntime = true
-                    } label: { row("运行设置", "运行准备检查") }
-                    .buttonStyle(.plain)
-                    Button { showPlugins = true } label: { row("插件", plugins.map { "\($0.count) 个" } ?? "—") }
                         .buttonStyle(.plain)
-                    Button("更新 IPA", action: update)
+                        Divider().padding(.leading, 14)
+                        row("Bundle ID", guest.bundleIdentifier)
+                            .contextMenu {
+                                Button("复制 Bundle ID") { UIPasteboard.general.string = guest.bundleIdentifier }
+                            }
+                        Divider().padding(.leading, 14)
+                        Button { showContainers = true } label: {
+                            row("容器管理", guest.containers.first(where: { $0.id == guest.selectedContainerID })?.name ?? "")
+                        }
+                        .buttonStyle(.plain)
+                        Divider().padding(.leading, 14)
+                        Button {
+                            preparationResult = nil
+                            showRuntime = true
+                        } label: { row("运行设置", "运行准备检查") }
+                        .buttonStyle(.plain)
+                        Divider().padding(.leading, 14)
+                        Button { showPlugins = true } label: { row("插件", plugins.map { "\($0.count) 个" } ?? "—") }
+                            .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 4)
+                    .sealContentCard(.standard)
                     Button("导出 IPA") {
                         mutate {
                             let url = try await BoxLibrary.shared.exportIPA(for: guest.id)
                             share = ShareItem(url: url)
                         }
                     }
-                    if guest.previousPackage != nil { Button("切换到保留版本") { restore = true } }
+                    .sealOutlineAction(cornerRadius: 14)
+                    if guest.previousPackage != nil {
+                        Button("切换到保留版本") { restore = true }
+                            .sealOutlineAction(cornerRadius: 14)
+                    }
                 }
             }
             .disabled(isBusy)
@@ -305,8 +455,13 @@ private struct BoxGuestSheet: View {
                 .sealPrimaryAction(cornerRadius: 14)
                 .disabled(isBusy)
             } else {
-                Button("移除应用", role: .destructive) { remove = true }
-                    .disabled(isBusy)
+                VStack(spacing: 10) {
+                    Button("更新 IPA", action: update)
+                        .sealPrimaryAction(cornerRadius: 14)
+                    Button("移除应用", role: .destructive) { remove = true }
+                        .font(.subheadline.weight(.semibold))
+                }
+                .disabled(isBusy)
             }
         }
         .alert("App 名称", isPresented: $rename) {
@@ -448,31 +603,38 @@ private struct BoxGuestSheet: View {
     }
 
     private func row(_ title: String, _ value: String) -> some View {
-        HStack {
-            Text(title)
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text(title).foregroundStyle(.primary).layoutPriority(1)
             Spacer(minLength: 12)
-            Text(value).lineLimit(1).foregroundStyle(Color.sealTextSecondary)
+            Text(value)
+                .foregroundStyle(Color.sealTextSecondary)
+                .multilineTextAlignment(.trailing)
+                .lineLimit(1)
+                .truncationMode(title == "Bundle ID" ? .middle : .tail)
+                .minimumScaleFactor(0.68)
+                .allowsTightening(true)
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .trailing)
         }
         .contentShape(Rectangle())
-        .padding(.vertical, 5)
+        .padding(.vertical, 12)
     }
 }
 
 private struct BoxGuestIcon: View {
     let guest: BoxGuest
-    @State private var image: UIImage?
+    var size: CGFloat = SealLayout.appListIconSize
+    @State private var imageData: Data?
 
     var body: some View {
-        Group {
-            if let image { Image(uiImage: image).resizable().scaledToFit() }
-            else { Image(systemName: "app").foregroundStyle(Color.sealTextSecondary) }
+        AppIconThumbnail(primary: imageData, size: size) {
+            AppIconFallbackView(title: guest.name)
         }
-        .frame(width: 44, height: 44)
-        .clipShape(.rect(cornerRadius: 10))
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: size == 56 ? 14 : SealLayout.appListIconRadius, style: .continuous))
         .accessibilityHidden(true)
         .task(id: guest.customIconID ?? guest.package.id) {
             let data = await BoxLibrary.shared.icon(for: guest.id, packageID: guest.package.id, customIconID: guest.customIconID)
-            if !Task.isCancelled { image = data.flatMap { UIImage(data: $0) } }
+            if !Task.isCancelled { imageData = data }
         }
     }
 }
