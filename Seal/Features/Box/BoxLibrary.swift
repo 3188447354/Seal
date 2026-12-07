@@ -385,6 +385,52 @@ actor BoxLibrary {
         }
     }
 
+    private func exchangeLaunch(_ id: UUID, containerID: UUID, expectedSHA256: String) throws -> (BoxGuest, BoxLaunchDescriptor) {
+        let guest = try read(id)
+        guard guest.package.sha256 == expectedSHA256 else {
+            throw BoxContainerExchange.failure("IPA 版本已变化，请重新打开运行入口。")
+        }
+        _ = try checkedContainer(containerID, in: guest)
+        return (guest, BoxLaunchDescriptor(guestID: id, containerID: containerID,
+                                           bundleIdentifier: guest.bundleIdentifier, sha256: expectedSHA256))
+    }
+
+    func exportContainerForRuntime(_ containerID: UUID, for id: UUID, expectedSHA256: String) throws -> URL {
+        let (guest, launch) = try exchangeLaunch(id, containerID: containerID, expectedSHA256: expectedSHA256)
+        let folder = files.temporaryDirectory.appending(path: "BoxExchange-\(UUID())", directoryHint: .isDirectory)
+        try files.createDirectory(at: folder, withIntermediateDirectories: false)
+        let output = folder.appending(path: "Box-Container-In.zip")
+        do {
+            try BoxContainerExchange.write(checkedContainer(containerID, in: guest), to: output, launch: launch, base: nil)
+            return output
+        } catch {
+            try? files.removeItem(at: folder)
+            throw error
+        }
+    }
+
+    func importContainerFromRuntime(_ containerID: UUID, for id: UUID, expectedSHA256: String, source: URL) throws {
+        let (guest, launch) = try exchangeLaunch(id, containerID: containerID, expectedSHA256: expectedSHA256)
+        let target = try checkedContainer(containerID, in: guest)
+        let transaction = staging.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try files.createDirectory(at: transaction, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: transaction) }
+        let local = transaction.appending(path: "Return.zip")
+        try copyToStaging(source, to: local)
+        let restored = transaction.appending(path: "Data", directoryHint: .isDirectory)
+        let manifest = try BoxContainerExchange.extract(local, to: restored, launch: launch, returning: true)
+        guard let base = manifest.base, try BoxContainerExchange.inventory(target) == base else {
+            throw BoxContainerExchange.failure("宿主容器在运行期间已变化，已拒绝覆盖。原数据仍保留。")
+        }
+        try Task.checkCancellation()
+        let status = target.withUnsafeFileSystemRepresentation { current in
+            restored.withUnsafeFileSystemRepresentation { replacement in
+                renamex_np(current, replacement, UInt32(RENAME_SWAP))
+            }
+        }
+        guard status == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
+    }
+
     func backupContainer(_ containerID: UUID, for id: UUID) throws -> URL {
         let guest = try read(id)
         let source = try checkedContainer(containerID, in: guest)

@@ -16,7 +16,20 @@ enum BoxNativeModuleLoader {
     private static var retainedHandle: UnsafeMutableRawPointer?
     static var hasAttemptedLoad: Bool { retainedPackage != nil }
 
-    static func open(_ prepared: BoxPreparedIPA) throws -> UIViewController {
+    /// The ABI requires the trusted module to quiesce its writers before
+    /// exporting a coherent persistent data snapshot.
+    static func flushForExchange() throws {
+        guard let handle = retainedHandle,
+              let symbol = dlsym(handle, "SealBoxFlushContainer") else {
+            throw BoxNativeFailure("模块未提供 SealBoxFlushContainer，无法安全导出运行数据。")
+        }
+        typealias Flush = @convention(c) () -> Int32
+        guard unsafeBitCast(symbol, to: Flush.self)() == 0 else {
+            throw BoxNativeFailure("模块尚未停止数据写入，请重试。")
+        }
+    }
+
+    static func open(_ prepared: BoxPreparedIPA, data: URL) throws -> UIViewController {
         var retain = false
         defer {
             if !retain { try? FileManager.default.removeItem(at: prepared.root) }
@@ -45,25 +58,6 @@ enum BoxNativeModuleLoader {
         let attributes = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
         guard attributes.isRegularFile == true, attributes.isSymbolicLink != true else {
             throw BoxNativeFailure("原生模块不是普通文件。")
-        }
-        // Stable per-app / per-container data identity, independent of IPA
-        // version. This is not an OS sandbox between native modules.
-        let fm = FileManager.default
-        var data = URL.documentsDirectory.resolvingSymlinksInPath()
-        for component in ["NativeGuests", prepared.launch.guestID.uuidString.lowercased(),
-                          prepared.launch.containerID.uuidString.lowercased()] {
-            let child = data.appendingPathComponent(component, isDirectory: true)
-            guard child.resolvingSymlinksInPath().path == child.path else {
-                throw BoxNativeFailure("容器目录不能为符号链接。")
-            }
-            if !fm.fileExists(atPath: child.path) {
-                try fm.createDirectory(at: child, withIntermediateDirectories: false)
-            }
-            let values = try child.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-            guard values.isDirectory == true, values.isSymbolicLink != true else {
-                throw BoxNativeFailure("容器目录无效。")
-            }
-            data = child
         }
         // dyld may already have run initializers even if symbol resolution
         // subsequently fails. Never unload code or try another guest.

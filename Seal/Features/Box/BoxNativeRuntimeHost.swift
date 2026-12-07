@@ -3,6 +3,7 @@ import ExtensionFoundation
 import ExtensionKit
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 extension AppExtensionPoint {
     @Definition
@@ -22,6 +23,10 @@ struct BoxNativeRuntimeHost: View {
     @State private var busy = false
     @State private var transfer: Transfer?
     @State private var containerID: UUID
+    @State private var returnPicker = false
+    @State private var confirmReturn = false
+    @State private var pendingReturn: URL?
+    @State private var returnContainerID: UUID?
 
     init(selectedGuest: BoxGuest) {
         self.selectedGuest = selectedGuest
@@ -79,9 +84,16 @@ struct BoxNativeRuntimeHost: View {
                 Button("导出 IPA 到文件") { exportSelectedGuest() }
                     .sealPrimaryAction(cornerRadius: 14)
                     .disabled(busy)
+                HStack(spacing: 10) {
+                    Button("导出容器数据") { exportContainer() }
+                        .sealOutlineAction(cornerRadius: 14)
+                    Button("同步运行数据") { returnPicker = true }
+                        .sealOutlineAction(cornerRadius: 14)
+                }
+                .disabled(busy)
                 Text("在独立运行进程中粘贴运行配置，再选择导出的 IPA。原生模块以所选容器 UUID 保存数据，更新 IPA 不改变此目录。解释器执行真实 ARM64 指令，支持部分包内动态链接和受控 C 接口。支持部分 Foundation Objective-C 消息调用；Guest 自定义类、Swift Runtime 及 UIKit/SwiftUI 界面尚未接入。")
                     .font(.caption).foregroundStyle(.secondary)
-                Text("原生签名模块方式可使用系统 Objective-C/Swift Runtime 与 UIKit/SwiftUI；仅支持声明 ABI 2 的可信自有模块，仍不支持普通 IPA 的主程序。扩展内实际数据与宿主容器管理目录暂未同步。")
+                Text("原生签名模块方式可使用系统 Objective-C/Swift Runtime 与 UIKit/SwiftUI；仅支持声明 ABI 2 的可信自有模块，仍不支持普通 IPA 的主程序。运行前导出并导入容器 ZIP；关闭原生界面后导出返回 ZIP，再在此同步。仅同步持久文件，不是实时共享。")
                     .font(.caption).foregroundStyle(.secondary)
                 if embeddedBundleID != nil, let identities = monitor?.identities,
                    identities.count == 1, let identity = identities.first {
@@ -107,10 +119,56 @@ struct BoxNativeRuntimeHost: View {
                 ShareSheet(activityItems: [item.url])
                     .onDisappear { try? FileManager.default.removeItem(at: item.url.deletingLastPathComponent()) }
             }
+            .fileImporter(isPresented: $returnPicker, allowedContentTypes: [.zip]) { selection in
+                switch selection {
+                case .success(let url):
+                    pendingReturn = url
+                    returnContainerID = containerID
+                    confirmReturn = true
+                case .failure(let error): result = error.localizedDescription
+                }
+            }
+            .confirmationDialog("同步返回的数据到所选容器？", isPresented: $confirmReturn, titleVisibility: .visible) {
+                Button("同步数据") {
+                    if let url = pendingReturn, let id = returnContainerID { importContainer(url, id: id) }
+                    pendingReturn = nil
+                    returnContainerID = nil
+                }
+                Button("取消", role: .cancel) { pendingReturn = nil; returnContainerID = nil }
+            } message: {
+                Text("若宿主数据已变化，将拒绝覆盖。成功同步将替换持久数据并重建缓存目录。")
+            }
             .task {
                 do { monitor = try await AppExtensionPoint.Monitor(appExtensionPoint: .boxProbeScene) }
                 catch { result = error.localizedDescription }
             }
+        }
+    }
+
+    private func exportContainer() {
+        guard !busy else { return }
+        busy = true
+        let id = containerID
+        Task {
+            defer { busy = false }
+            do {
+                let url = try await BoxLibrary.shared.exportContainerForRuntime(id, for: selectedGuest.id,
+                    expectedSHA256: selectedGuest.package.sha256)
+                transfer = Transfer(url: url)
+            } catch { result = (error as? ImportFailure)?.reason ?? error.localizedDescription }
+        }
+    }
+
+    private func importContainer(_ url: URL, id: UUID) {
+        guard !busy else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                try await BoxLibrary.shared.importContainerFromRuntime(id, for: selectedGuest.id,
+                    expectedSHA256: selectedGuest.package.sha256, source: url)
+                result = "已同步到所选容器。"
+            } catch { result = (error as? ImportFailure)?.reason ?? error.localizedDescription }
         }
     }
 

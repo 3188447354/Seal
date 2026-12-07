@@ -121,6 +121,15 @@ private enum Interpreter {
 
 private struct BoxInterpreterView: View {
     @State private var picker = false
+    @State private var pickerKind: PickerKind = .ipa
+    @State private var imported: ImportedContainer?
+    @State private var returned: URL?
+    private enum PickerKind { case ipa, container }
+    private struct ImportedContainer: Sendable {
+        let root: URL
+        let data: URL
+        let manifest: BoxContainerExchange.Manifest
+    }
     @State private var expected = ""
     @State private var busy = false
     @State private var result = ""
@@ -133,6 +142,10 @@ private struct BoxInterpreterView: View {
         var id: Self { self }
     }
     private var launch: BoxLaunchDescriptor? { try? BoxLaunchDescriptor.decode(expected) }
+    private var hasMatchingContainer: Bool {
+        guard let imported, let launch else { return false }
+        return BoxContainerExchange.matches(imported.manifest.launch, launch)
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let controller {
@@ -163,8 +176,22 @@ private struct BoxInterpreterView: View {
                         .font(.caption2)
                         .textSelection(.enabled)
                 }
-                Button("选择 IPA 并执行") { picker = true }
-                    .disabled(busy || nativeLocked || BoxNativeModuleLoader.hasAttemptedLoad || launch == nil)
+                if mode == .native && !nativeLocked {
+                    Button("导入容器数据 ZIP") { pickerKind = .container; picker = true }
+                        .disabled(busy || launch == nil || BoxNativeModuleLoader.hasAttemptedLoad)
+                    if let imported, let launch, BoxContainerExchange.matches(imported.manifest.launch, launch) {
+                        Text("容器数据已校验").font(.caption)
+                    }
+                }
+                Button("选择 IPA 并执行") { pickerKind = .ipa; picker = true }
+                    .disabled(busy || nativeLocked || BoxNativeModuleLoader.hasAttemptedLoad || launch == nil ||
+                              (mode == .native && !hasMatchingContainer))
+                if nativeLocked, imported != nil {
+                    Button("导出运行数据 ZIP") { exportRuntimeData() }.disabled(busy)
+                    if let returned {
+                        ShareLink(item: returned) { Label("保存返回 ZIP 到文件", systemImage: "square.and.arrow.up") }
+                    }
+                }
                 if nativeLocked || BoxNativeModuleLoader.hasAttemptedLoad {
                     Text("原生模块已占用本进程。重新启动 Box 运行扩展后才能选择其他 Guest。")
                         .font(.caption).foregroundStyle(.secondary)
@@ -174,11 +201,12 @@ private struct BoxInterpreterView: View {
             if !result.isEmpty { Text(result).font(.footnote).textSelection(.enabled) }
         }
         .padding()
-        .fileImporter(isPresented: $picker, allowedContentTypes: [UTType("com.apple.itunes.ipa") ?? .data]) { selection in
+        .fileImporter(isPresented: $picker, allowedContentTypes: pickerKind == .container ? [.zip] : [UTType("com.apple.itunes.ipa") ?? .data]) { selection in
             switch selection {
             case .failure(let error): result = error.localizedDescription
             case .success(let url):
                 guard let launch else { result = "请重新复制有效的 Box 运行配置。"; return }
+                if pickerKind == .container { importRuntimeData(url, launch: launch); return }
                 let runMode = mode
                 busy = true
                 result = ""
@@ -195,11 +223,14 @@ private struct BoxInterpreterView: View {
                             }.value
                             result = "真实 Guest LC_MAIN 已返回，X0 = \(value)。未执行应用 UI。"
                         case .native:
+                            guard let imported, BoxContainerExchange.matches(imported.manifest.launch, launch) else {
+                                throw ExecutionFailure("请先导入同一容器的数据。")
+                            }
                             let prepared = try await Task.detached(priority: .userInitiated) {
                                 try BoxPreparedIPA.prepare(url, launch: launch)
                             }.value
                             defer { nativeLocked = BoxNativeModuleLoader.hasAttemptedLoad }
-                            controller = try BoxNativeModuleLoader.open(prepared)
+                            controller = try BoxNativeModuleLoader.open(prepared, data: imported.data)
                             result = "已调用系统允许加载的原生模块入口；未申请 JIT。"
                         }
                     } catch {
@@ -209,4 +240,58 @@ private struct BoxInterpreterView: View {
             }
         }
     }
+
+    private func importRuntimeData(_ source: URL, launch: BoxLaunchDescriptor) {
+        guard !busy, !BoxNativeModuleLoader.hasAttemptedLoad else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                let next = try await Task.detached(priority: .userInitiated) {
+                    let scoped = source.startAccessingSecurityScopedResource()
+                    defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+                    let fm = FileManager.default
+                    let root = URL.cachesDirectory.appendingPathComponent("BoxData-" + UUID().uuidString, isDirectory: true)
+                    try fm.createDirectory(at: root, withIntermediateDirectories: false)
+                    do {
+                        let values = try source.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+                        guard values.isRegularFile == true, values.isSymbolicLink != true,
+                              let size = values.fileSize, size > 0,
+                              UInt64(size) <= BoxArchiveInspection.maximumExpandedSize + 64 * 1024 * 1024 else {
+                            throw ExecutionFailure("容器 ZIP 不可用或过大。")
+                        }
+                        let local = root.appendingPathComponent("Input.zip")
+                        try fm.copyItem(at: source, to: local)
+                        let data = root.appendingPathComponent("Data", isDirectory: true)
+                        let manifest = try BoxContainerExchange.extract(local, to: data, launch: launch, returning: false)
+                        try fm.removeItem(at: local)
+                        return ImportedContainer(root: root, data: data, manifest: manifest)
+                    } catch { try? fm.removeItem(at: root); throw error }
+                }.value
+                if let imported { try? FileManager.default.removeItem(at: imported.root) }
+                imported = next
+                result = "已导入指定容器的持久数据。"
+            } catch { result = (error as? ImportFailure)?.reason ?? error.localizedDescription }
+        }
+    }
+
+    private func exportRuntimeData() {
+        guard !busy, controller == nil, let imported else { return }
+        busy = true
+        returned = nil
+        Task {
+            defer { busy = false }
+            do {
+                try BoxNativeModuleLoader.flushForExchange()
+                let output = imported.root.appendingPathComponent("Box-Container-Out-" + UUID().uuidString + ".zip")
+                try await Task.detached(priority: .userInitiated) {
+                    try BoxContainerExchange.write(imported.data, to: output,
+                        launch: imported.manifest.launch, base: imported.manifest.files)
+                }.value
+                returned = output
+                result = "返回 ZIP 已生成。请保存到文件并在 Seal 同步运行数据。"
+            } catch { result = (error as? ImportFailure)?.reason ?? error.localizedDescription }
+        }
+    }
+
 }

@@ -15,3 +15,7 @@ Both arguments are borrowed UTF-8 C strings valid for the duration of the call; 
 The extension cannot safely unload a native module with registered classes or Swift metadata. One attempt is allowed per extension process, even if dlopen fails. Reopen the extension process to switch modules. Do not run untrusted modules or enter real account credentials. The data directory is a convenience path, not a security boundary; native modules run with the extension's privileges, not a separate guest-specific OS sandbox.
 
 This is a real native ABI, not a simulated UI. Building the Seal extension does not establish successful on-device code loading or compatibility with ordinary third-party IPA files.
+
+## Persistent container exchange
+
+The dataDirectory is now a validated per-session copy of the selected Seal container, not a digest-keyed extension data directory. Write persistent files under Documents, Library/Preferences or Library/Application Support inside that directory. Export the updated data only after closing the view. To support round-trip synchronization the module must export int32_t SealBoxFlushContainer(void), returning 0 only after all asynchronous writers, transactions and persistence queues have been quiesced. No automatic background restart of writes is permitted after successful flush. The host rejects a returned archive if its original persistent-file inventory no longer matches the host container. Caches and tmp are excluded. File exchange is explicit; it does not grant the guest access to the host sandbox.

@@ -65,3 +65,7 @@ GitHub Actions 47748178295 的 device-test job 146394683047 没有分配 runner�
 ## LiveContainer 功能对齐：运行选择与数据身份
 
 对照已固定版本上游 LCAppModel.runApp、LCBootstrap.invokeAppMain、LiveProcess/main.m：上游按应用和所选容器 UUID 确定运行目录，并在原生进程使用 dyld；不是通用 Unicorn 解释器。Box 新增共享 BoxLaunchDescriptor，宿主选择容器后复制包含 guest UUID、container UUID、Bundle ID、IPA SHA-256 的版本化运行配置，独立扩展严格解码、校验 IPA 和 Bundle ID；原生 ABI 2 模块运行数据路径改为 NativeGuests/<guestUUID>/<containerUUID>，不因 IPA 更新变更。历史按哈希保存的模块数据不会自动迁移；扩展数据与宿主的克隆/备份/恢复目录仍不同步。继续保留独立进程和正常签名策略，不将外部 LiveContainer 作为 Box 的默认启动方式。上游原生主程序 Loader、JITLess 签名链、插件注入、完整应用生命周期与多任务仍未集成，不能将本次对齐标记为 LiveContainer 功能完整实现。
+
+## 容器数据双向文件同步
+
+新增共享 BoxContainerExchange：宿主导出所选容器的 Documents、Library/Preferences、Library/Application Support，运行扩展验证应用/容器 UUID、Bundle ID、IPA SHA-256、ZIP 路径和文件哈希后展开到独立会话目录。原生 ABI 2 入口使用该目录；关闭界面后调用可信模块 SealBoxFlushContainer（必须成功停止写入）生成返回 ZIP，宿主导入前与原始文件清单比对，宿主有变化即拒绝覆盖，使用同卷原子目录交换提交。缓存/tmp 不同步；没有新增共享 App Group、没有开放 Seal 凭据目录。需要用户文件交接，并非实时同步；普通 IPA Loader、完整系统容器 API 和真机同步验收仍未完成。旧扩展 NativeGuests 数据没有自动迁移。
