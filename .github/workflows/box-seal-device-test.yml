@@ -85,7 +85,7 @@ jobs:
           trap 'rm -rf "$temp"' EXIT
           unzip -q "${files[0]}" 'Payload/Seal.app/Extensions/BoxProbeScene.appex/BoxProbeScene' -d "$temp"
           xcrun nm "$temp/Payload/Seal.app/Extensions/BoxProbeScene.appex/BoxProbeScene" > "$temp/runtime-symbols"
-          grep -E '_BoxInterpretMachO$' "$temp/runtime-symbols"
+          grep -E '_BoxInterpretImages$' "$temp/runtime-symbols"
           grep -E '_uc_emu_start$' "$temp/runtime-symbols"
       - name: Upload device test IPA
         uses: actions/upload-artifact@v7.0.1

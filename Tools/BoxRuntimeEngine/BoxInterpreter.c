@@ -38,7 +38,7 @@ typedef struct {
     uc_engine *uc;
     Image *images;
     size_t count, page;
-    uint64_t mapped;
+    uint64_t mapped, exportBytes;
     char *error;
     size_t cap;
     int failed, interrupted;
@@ -161,6 +161,7 @@ static int parse(VM *v,Image *im,size_t index) {
     if(pos!=h.sizeofcmds||headers!=1||deps!=im->input->dependencyCount||
        mainCount!=(index?0U:1U))PFAIL("Incomplete image or dependency list");
     im->base=IMAGE_BASE+index*IMAGE_STRIDE;
+    if(!index&&im->base!=im->preferred&&!(h.flags&MH_PIE))PFAIL("Non-PIE main image requires preferred address");
     // If the executable was linked at a fixed preferred base, its relative
     // addresses remain correct at this guest base after chained rebases.
     unsigned found=0;
@@ -176,6 +177,8 @@ static int parse(VM *v,Image *im,size_t index) {
     }
     if(!index&&(found!=1||im->entry%4))PFAIL("Invalid executable entry");
     if(im->exportsize){
+        if(im->exportsize>32ULL*1024*1024-v->exportBytes)PFAIL("Export trie memory budget exceeded");
+        v->exportBytes+=im->exportsize;
         im->exports=malloc(im->exportsize);
         if(!im->exports||!read_image(im,im->exports,im->exportsize,im->exportoff))PFAIL("Unreadable export trie");
     }
@@ -297,6 +300,7 @@ static int fix_chain(VM *v,Image *im,const unsigned char *data,size_t len,
         }
         U(uc_mem_write(v->uc,addr,&value,8));
         if(!next)return 1;
+        if(next<2)return fail(v,"Overlapping chained pointers");
         addr+=next*4;
     }return fail(v,"Chained fixup budget exhausted");
 }
@@ -429,7 +433,13 @@ int BoxInterpretImages(const BoxImageInput *images,size_t count,uint64_t *value,
     VM v={.count=count,.error=error,.cap=cap};
     v.images=calloc(count,sizeof(Image));
     if(!v.images){fail(&v,"Image allocation failed");return -1;}
-    for(size_t i=0;i<count;i++){v.images[i].fd=-1;v.images[i].input=&images[i];}
+    for(size_t i=0;i<count;i++){
+        v.images[i].fd=-1;v.images[i].input=&images[i];
+        if(!images[i].path||images[i].dependencyCount>4096||
+           (images[i].dependencyCount&&!images[i].dependencies)){
+            free(v.images);snprintf(error,cap,"Invalid image input");return -1;
+        }
+    }
     int success=execute(&v,value);
     if(v.uc)uc_close(v.uc);
     for(size_t i=0;i<count;i++){if(v.images[i].fd>=0)close(v.images[i].fd);free(v.images[i].exports);}
