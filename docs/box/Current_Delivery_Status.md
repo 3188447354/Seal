@@ -29,3 +29,7 @@
 ## 2026-12-07：加载准备增量
 
 新增逐 Mach-O、逐架构的强/弱依赖、LC_RPATH、入口与 fixup 类型清单，供后续 Loader 设计和诊断使用；不表示已完成 dyld 符号解析。主程序、内置库和插件统一拒绝加密或格式不足的加密命令。扩展与独立模块测试边界保持不变。新增宿主夹具断言，待 CI 实际编译验证。普通 IPA Guest Loader 和通用 JIT-Less 仍未完成。
+
+## 2026-12-07：独立 ARM64 解释执行入口
+
+按要求从 Seal Box IPA 构建移除 ABI 1 夹具框架、内置模拟/探针界面和 JIT 探针按钮。开发回归夹具保留在独立工具目录，不再打包进该 Seal 构建。新增 BoxRuntimeEngine：复用仓库的 Unicorn TCI 静态库，在独立扩展中对标准 ARM64 MH_EXECUTE 实际映射 guest segments、执行 LC_MAIN，限制内存、指令数、时间，拦截中断，不把 Guest 地址映射到宿主，不请求 JIT。入口对动态链接、fixups、PAC、系统调用和 UIKit/SwiftUI 桥接明确拒绝或不支持。此为真实解释器的有限子集，不是通用 iOS 应用运行器；普通第三方 IPA 仍不支持。签名和真机执行尚未验证。生产发布门保持关闭。

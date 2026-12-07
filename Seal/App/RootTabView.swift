@@ -743,7 +743,7 @@ struct RootTabView: View {
             #if DEBUG || BOX_RUNTIME_TEST
             NavigationStack {
                 #if BOX_RUNTIME_TEST
-                BoxLibraryView(isActive: selection == .container, appsViewModel: appsViewModel)
+                BoxLibraryView(isActive: selection == .container)
                 #else
                 BoxLibraryView(isActive: selection == .container)
                     .navigationDestination(item: $containerLaunchRequest) { request in

@@ -12,17 +12,14 @@ extension AppExtensionPoint {
     }
 }
 
-/// Test-only host: no arbitrary guest or path from an import is passed into this
-/// scene. Only the fixed, embedded, normally signed test extension can be opened.
+/// The extension receives only a file chosen through the system document picker.
+/// The runtime does not get access to Seal's credentials or data directories.
 struct BoxNativeRuntimeHost: View {
-    @ObservedObject var appsViewModel: AppsViewModel
-    var selectedGuest: BoxGuest? = nil
+    let selectedGuest: BoxGuest
     @Environment(\.dismiss) private var dismiss
     @State private var monitor: AppExtensionPoint.Monitor?
-    @State private var pid = ""
     @State private var result = ""
     @State private var busy = false
-    @State private var confirmJIT = false
     @State private var transfer: Transfer?
     private struct Transfer: Identifiable {
         let url: URL
@@ -41,46 +38,26 @@ struct BoxNativeRuntimeHost: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 12) {
-                Text("内置原生运行测试 · Seal 宿主 PID \(ProcessInfo.processInfo.processIdentifier)")
-                    .font(.footnote)
-                Text("请使用测试签名和空白测试环境，不要导入真实签名私钥或账号。先验证 JIT-Less 模块与插件，再验证 JIT。")
-                    .font(.caption).foregroundStyle(.secondary)
-                if let selectedGuest {
-                    Text("所选 IPA：\(selectedGuest.name)")
-                    Text(selectedGuest.package.sha256)
-                        .font(.caption2).textSelection(.enabled)
-                    Button("复制预期 SHA-256") {
-                        UIPasteboard.general.string = selectedGuest.package.sha256
-                    }
-                    Button("导出所选 IPA 到文件") { exportSelectedGuest(selectedGuest) }
-                        .disabled(busy)
-                    Text("保存到文件后，在下方扩展内选择同一份 IPA 并粘贴 SHA-256。系统文件选择器仅授权所选文件。本流程不请求 JIT，不共享 Seal 数据容器。")
-                        .font(.caption).foregroundStyle(.secondary)
+                Text(selectedGuest.name).font(.headline)
+                Text(selectedGuest.package.sha256).font(.caption2).textSelection(.enabled)
+                Button("复制 SHA-256") {
+                    UIPasteboard.general.string = selectedGuest.package.sha256
                 }
-                if let id = embeddedBundleID, let identities = monitor?.identities,
+                Button("导出 IPA 到文件") { exportSelectedGuest() }.disabled(busy)
+                Text("在独立运行进程中选择导出的文件并粘贴哈希。解释器执行真实 ARM64 指令，不启动 UIKit/SwiftUI 应用界面；缺少动态链接和系统 API 支持的程序会明确拒绝。")
+                    .font(.caption).foregroundStyle(.secondary)
+                if embeddedBundleID != nil, let identities = monitor?.identities,
                    identities.count == 1, let identity = identities.first {
-                    BoxNativeExtensionScene(identity: identity)
-                        .frame(maxHeight: .infinity)
-                    if selectedGuest == nil {
-                    TextField("输入上方扩展实际显示的 PID", text: $pid)
-                        .keyboardType(.numberPad).textFieldStyle(.roundedBorder)
-                    Button("通过 Seal 服务请求当前运行目标 JIT") {
-                        confirmJIT = true
-                    }.disabled(busy || Int32(pid).map { $0 <= 0 || $0 == ProcessInfo.processInfo.processIdentifier } != false)
-                    .confirmationDialog("确认调试本机内置测试扩展？", isPresented: $confirmJIT, titleVisibility: .visible) {
-                        Button("请求 JIT") { requestJIT(bundleID: id) }
-                        Button("取消", role: .cancel) {}
-                    }
-                    }
+                    BoxNativeExtensionScene(identity: identity).frame(maxHeight: .infinity)
                 } else {
-                    Text("未发现与 Seal 实际安装身份匹配的内置扩展。请检查签名、ExtensionKit 注册及系统版本。")
+                    Text("独立运行扩展未注册，请检查安装签名与系统版本。")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 if busy { ProgressView() }
                 if !result.isEmpty { Text(result).font(.footnote).textSelection(.enabled) }
             }
             .padding()
-            .navigationTitle("Box 原生运行验证")
+            .navigationTitle("Box · JIT-Less")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) {
                 Button("关闭") { dismiss() }.disabled(busy)
@@ -97,35 +74,16 @@ struct BoxNativeRuntimeHost: View {
         }
     }
 
-    private func exportSelectedGuest(_ guest: BoxGuest) {
+    private func exportSelectedGuest() {
         guard !busy else { return }
         busy = true
         Task {
             defer { busy = false }
             do {
-                let url = try await BoxLibrary.shared.exportIPA(for: guest.id, expectedSHA256: guest.package.sha256)
+                let url = try await BoxLibrary.shared.exportIPA(for: selectedGuest.id, expectedSHA256: selectedGuest.package.sha256)
                 transfer = Transfer(url: url)
             } catch {
                 result = (error as? ImportFailure)?.reason ?? error.localizedDescription
-            }
-        }
-    }
-
-    private func requestJIT(bundleID: String) {
-        guard selectedGuest == nil, !busy, let target = Int32(pid), target > 0,
-              target != ProcessInfo.processInfo.processIdentifier,
-              embeddedBundleID == bundleID else { return }
-        busy = true
-        result = "正在通过现有 Seal JIT 服务核对目标进程。"
-        Task {
-            defer { busy = false }
-            if let failure = await appsViewModel.enableJIT(
-                bundleIdentifier: bundleID, appName: "Box 原生测试扩展",
-                processID: target, requireVerifiedRunningPID: true
-            ) {
-                result = failure.reason
-            } else {
-                result = "Seal 调试服务已返回成功；请在同一扩展进程内执行 JIT 返回值测试，才可确认动态代码执行。"
             }
         }
     }

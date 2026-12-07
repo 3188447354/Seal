@@ -4,7 +4,7 @@ on:
     branches: [develop/box-runtime]
     paths:
       - 'Seal/Features/Box/**'
-      - 'Tools/BoxRuntimeProbe/**'
+      - 'Tools/BoxRuntimeEngine/**'
       - 'Scripts/generate-box-test-project.py'
       - 'Scripts/verify-box-runtime-test.py'
       - '.github/workflows/box-seal-device-test.yml'
@@ -63,7 +63,7 @@ jobs:
         run: |
           python3 Scripts/generate-box-test-project.py
           xcodegen generate --spec project-box-test.yml
-          for target in Seal BoxProbeScene BoxProbeGuest BoxProbePlugin; do
+          for target in Seal BoxProbeScene; do
             actual="$(xcodebuild -project Seal.xcodeproj -target "$target" -configuration Release -sdk iphoneos -showBuildSettings | awk -F ' = ' '/^[[:space:]]*IPHONEOS_DEPLOYMENT_TARGET = / {print $2; exit}')"
             echo "$target deployment: $actual"
             test "$actual" = 26.2
@@ -83,11 +83,10 @@ jobs:
           test ! -e "$SEAL_OUTPUT_DIR/latest.json"
           temp="$(mktemp -d)"
           trap 'rm -rf "$temp"' EXIT
-          unzip -q "${files[0]}" 'Payload/Seal.app/Frameworks/BoxProbeGuest.framework/BoxProbeGuest' 'Payload/Seal.app/Frameworks/BoxProbePlugin.framework/BoxProbePlugin' -d "$temp"
-          xcrun nm -gU "$temp/Payload/Seal.app/Frameworks/BoxProbeGuest.framework/BoxProbeGuest" > "$temp/guest-symbols"
-          xcrun nm -gU "$temp/Payload/Seal.app/Frameworks/BoxProbePlugin.framework/BoxProbePlugin" > "$temp/plugin-symbols"
-          grep -E '_BoxProbeCreateGuest$' "$temp/guest-symbols"
-          grep -E '_BoxProbePluginRun$' "$temp/plugin-symbols"
+          unzip -q "${files[0]}" 'Payload/Seal.app/Extensions/BoxProbeScene.appex/BoxProbeScene' -d "$temp"
+          xcrun nm "$temp/Payload/Seal.app/Extensions/BoxProbeScene.appex/BoxProbeScene" > "$temp/runtime-symbols"
+          grep -E '_BoxInterpretMachO$' "$temp/runtime-symbols"
+          grep -E '_uc_emu_start$' "$temp/runtime-symbols"
       - name: Upload device test IPA
         uses: actions/upload-artifact@v7.0.1
         with:

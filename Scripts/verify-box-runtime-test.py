@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Strictly validate the *test* extension set, host identity and its fixtures."""
+"""Strictly validate the opt-in interpreter extension and absence of fixture frameworks."""
 import plistlib
 import sys
 import zipfile
@@ -24,11 +24,7 @@ with zipfile.ZipFile(path) as z:
     assert ext["CFBundleShortVersionString"] == host["CFBundleShortVersionString"]
     point = plistlib.loads(read("Extensions/Seal.appexpt"))
     assert point["com.mjorb.seal.BoxProbeScene"]["EXPresentsUserInterface"]
-    for name in ("BoxProbeGuest", "BoxProbePlugin"):
-        info = plistlib.loads(read(f"Frameworks/{name}.framework/Info.plist"))
-        assert info["CFBundleExecutable"] == name
-        assert info["CFBundleIdentifier"] == "com.mjorb.seal." + name
-        assert len(read(f"Frameworks/{name}.framework/{name}")) > 4096
+    assert not any("BoxProbeGuest.framework/" in n or "BoxProbePlugin.framework/" in n for n in names)
     assert len(read("Extensions/BoxProbeScene.appex/BoxProbeScene")) > 4096
     assert z.testzip() is None
-print("Seal Box test-only extension/fixtures/identity verified; no device execution claimed.")
+print("Seal Box interpreter extension/identity verified; no device execution claimed.")

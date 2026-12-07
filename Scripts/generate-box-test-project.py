@@ -4,7 +4,6 @@ from pathlib import Path
 import shutil
 root = Path(__file__).resolve().parents[1]
 project = (root / "project.yml").read_text()
-probe = (root / "Tools/BoxRuntimeProbe/project.yml").read_text()
 def once(text, old, new):
     if text.count(old) != 1:
         raise SystemExit("Unexpected project structure: " + old)
@@ -13,29 +12,33 @@ project = once(project, '  Seal:\n    type: application\n    platform: iOS\n    
                '  Seal:\n    type: application\n    platform: iOS\n    deploymentTarget: "26.2"\n')
 project = once(project, '      - target: SealTunnel\n        embed: true\n',
     '      - target: SealTunnel\n        embed: true\n'
-    '      - target: BoxProbeScene\n        embed: true\n'
-    '      - target: BoxProbeGuest\n        embed: true\n        link: false\n'
-    '      - target: BoxProbePlugin\n        embed: true\n        link: false\n')
+    '      - target: BoxProbeScene\n        embed: true\n')
 project = once(project, '        PRODUCT_NAME: Seal\n',
     '        PRODUCT_NAME: Seal\n        IPHONEOS_DEPLOYMENT_TARGET: "26.2"\n        EX_ENABLE_EXTENSION_POINT_GENERATION: YES\n'
     '        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) BOX_RUNTIME_TEST"\n')
-targets = probe[probe.index("  BoxProbeScene:\n"):]
-for name, directory in (("Scene", "Scene"), ("GuestModule", "GuestModule"), ("PluginModule", "PluginModule")):
-    targets = once(targets, f"sources: [{name}]", f"sources: [Tools/BoxRuntimeProbe/{directory}]")
-targets = targets.replace("    platform: iOS\n", '    platform: iOS\n    deploymentTarget: "26.2"\n')
-# Target-level build settings override the inherited Base.xcconfig.
-targets = targets.replace("      base:\n", '      base:\n        IPHONEOS_DEPLOYMENT_TARGET: "26.2"\n'
-    '        DEPLOYMENT_POSTPROCESSING: NO\n'
-    '        STRIP_INSTALLED_PRODUCT: NO\n'
-    '        COPY_PHASE_STRIP: NO\n'
-    '        STRIP_SWIFT_SYMBOLS: NO\n')
-targets = targets.replace("        PRODUCT_BUNDLE_IDENTIFIER: org.seal.testing.BoxRuntimeProbe.Scene",
-    '        PRODUCT_BUNDLE_IDENTIFIER: com.mjorb.seal.BoxProbeScene\n'
-    '        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) BOX_RUNTIME_TEST"\n'
-    '        GENERATE_INFOPLIST_FILE: YES')
-targets = targets.replace("org.seal.testing.BoxRuntimeProbe.Guest", "com.mjorb.seal.BoxProbeGuest")
-targets = targets.replace("org.seal.testing.BoxRuntimeProbe.Plugin", "com.mjorb.seal.BoxProbePlugin")
-targets = targets.replace("        DEFINES_MODULE: YES\n", "        DEFINES_MODULE: YES\n        GENERATE_INFOPLIST_FILE: YES\n")
+targets = """  BoxProbeScene:
+    type: extensionkit-extension
+    platform: iOS
+    deploymentTarget: "26.2"
+    sources: [Tools/BoxRuntimeEngine, build/box-test-shared]
+    dependencies:
+      - package: ZIPFoundation
+      - framework: Vendor/AnisetteKit/Unicorn.xcframework
+        embed: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.mjorb.seal.BoxProbeScene
+        IPHONEOS_DEPLOYMENT_TARGET: "26.2"
+        APPLICATION_EXTENSION_API_ONLY: YES
+        EX_ENABLE_EXTENSION_POINT_GENERATION: YES
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_OBJC_BRIDGING_HEADER: Tools/BoxRuntimeEngine/BoxInterpreter.h
+        HEADER_SEARCH_PATHS: "$(inherited) $(SRCROOT)/Vendor/AnisetteKit/Unicorn.xcframework/ios-arm64/Headers"
+        ENABLE_DEBUG_DYLIB: NO
+        STRIP_INSTALLED_PRODUCT: NO
+        COPY_PHASE_STRIP: NO
+        DEPLOYMENT_POSTPROCESSING: NO
+"""
 # Only the test extension receives these production read-only validators.
 shared = root / "build/box-test-shared"
 shared.mkdir(parents=True, exist_ok=True)
@@ -60,9 +63,6 @@ enum IPAPluginEdit {
     }
 }
 """)
-targets = once(targets, "    sources: [Tools/BoxRuntimeProbe/Scene]\n",
-    "    sources: [Tools/BoxRuntimeProbe/Scene, build/box-test-shared]\n"
-    "    dependencies:\n      - package: ZIPFoundation\n")
 project = once(project, "\nschemes:\n", "\n" + targets.rstrip() + "\nschemes:\n")
 (root / "project-box-test.yml").write_text(project)
-print("Generated test-only project with embedded ExtensionKit runtime and two fixture frameworks")
+print("Generated opt-in isolated interpreter project; no probe fixture frameworks")
