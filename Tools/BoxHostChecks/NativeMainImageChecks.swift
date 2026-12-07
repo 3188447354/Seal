@@ -20,6 +20,12 @@ struct NativeMainImageChecks {
         let originalBytes = try Data(contentsOf: original)
         let entry = try BoxNativeMainImage.prepare(prepared)
         let after = try IPAPluginMachO.read(prepared, fileType: 6)
+        try BoxNativeMainImage.validatePrepared(prepared, entry: entry, requireSignature: false)
+        let invalid = BoxNativeMainImage.Entry(revision: 1, fileOffset: 0, stackSize: entry.stackSize, architecture: "arm64")
+        do {
+            try BoxNativeMainImage.validatePrepared(prepared, entry: invalid, requireSignature: false)
+            fatalError("Accepted a non-code entry offset")
+        } catch is ImportFailure {}
         let convertedBytes = try Data(contentsOf: prepared)
         guard before.count == 1, after.count == 1,
               entry.fileOffset <= UInt64(originalBytes.count - 4),

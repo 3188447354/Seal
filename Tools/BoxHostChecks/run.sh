@@ -6,7 +6,7 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 DEST="$WORK/Sources/BoxArchiveChecks"
 mkdir -p "$DEST"
-cp "$ROOT/Seal/Features/Box/BoxArchiveInspection.swift" "$ROOT/Seal/Features/Box/BoxPluginStorage.swift" "$DEST/"
+cp "$ROOT/Seal/Features/Box/BoxArchiveInspection.swift" "$ROOT/Seal/Features/Box/BoxPluginStorage.swift" "$ROOT/Seal/Features/Box/BoxNativeMainImage.swift" "$DEST/"
 for f in ArchivePathValidator ArchiveLimits IPAArchivePathPolicy; do cp "$ROOT/Seal/Core/Import/$f.swift" "$DEST/"; done
 python3 - "$ROOT" "$DEST" "$WORK" <<'PY'
 from pathlib import Path

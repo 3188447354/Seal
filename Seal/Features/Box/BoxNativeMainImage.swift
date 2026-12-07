@@ -32,6 +32,45 @@ enum BoxNativeMainImage {
         String(decoding: data.dropFirst(offset).prefix(16).prefix(while: { $0 != 0 }), as: UTF8.self)
     }
 
+    /// Validate the entry again after re-signing; load commands may have
+    /// been rewritten by the signer. A signed manifest is not itself proof
+    /// that an offset points to executable instructions.
+    static func validatePrepared(_ url: URL, entry: Entry, requireSignature: Bool = true) throws {
+        let slices = try IPAPluginMachO.read(url, fileType: 6)
+        guard entry.revision == 1, entry.architecture == "arm64",
+              entry.fileOffset % 4 == 0, slices.count == 1,
+              let slice = slices.first, slice.offset == 0,
+              slice.cpu == 0x0100000c, slice.subtype <= 1,
+              IPAPluginMachO.isDeviceIOS(slice),
+              slice.commands.compactMap(IPAPluginMachO.libraryInstallName) == ["@rpath/BoxGuestMain"],
+              !slice.commands.contains(where: { [0x80000028, 0xe, 0x4, 0x5, 0x27].contains(number($0, 0)) }),
+              !requireSignature || slice.commands.contains(where: {
+                  $0.count == 16 && number($0, 0) == 0x1d &&
+                  number($0, 8) <= slice.size &&
+                  number($0, 12) > 0 && number($0, 12) <= slice.size - number($0, 8)
+              }) else { throw failure("已准备主程序格式、入口或签名条目无效。") }
+        var executableRanges: [Range<UInt64>] = []
+        for command in slice.commands where number(command, 0) == 0x19 {
+            guard command.count >= 72 else { throw failure("Segment 格式无效。") }
+            let fileoff = number(command, 40, 8), filesize = number(command, 48, 8)
+            guard fileoff <= slice.size, filesize <= slice.size - fileoff else { throw failure("Segment 范围无效。") }
+            guard name(command, 8) == "__TEXT", fileoff == 0,
+                  number(command, 60) & 4 != 0 else { continue }
+            for index in 0..<Int(number(command, 64)) {
+                let section = 72 + 80 * index
+                guard section + 80 <= command.count else { throw failure("Section 格式无效。") }
+                let offset = number(command, section + 48), size = number(command, section + 40, 8)
+                if number(command, section + 64) & 0x80000400 != 0,
+                   offset >= slice.firstSection, offset <= filesize, size <= filesize - offset {
+                    executableRanges.append(offset..<(offset + size))
+                }
+            }
+        }
+        guard executableRanges.contains(where: {
+            $0.contains(entry.fileOffset) && $0.upperBound - entry.fileOffset >= 4
+        }) else { throw failure("已准备入口不在可执行代码节中。") }
+    }
+
     static func prepare(_ url: URL) throws -> Entry {
         let slices = try IPAPluginMachO.read(url, fileType: 2)
         guard slices.count == 1, let slice = slices.first, slice.offset == 0,
@@ -157,6 +196,7 @@ enum BoxNativeMainImage {
               !result[0].commands.contains(where: { number($0, 0) == 0x80000028 || number($0, 0) == 0xe }) else {
             throw failure("转换后的 Mach-O 回读校验失败。")
         }
+        try validatePrepared(url, entry: entry, requireSignature: false)
         return entry
     }
 }

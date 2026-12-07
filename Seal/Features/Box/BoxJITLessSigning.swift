@@ -46,11 +46,13 @@ enum BoxJITLessSigning {
             throw failure("主程序 Bundle ID 不匹配。")
         }
         let moduleURL: URL
+        var mainEntry: BoxNativeMainImage.Entry?
         if prepareMain {
             guard info["SealBoxNativeGuestABI"] == nil else {
                 throw failure("专用原生模块请使用原生模块重签入口。")
             }
             let entry = try BoxNativeMainImage.prepare(prepared.executableURL)
+            mainEntry = entry
             info["SealBoxPreparedMain"] = [
                 "revision": entry.revision, "entryOffset": NSNumber(value: entry.fileOffset),
                 "stackSize": NSNumber(value: entry.stackSize), "architecture": entry.architecture
@@ -78,14 +80,29 @@ enum BoxJITLessSigning {
                             entitlementProvider: { _ in "" }, progress: {})
         // Check the actual signed module; mere LC_CODE_SIGNATURE presence is
         // not proof of a valid CMS. OS validation is still authoritative.
-        let verification = SignatureVerifier.verify(binaryData: try Data(contentsOf: moduleURL, options: .mappedIfSafe),
-                                                   path: moduleURL.path)
-        guard verification.isValid, verification.teamIdentifier == team,
-              let signed = try? MachOParser(url: moduleURL),
-              signed.x509Certificates().contains(where: {
-                  $0.organizationalUnit == team &&
-                  SigningCertificateSelectionPolicy.normalizedSerialNumber($0.serialNumberHex) == serial
-              }) else { throw failure("重签模块未通过签名与身份校验。") }
+        if let mainEntry {
+            try BoxNativeMainImage.validatePrepared(moduleURL, entry: mainEntry)
+        }
+        // Verify the main and each discovered dependency, not just the entry
+        // module. Keep memory bounded: reject large images until the verifier
+        // has a streaming CodeDirectory implementation.
+        let nativeImages = Set([moduleURL, prepared.executableURL] +
+            prepared.embeddedLibraries.map { app.appendingPathComponent($0.relativePath) })
+        for image in nativeImages.sorted(by: { $0.path < $1.path }) {
+            try Task.checkCancellation()
+            let size = try image.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            guard (1...134_217_728).contains(size) else {
+                throw failure("单个原生映像超过当前 128 MB 签名校验限制。")
+            }
+            let verification = SignatureVerifier.verify(binaryData: try Data(contentsOf: image, options: .mappedIfSafe),
+                                                       path: image.path)
+            guard verification.isValid, verification.teamIdentifier == team,
+                  let signed = try? MachOParser(url: image),
+                  signed.x509Certificates().contains(where: {
+                      $0.organizationalUnit == team &&
+                      SigningCertificateSelectionPolicy.normalizedSerialNumber($0.serialNumberHex) == serial
+                  }) else { throw failure("重签映像未通过签名与身份校验：\(image.lastPathComponent)") }
+        }
         let localIPA = work.appendingPathComponent("Signed.ipa")
         let archive = try Archive(url: localIPA, accessMode: .create)
         let keys: [URLResourceKey] = [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey]
@@ -112,6 +129,18 @@ enum BoxJITLessSigning {
         _ = try BoxArchiveInspection.validateLayout(archive, encoding: .utf8)
         let size = try localIPA.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
         guard (1...536_870_912).contains(size) else { throw failure("重签产物超过当前 512 MB 运行限制。") }
+        if prepareMain {
+            // Round-trip the final artifact using the explicit prepared-image
+            // admission path. Regular IPA import continues to reject it.
+            let readback = try BoxArchiveInspection.materialize(localIPA, in: work,
+                supportedOS: ProcessInfo.processInfo.operatingSystemVersion, preparedMain: true)
+            defer { try? fm.removeItem(at: readback.directory) }
+            guard let originalEntry = mainEntry, let recovered = readback.preparedMain,
+                  recovered.fileOffset == originalEntry.fileOffset,
+                  recovered.stackSize == originalEntry.stackSize else {
+                throw failure("重签准备包回读入口不一致。")
+            }
+        }
         let hash = try BoxContainerExchange.digest(localIPA)
         try fm.copyItem(at: localIPA, to: output)
         guard try BoxContainerExchange.digest(output) == hash else { throw failure("重签产物交付校验失败。") }

@@ -45,19 +45,21 @@ enum BoxArchiveInspection {
         let executable: Executable
         let embeddedLibraries: [EmbeddedLibrary]
         let linkage: [ImageLinkage]
+        let preparedMain: BoxNativeMainImage.Entry?
     }
 
     static func inspect(_ source: URL, in staging: URL, supportedOS: OperatingSystemVersion) throws -> Executable {
-        try process(source, in: staging, supportedOS: supportedOS, materialize: false).executable
+        try process(source, in: staging, supportedOS: supportedOS, materialize: false, preparedMain: false).executable
     }
 
     /// Extracts only the validated main .app subtree into a fresh private directory.
     /// No code is loaded or modified, and an incomplete bundle is never returned.
-    static func materialize(_ source: URL, in staging: URL, supportedOS: OperatingSystemVersion) throws -> PreparedBundle {
+    static func materialize(_ source: URL, in staging: URL, supportedOS: OperatingSystemVersion,
+                            preparedMain: Bool = false) throws -> PreparedBundle {
         let directory = staging.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         do {
-            return try process(source, in: directory, supportedOS: supportedOS, materialize: true)
+            return try process(source, in: directory, supportedOS: supportedOS, materialize: true, preparedMain: preparedMain)
         } catch {
             try? FileManager.default.removeItem(at: directory)
             throw error
@@ -65,7 +67,7 @@ enum BoxArchiveInspection {
     }
 
     private static func process(
-        _ source: URL, in staging: URL, supportedOS: OperatingSystemVersion, materialize: Bool
+        _ source: URL, in staging: URL, supportedOS: OperatingSystemVersion, materialize: Bool, preparedMain: Bool
     ) throws -> PreparedBundle {
         let archive = try Archive(url: source, accessMode: .read)
         guard (1...50_000).contains(archive.entryCount) else { throw invalidArchive }
@@ -150,8 +152,26 @@ enum BoxArchiveInspection {
         guard arm64.allSatisfy({ !hasEncryptedOrMalformedEncryptionInfo($0) }) else {
             throw failure("此 IPA 的主程序受加密保护或加密信息无效。", code: "SEAL-BOX-003")
         }
-        let executableSlices = try IPAPluginMachO.read(output, fileType: 2, ignoringLegacyArchitectures: true)
+        let entry: BoxNativeMainImage.Entry?
+        if preparedMain {
+            guard materialize,
+                  let metadata = info["SealBoxPreparedMain"] as? [String: Any],
+                  let revision = metadata["revision"] as? Int,
+                  let offset = metadata["entryOffset"] as? UInt64,
+                  let stack = metadata["stackSize"] as? UInt64,
+                  let architecture = metadata["architecture"] as? String,
+                  info["SealBoxNativeGuestABI"] == nil else { throw invalidArchive }
+            let value = BoxNativeMainImage.Entry(revision: revision, fileOffset: offset, stackSize: stack,
+                                                 architecture: architecture)
+            try BoxNativeMainImage.validatePrepared(output, entry: value)
+            entry = value
+        } else {
+            guard info["SealBoxPreparedMain"] == nil else { throw invalidArchive }
+            entry = nil
+        }
+        let executableSlices = try IPAPluginMachO.read(output, fileType: preparedMain ? 6 : 2, ignoringLegacyArchitectures: true)
             .filter(IPAPluginMachO.isDeviceIOS)
+        guard !executableSlices.isEmpty else { throw invalidArchive }
         let packagedMinimum = info["MinimumOSVersion"] as? String
         let version = try minimumVersion(declared: packagedMinimum, slices: arm64, supportedOS: supportedOS)
         let libraries = executableSlices.flatMap { $0.commands.compactMap(IPAPluginMachO.libraryPath) }
@@ -166,7 +186,8 @@ enum BoxArchiveInspection {
         ) : (libraries: [], linkage: [])
         let linkage = materialize ? arm64.map { imageLinkage($0, path: name) } + embedded.linkage : []
         return PreparedBundle(directory: staging, appURL: appURL, executableURL: output,
-                              executable: metadata, embeddedLibraries: embedded.libraries, linkage: linkage)
+                              executable: metadata, embeddedLibraries: embedded.libraries, linkage: linkage,
+                              preparedMain: entry)
     }
 
     private static func imageLinkage(_ slice: IPAPluginMachO.Slice, path: String) -> ImageLinkage {
