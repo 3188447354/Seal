@@ -1,0 +1,93 @@
+name: Seal Box Device Test IPA (unsigned)
+on:
+  push:
+    branches: [develop/box-runtime]
+    paths:
+      - 'Seal/Features/Box/**'
+      - 'Tools/BoxRuntimeProbe/**'
+      - 'Scripts/generate-box-test-project.py'
+      - 'Scripts/verify-box-runtime-test.py'
+      - '.github/workflows/box-seal-device-test.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: seal-box-device-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  device-test:
+    runs-on: macos-26
+    timeout-minutes: 45
+    env:
+      SEAL_BOX_RUNTIME_TEST: "1"
+      SEAL_TEST_VERSION: "1.1.1.10"
+      SEAL_TEST_DISPLAY_NAME: "Seal Box 测试版"
+      SEAL_BUILD_NUMBER: "1"
+      SEAL_GENERATE_UPDATE_MANIFEST: "0"
+      SEAL_OUTPUT_DIR: ${{ github.workspace }}/build/box-device-test
+      SEAL_SKIP_XCODEGEN: "1"
+    steps:
+      - uses: actions/checkout@v6.0.2
+        with:
+          persist-credentials: false
+      - name: Select Xcode 26.5
+        run: |
+          sudo xcode-select --switch /Applications/Xcode_26.5.app/Contents/Developer
+          xcodebuild -version
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: |
+            ~/.rustup/toolchains
+            ~/.cargo/registry
+            ~/.cargo/git
+            Vendor/Minimuxer/RustBridge/target
+            Vendor/Minimuxer/RustBridge/lib/RustBridge.xcframework
+          key: rustbridge-${{ runner.os }}-${{ hashFiles('Vendor/Minimuxer/RustBridge/Cargo.lock', 'Vendor/Minimuxer/RustBridge/Cargo.toml', 'Vendor/Minimuxer/RustBridge/Makefile', 'Vendor/Minimuxer/RustBridge/src/**') }}
+          restore-keys: rustbridge-${{ runner.os }}-
+      - name: Install pinned build dependencies
+        run: |
+          set -euo pipefail
+          python3 Scripts/fetch-pinned-altsign-dependencies.py
+          rustup toolchain install 1.97.1 --profile minimal --component llvm-tools-preview
+          rustup default 1.97.1
+          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.45.4/xcodegen.zip
+          echo "090ec29491aad50aec10631bf6e62253fed733c50f3aab0f5ffc86bc170bdbef  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 --check
+          ditto -x -k "$RUNNER_TEMP/xcodegen.zip" "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
+      - name: Verify existing native dependencies
+        run: |
+          bash Scripts/audit-rustbridge-source.sh
+          bash Scripts/ensure-rustbridge.sh
+          bash Scripts/ensure-unicorn.sh
+      - name: Generate explicit test project
+        run: |
+          python3 Scripts/generate-box-test-project.py
+          xcodegen generate --spec project-box-test.yml
+      - name: Compile and package Seal test IPA
+        run: |
+          set -o pipefail
+          mkdir -p build
+          bash Scripts/build-unsigned-ipa.sh 2>&1 | tee build/box-seal-build.log
+      - name: Verify actual IPA and publish artifact only
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=("$SEAL_OUTPUT_DIR"/Seal-*.ipa)
+          test "${#files[@]}" = 1
+          bash Scripts/verify-ipa.sh "${files[0]}"
+          test ! -e "$SEAL_OUTPUT_DIR/latest.json"
+      - name: Upload device test IPA
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: Seal-Box-Device-Test-unsigned
+          path: |
+            build/box-device-test/*.ipa
+            build/box-device-test/*.sha256
+          if-no-files-found: error
+      - name: Upload build evidence
+        if: always()
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: Seal-Box-Device-Test-log
+          path: build/box-seal-build.log
+          if-no-files-found: warn

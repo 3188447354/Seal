@@ -6,7 +6,11 @@ import Security
 @main
 struct ProbeScene: AppExtension {
     @Bind var extensionPoint: AppExtensionPoint {
+        #if BOX_RUNTIME_TEST
+        Identifier(host: "com.mjorb.seal", name: "BoxProbeScene")
+        #else
         Identifier(host: "org.seal.testing.BoxRuntimeProbe", name: "BoxProbeScene")
+        #endif
     }
 
     var configuration: AppExtensionSceneConfiguration {

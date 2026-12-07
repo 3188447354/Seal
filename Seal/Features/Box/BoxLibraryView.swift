@@ -1,10 +1,14 @@
-#if DEBUG
+#if DEBUG || BOX_RUNTIME_TEST
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
 struct BoxLibraryView: View {
     let isActive: Bool
+    #if BOX_RUNTIME_TEST
+    let appsViewModel: AppsViewModel
+    @State private var showNativeRuntimeTest = false
+    #endif
     @State private var guests: [BoxGuest] = []
     @State private var search = ""
     @State private var selectedGuestID: UUID?
@@ -25,6 +29,13 @@ struct BoxLibraryView: View {
 
     var body: some View {
         List {
+            #if BOX_RUNTIME_TEST
+            Section("真机运行验证") {
+                Button("打开内置原生运行目标") { showNativeRuntimeTest = true }
+                Text("只允许本构建内置的自有签名测试模块。导入的普通 IPA 尚不能原生启动。")
+                    .font(.footnote).foregroundStyle(Color.sealTextSecondary)
+            }
+            #endif
             if loading {
                 ProgressView()
             } else if guests.isEmpty {
@@ -75,6 +86,11 @@ struct BoxLibraryView: View {
                               mutate: perform)
             }
         }
+        #if BOX_RUNTIME_TEST
+        .sheet(isPresented: $showNativeRuntimeTest) {
+            BoxNativeRuntimeHost(appsViewModel: appsViewModel)
+        }
+        #endif
         .alert("Box", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
             Button("知道了", role: .cancel) { failure = nil }
         } message: {

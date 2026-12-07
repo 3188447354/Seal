@@ -3099,7 +3099,8 @@ final class AppsViewModel: ObservableObject {
         externalScript: VerifiedJITScript.Selection? = nil,
         requestedScriptName: String? = nil,
         sourceScheme: String? = nil,
-        keepLiveContainerInBackground: Bool = false
+        keepLiveContainerInBackground: Bool = false,
+        requireVerifiedRunningPID: Bool = false
     ) async -> ImportFailure? {
         let normalizedBundleIdentifier = bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
         guard normalizedBundleIdentifier.isEmpty == false || (processID.map { $0 > 0 } == true) else {
@@ -3321,6 +3322,16 @@ final class AppsViewModel: ObservableObject {
             }
         }
         let resolveExistingPID: @Sendable () throws -> Int32? = {
+            // Box's internal test target may only use the exact currently running
+            // system-reported PID, never launch a replacement or attach blindly.
+            if requireVerifiedRunningPID {
+                guard Minimuxer.isRemotePairing, !normalizedBundleIdentifier.isEmpty,
+                      let processID, processID > 0,
+                      try Minimuxer.runningAppForJIT(bundleId: normalizedBundleIdentifier) == processID else {
+                    throw ImportFailure(title: "无法核对 Box 运行进程", reason: "设备未确认内置运行目标与所选 PID 相符。", recovery: "确认运行目标仍打开并检查设备连接。", code: "SEAL-JIT-023")
+                }
+                return processID
+            }
             // LiveContainer's classic launch URL supplies only the host ID. Its
             // guest selection is consumed when the container starts, as in StikDebug.
             if launchLiveContainerGuest { return nil }

@@ -740,12 +740,16 @@ struct RootTabView: View {
             }
             .tag(AppSection.apps)
 
-            #if DEBUG
+            #if DEBUG || BOX_RUNTIME_TEST
             NavigationStack {
+                #if BOX_RUNTIME_TEST
+                BoxLibraryView(isActive: selection == .container, appsViewModel: appsViewModel)
+                #else
                 BoxLibraryView(isActive: selection == .container)
                     .navigationDestination(item: $containerLaunchRequest) { request in
                         LegacyContainerRoute(request: request)
                     }
+                #endif
             }
             .tabItem {
                 Label(AppSection.container.title, systemImage: AppSection.container.systemImage)

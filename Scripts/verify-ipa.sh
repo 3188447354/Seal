@@ -147,6 +147,13 @@ if grep -Eqi '\.(p12|pfx|p8|key|mobileprovision)$|PairingFile\.plist$|Auth\.json
   exit 1
 fi
 
+if [[ "${SEAL_BOX_RUNTIME_TEST:-0}" == "1" && -n "${SEAL_TEST_VERSION:-}" ]]; then
+  python3 "$repo_root/Scripts/verify-box-runtime-test.py" "$ipa"
+elif grep -Eq "^Payload/Seal\\.app/(Extensions/|Frameworks/BoxProbe(Guest|Plugin)\\.framework/)" <<<"$entries"; then
+  echo "Experimental Box runtime is forbidden in a standard distribution IPA" >&2
+  exit 1
+fi
+
 python3 "$repo_root/Scripts/audit-release-ipa.py" "$ipa"
 
 mkdir -p "$repo_root/build"

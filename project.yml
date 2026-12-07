@@ -384,6 +384,7 @@ targets:
       - package: ZIPFoundation
     settings:
       base:
+        SWIFT_INCLUDE_PATHS: "$(inherited) $(SRCROOT)/Vendor/SealArchive"
         PRODUCT_BUNDLE_IDENTIFIER: com.mjorb.seal.tests
         GENERATE_INFOPLIST_FILE: YES
   SealUITests:

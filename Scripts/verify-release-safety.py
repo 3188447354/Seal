@@ -5760,7 +5760,7 @@ def violations(load=read):
           "安全性由「排最后 + 撤销前 warning + 末尾重签恢复」保证，不靠「不撤」")
     r84_reconcile = section(
         r84_vm,
-        "private func reconcileInstalledAppsWithDevice(userInitiated: Bool) async -> Bool {",
+        "private func reconcileInstalledAppsWithDevice(userInitiated: Bool, records installedRecords: [AppRecord]) async -> Bool {",
         "private func ",
     )
     operation_coordinator_source = load("Seal/Application/OperationCoordinator.swift")
