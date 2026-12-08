@@ -1,4 +1,4 @@
-name: Seal Box Compile and Validate (IPA on hold)
+name: Seal Box Device Test IPA
 on:
   push:
     branches: [develop/box-runtime]
@@ -117,11 +117,25 @@ jobs:
           xcodebuild -project Seal.xcodeproj -scheme BoxEarlyRunner -configuration Release \
             -destination 'generic/platform=iOS' -derivedDataPath build/box-early-derived \
             CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build/box-ci-environment/early-runner.log
-      - name: Compile Seal Box without IPA packaging
+      - name: Build and verify unsigned Seal Box test IPA
         run: |
-          set -o pipefail
+          set -euo pipefail
           mkdir -p build
-          SEAL_COMPILE_ONLY=1 bash Scripts/build-unsigned-ipa.sh 2>&1 | tee build/box-seal-build.log
+          bash Scripts/build-unsigned-ipa.sh 2>&1 | tee build/box-seal-build.log
+          shopt -s nullglob
+          packages=("$SEAL_OUTPUT_DIR"/*.ipa)
+          test "${#packages[@]}" = 1
+          python3 Scripts/verify-box-runtime-test.py "${packages[0]}"
+          test ! -e "$SEAL_OUTPUT_DIR/latest.json"
+          (cd "$SEAL_OUTPUT_DIR" && shasum -a 256 --check "$(basename "${packages[0]}").sha256")
+      - name: Upload verified test IPA (unsigned, no release)
+        uses: actions/upload-artifact@v7.0.1
+        with:
+          name: Seal-Box-Device-Test-IPA
+          path: |
+            build/box-device-test/*.ipa
+            build/box-device-test/*.ipa.sha256
+          if-no-files-found: error
       - name: Upload build evidence
         if: always()
         uses: actions/upload-artifact@v7.0.1

@@ -6,11 +6,13 @@ cd "$repo_root"
 source Scripts/lib/release-config.sh
 source Scripts/lib/xcode-build.sh
 
-# Box delivery hold: compile-only is allowed, but never produce an IPA,
-# checksum or update manifest until this tracked hold is explicitly removed.
+# Keep standard delivery on hold until native Box acceptance. The owner explicitly
+# authorized an opt-in, versioned Box test artifact (2026-12-08), without updates.
 if [[ -f "$repo_root/docs/box/IPA_PACKAGING_HOLD" && "${SEAL_COMPILE_ONLY:-0}" != "1" ]]; then
-  echo "::error::IPA packaging is on hold pending complete Box runtime acceptance." >&2
-  exit 2
+  if [[ "${SEAL_BOX_RUNTIME_TEST:-0}" != "1" || -z "${SEAL_TEST_VERSION:-}" || "${SEAL_GENERATE_UPDATE_MANIFEST:-}" != "0" ]]; then
+    echo "::error::Standard IPA packaging remains on hold; only an explicit Box test IPA is authorized." >&2
+    exit 2
+  fi
 fi
 
 # Every distributable package is built from the same optimized Release config.

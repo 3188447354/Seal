@@ -85,6 +85,8 @@ struct AnisetteV3ClientTests {
             #expect(error as? AnisetteAllServersNetworkFailure == failure)
         }
         #expect(!RenewalCoordinator.isRetryable(failure))
+        let classified = AppleServiceFailurePolicy.anisetteServersUnreachableFailure(underlying: failure)
+        #expect(!RenewalCoordinator.isRetryable(classified))
         let nextRound = BackgroundRenewalAnisette()
         try await nextRound.acquire()
         await nextRound.finish()
