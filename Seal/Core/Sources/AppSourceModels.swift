@@ -1418,9 +1418,9 @@ struct AppSourceCatalogDocument: Decodable, Sendable {
         // /appstore 型静态聚合源（库卡、小清等）JSON 里不发分类名，只用数字 type 编码，
         // 且顶层带 unlockURL。这类源的编号含义一致，缺失时按同一套标签补全；
         // 源自带的分类名仍然优先。
-        if let sourceURL = declaredSourceURL.flatMap(URL.init(string:)),
-           sourceURL.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")) == "appstore",
-           container.contains(.unlockURL) {
+        if isKukaSource || (declaredSourceURL.flatMap(URL.init(string:)).map {
+            $0.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")) == "appstore"
+        } == true && container.contains(.unlockURL)) {
             let providerLabels = [
                 "0": "微信", "1": "应用", "2": "游戏", "3": "影音", "4": "工具", "5": "插件"
             ]

@@ -29,6 +29,8 @@ struct AppSourceCategoryTests {
         #expect(kuka.apps.first?.category == "游戏")
         let other = try decode(#"{"name":"Other","sourceURL":"https://example.com/appstore","apps":[{"name":"App","type":"2"}]}"#)
         #expect(other.apps.first?.category == nil)
+        let explicit = try decode(#"{"sourceURL":"https://app.ioskuka.com/appstore","typeMap":{"2":"自定义"},"apps":[{"name":"App","type":"2"}]}"#)
+        #expect(explicit.apps.first?.category == "自定义")
     }
 
     @Test
@@ -111,11 +113,13 @@ struct AppSourceCategoryTests {
           {"name":"PublicURL","version":"1","lock":1,"downloadURL":"https://example.com/new.ipa"}
         ]}
         """)
-        #expect(deviceCatalog.applyDeviceOnlyLinks(relativeTo: url, publicCatalog: publicCatalog) == 2)
+        let grantedCount = deviceCatalog.applyDeviceOnlyLinks(relativeTo: url, publicCatalog: publicCatalog)
+        #expect(grantedCount == 2)
         #expect(deviceCatalog.deviceCatalogGrantCount == 2)
         #expect(deviceCatalog.apps.filter(\.hasSourceDownloadAccess).map(\.name) == ["Granted", "Browser"])
         deviceCatalog.subtitle = "【解锁码状态】已到期。"
-        #expect(deviceCatalog.applyDeviceOnlyLinks(relativeTo: url, publicCatalog: publicCatalog) == 0)
+        let expiredCount = deviceCatalog.applyDeviceOnlyLinks(relativeTo: url, publicCatalog: publicCatalog)
+        #expect(expiredCount == 0)
     }
 
     @Test
