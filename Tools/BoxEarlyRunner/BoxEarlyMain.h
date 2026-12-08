@@ -11,6 +11,10 @@ int BoxInstallGuestFoundation(const char *bundlePath, const char *containerPath,
 #ifdef __OBJC__
 #include <CoreFoundation/CoreFoundation.h>
 CFBundleRef BoxCopyGuestCFBundle(void) CF_RETURNS_RETAINED;
+// Explicit container preferences for cooperating native modules only.
+// Persistent values only; registration defaults are not CF preferences.
+CFPropertyListRef BoxCopyGuestPreference(CFStringRef key) CF_RETURNS_RETAINED;
+Boolean BoxSetGuestPreference(CFStringRef key, CFPropertyListRef value);
 #endif
 int BoxGuestCFMainBundleMatches(void);
 int BoxCanStartGuestMain(void);

@@ -16,6 +16,7 @@
 @property(nonatomic, copy) NSString *boxDomain;
 @property(nonatomic) BOOL boxLastWriteFailed;
 - (instancetype)initWithFile:(NSURL *)file domain:(NSString *)domain values:(NSDictionary *)values;
+- (BOOL)boxSetPersistentValue:(id)value forKey:(NSString *)key;
 @end
 
 @implementation BoxContainerDefaults
@@ -55,7 +56,10 @@
     return YES;
 }
 - (void)setObject:(id)value forKey:(NSString *)key {
-    if (!key || !self.boxLock) return;
+    [self boxSetPersistentValue:value forKey:key];
+}
+- (BOOL)boxSetPersistentValue:(id)value forKey:(NSString *)key {
+    if (!key || !self.boxLock) return NO;
     // Copy the property-list graph so mutable caller data cannot alter
     // persisted values outside the lock.
     id copied = nil;
@@ -64,12 +68,12 @@
             format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
         if (!bytes || bytes.length > 8 * 1024 * 1024) {
             [NSException raise:NSInvalidArgumentException format:@"Invalid Box preference value"];
-            return;
+            return NO;
         }
         NSArray *decoded = [NSPropertyListSerialization propertyListWithData:bytes
             options:NSPropertyListImmutable format:nil error:nil];
         copied = decoded.firstObject;
-        if (!copied) return;
+        if (!copied) return NO;
     }
     [self.boxLock lock];
     NSMutableDictionary *next = [self.boxValues mutableCopy];
@@ -77,6 +81,7 @@
     BOOL saved = [self boxCommit:next];
     [self.boxLock unlock];
     if (saved) [[NSNotificationCenter defaultCenter] postNotificationName:NSUserDefaultsDidChangeNotification object:self];
+    return saved;
 }
 - (void)removeObjectForKey:(NSString *)key { [self setObject:nil forKey:key]; }
 - (void)registerDefaults:(NSDictionary<NSString *,id> *)registrationDictionary {
@@ -217,7 +222,23 @@ CFBundleRef BoxCopyGuestCFBundle(void) {
     }
     return bundle;
 }
-static NSUserDefaults *guestDefaults;
+static BoxContainerDefaults *guestDefaults;
+
+CFPropertyListRef BoxCopyGuestPreference(CFStringRef key) {
+    if (!guestDefaults || !key || CFGetTypeID(key) != CFStringGetTypeID()) return NULL;
+    id value = [guestDefaults persistentDomainForName:guestDefaults.boxDomain][(__bridge NSString *)key];
+    return value ? (__bridge_retained CFPropertyListRef)value : NULL;
+}
+
+Boolean BoxSetGuestPreference(CFStringRef key, CFPropertyListRef value) {
+    if (!guestDefaults || !key || CFGetTypeID(key) != CFStringGetTypeID()) return false;
+    if (value && !CFPropertyListIsValid(value, kCFPropertyListBinaryFormat_v1_0)) return false;
+    @try {
+        return [guestDefaults boxSetPersistentValue:(__bridge id)value forKey:(__bridge NSString *)key];
+    } @catch (NSException *exception) {
+        return false;
+    }
+}
 static NSBundle *BoxMainBundle(id self, SEL cmd) { return guestBundle; }
 static NSUserDefaults *BoxStandardDefaults(id self, SEL cmd) { return guestDefaults; }
 static void BoxResetDefaults(id self, SEL cmd) { /* retain selected domain */ }
@@ -281,7 +302,7 @@ int BoxInstallGuestFoundation(const char *bundlePath, const char *containerPath,
         Method reset = class_getClassMethod(NSUserDefaults.class, @selector(resetStandardUserDefaults));
         if (!main || !standard || !reset)
             return BoxIdentityFailure(error, errorSize, @"Foundation identity selectors unavailable.");
-        NSUserDefaults *defaults = [[BoxContainerDefaults alloc] initWithFile:file domain:identity values:values];
+        BoxContainerDefaults *defaults = [[BoxContainerDefaults alloc] initWithFile:file domain:identity values:values];
         if (!defaults) return BoxIdentityFailure(error, errorSize, @"Guest preference initialization failed.");
         guestBundle = bundle;
         guestDefaults = defaults;

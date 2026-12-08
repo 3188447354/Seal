@@ -151,3 +151,7 @@ Box 宿主将 EXHostViewController 的实际系统激活/断开 delegate 接入�
 ## 标准偏好 suite 搜索列表边界
 
 专项 CI 47927615606 六轮 Foundation 检查、两次 Xcode 构建通过，CF 主身份仍为 0。标准偏好单容器实现不支持附加 suite 搜索列表，显式拒绝 addSuiteNamed，removeSuiteNamed 不转发至宿主；不从宿主管理偏好查询 forced 状态。新增对应回归断言。此为隔离边界修正，不是显式 suite 初始化、系统 CFPreferences 或普通 IPA 启动实现；系统管理偏好语义不在该自定义存储中提供。待新 CI，IPA 打包暂停不变。
+
+## 显式 CoreFoundation 类型偏好桥接
+
+专项 CI 47938343728 两次 Xcode 构建和六轮 Foundation 检查通过，CF 主身份仍为 0。新增 BoxCopyGuestPreference/BoxSetGuestPreference，供主动接入的可信原生模块使用 CF 类型读写所选容器的同一持久域，复用原子提交及锁，返回真实写入结果，不读取注册默认值。测试覆盖双向读取、删除、重启及写入失败。未替换系统 CFPreferences 符号，普通 IPA 无需修改即可透明使用的目标仍未实现；独立 Guest UIApplication 启动仍受扩展 API 限制。新测试待 Apple SDK CI，IPA 暂停不变。

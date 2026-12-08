@@ -56,6 +56,15 @@ int main(int argc, char **argv) {
             assert([[defaults persistentDomainNames] isEqualToArray:@[@"org.seal.box.fixture"]]);
             [defaults registerDefaults:@{@"transient": @7}];
             [defaults setInteger:42 forKey:@"counter"];
+            assert(BoxCopyGuestPreference(CFSTR("transient")) == NULL);
+            assert(BoxSetGuestPreference(CFSTR("cf-value"), CFSTR("shared")));
+            assert([[defaults stringForKey:@"cf-value"] isEqualToString:@"shared"]);
+            CFPropertyListRef cfValue = BoxCopyGuestPreference(CFSTR("cf-value"));
+            assert(cfValue && CFEqual(cfValue, CFSTR("shared")));
+            CFRelease(cfValue);
+            assert(BoxSetGuestPreference(CFSTR("cf-deleted"), CFSTR("remove")));
+            assert(BoxSetGuestPreference(CFSTR("cf-deleted"), NULL));
+            assert(BoxCopyGuestPreference(CFSTR("cf-deleted")) == NULL);
             [defaults setObject:@"persisted" forKey:@"text"];
             [defaults setObject:@"delete" forKey:@"removed"];
             [defaults removeObjectForKey:@"removed"];
@@ -78,6 +87,8 @@ int main(int argc, char **argv) {
             NSFileManager *fm = NSFileManager.defaultManager;
             assert([fm moveItemAtPath:preferences toPath:backup error:nil]);
             assert([fm createFileAtPath:preferences contents:[NSData data] attributes:nil]);
+            assert(!BoxSetGuestPreference(CFSTR("cf-value"), CFSTR("failed")));
+            assert([[defaults stringForKey:@"cf-value"] isEqualToString:@"shared"]);
             [defaults setInteger:99 forKey:@"counter"];
             assert(![defaults synchronize]);
             assert([defaults integerForKey:@"counter"] == 42);
@@ -95,6 +106,10 @@ int main(int argc, char **argv) {
             assert([defaults integerForKey:@"existingCounter"] == 12);
             assert([defaults objectForKey:@"legacyCounter"] == nil);
         } else if (strcmp(argv[3], "read") == 0) {
+            CFPropertyListRef cfValue = BoxCopyGuestPreference(CFSTR("cf-value"));
+            assert(cfValue && CFEqual(cfValue, CFSTR("shared")));
+            CFRelease(cfValue);
+            assert(BoxCopyGuestPreference(CFSTR("cf-deleted")) == NULL);
             assert([defaults integerForKey:@"counter"] == 42);
             assert([[defaults stringForKey:@"text"] isEqualToString:@"persisted"]);
             assert([defaults objectForKey:@"removed"] == nil);
