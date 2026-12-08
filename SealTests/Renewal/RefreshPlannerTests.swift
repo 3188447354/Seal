@@ -95,6 +95,14 @@ struct RefreshPlannerTests {
     }
 
     @Test
+    func missingTeamGuidanceWithEmptyAccountLibraryPreservesTeamRequirement() {
+        let reason = RefreshPlanner.reason(for: .recordedAccountMissing(recordedTeamID: "TEAM000001"),
+                                           hasAddedAccounts: false)
+        #expect(reason.contains("添加 Apple ID"))
+        #expect(reason.contains("原签名团队"))
+    }
+
+    @Test
     func unverifiedDeviceRecoveryIsExcludedFromInstalledListAndRenewal() {
         var app = app(name: "Recovered", expiry: nil, accountID: UUID())
         app.needsIPAImport = true

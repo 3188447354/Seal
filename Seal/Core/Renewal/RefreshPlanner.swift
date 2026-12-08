@@ -75,7 +75,9 @@ struct RefreshPlanner: Sendable {
         case .recordedAccountNeedsVerification:
             return "前往「我的」重新验证原签名账号，然后再续签。"
         case .recordedAccountMissing:
-            return "前往「我的」添加原签名团队的 Apple ID，然后再续签。"
+            return hasAddedAccounts
+                ? "前往「我的」添加原签名团队的 Apple ID，然后再续签。"
+                : "前往「我的」添加 Apple ID（必须属于原签名团队），然后再续签。"
         case .noSelectableAccount:
             return hasAddedAccounts
                 ? "前往「我的」重新验证 Apple ID，然后再续签。"
