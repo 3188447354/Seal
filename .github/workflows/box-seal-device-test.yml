@@ -30,7 +30,7 @@ jobs:
     timeout-minutes: 45
     env:
       SEAL_BOX_RUNTIME_TEST: "1"
-      SEAL_TEST_VERSION: "1.1.1.10"
+      SEAL_TEST_VERSION: "1.1.1.4"
       SEAL_TEST_DISPLAY_NAME: "Seal Box 测试版"
       SEAL_BUILD_NUMBER: "1"
       SEAL_GENERATE_UPDATE_MANIFEST: "0"
