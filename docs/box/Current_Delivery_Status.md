@@ -163,3 +163,7 @@ Box 宿主将 EXHostViewController 的实际系统激活/断开 delegate 接入�
 ## BoxLiveProcess 单次启动请求撤销与早期主入口失败处理
 
 专项 CI 47974435680 六轮 Foundation 检查及两次 Xcode 构建通过，CF 主身份仍为 0。宿主中断或取消尚未消费的独立启动请求时，在运行锁内只撤销匹配 UUID 的请求及其专用签名副本，不触碰其他请求或原 IPA；消费必须有匹配的 requested 状态。独立应用 Runner 在调用 dyld 前的失败会清理本次解包目录，非零 Guest main 返回标记失败。增加 iOS 单次请求撤销、其他请求隔离及消费后不撤销测试。Apple App Extension Programming Guide 明确扩展不能访问 UIApplication.sharedApplication；AppExtensionProcess 仅管理扩展进程，并非普通 application 进程启动 API。当前非 UI 扩展仍不能启动普通 IPA，未绕过系统授权，也没有实现远程普通 UIApplication Scene。新代码待 CI 和设备验证，IPA 打包暂停不变。
+
+## 全局 CI 已签名包安装回归修复
+
+48038997986 专项通过；48038997647 全局失败，已签名包安装七个用例因 Original.ipa 不存在而抛 ENOENT。AppFileStore.fileURL 仅校验路径范围，不保证文件存在；安装插件核验分支先调用 exists，再读取原包，原包不存在时使用已有的签名归档核验路径。保留显式预期插件清单优先级及全部归档验证，原包存在但损坏仍报错。现有七个失败用例覆盖此路径，待 CI 重跑。其他 UI 和 mutation guard 失败尚待定位；不关闭验证，IPA 暂停不变。普通 Guest 真机启动仍未完成。

@@ -4658,7 +4658,8 @@ actor SigningCoordinator {
                 expectedPluginPaths: expected,
                 signedArchive: sharedArchive
             )
-        } else if let sourceURL = try? await fileStore.fileURL(relativePath: updated.ipaRelativePath) {
+        } else if try await fileStore.exists(relativePath: updated.ipaRelativePath) {
+            let sourceURL = try await fileStore.fileURL(relativePath: updated.ipaRelativePath)
             installedPluginPaths = try IPAPluginEdit.validateSignedArtifact(
                 sourceIPA: sourceURL,
                 signedArchive: sharedArchive
