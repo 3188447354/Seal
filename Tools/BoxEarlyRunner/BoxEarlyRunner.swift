@@ -37,12 +37,18 @@ enum BoxEarlyRunner {
         defer { withExtendedLifetime(lease) {} }
         let request = try BoxLiveProcess.consume(root: root, preparedMain: true, expectedID: requestID)
         defer { BoxLiveProcess.report(root: root, id: request.id, stage: .failed) }
+        let paths = try BoxLiveProcess.paths(for: request, root: root)
+        guard paths.ipa == BoxLiveProcess.signedArtifact(request.id, root: root) else {
+            throw BoxSandbox.failure("普通 IPA 缺少单次启动专用重签副本。")
+        }
+        defer { try? FileManager.default.removeItem(at: paths.ipa) }
         guard BoxCanStartGuestMain() != 0 else {
             throw BoxSandbox.failure("运行进程已经初始化 UIApplication，拒绝重复启动。")
         }
-        let paths = try BoxLiveProcess.paths(for: request, root: root)
-        defer { try? FileManager.default.removeItem(at: paths.ipa) }
         let prepared = try BoxPreparedIPA.prepare(paths.ipa, launch: request.runtimeLaunch, preparedMain: true)
+        var attemptedMain = false
+        // Before dlopen no guest code could hold references to this extraction.
+        defer { if !attemptedMain { try? FileManager.default.removeItem(at: prepared.root) } }
         // Keep loaded code/resources alive until process exit, even if main
         // returns or an initializer failed. The system reclaims the process.
         guard let entry = prepared.bundle.preparedMain else {
@@ -99,6 +105,7 @@ enum BoxEarlyRunner {
         lifecycle.start()
         BoxLiveProcess.report(root: root, id: request.id, stage: .invokingMain)
         var result: Int32 = 0
+        attemptedMain = true
         let status = image.path.withCString { path in
             error.withUnsafeMutableBufferPointer { buffer in
                 BoxExecutePreparedMain(path, entry.fileOffset, &result, buffer.baseAddress, buffer.count)
@@ -110,7 +117,7 @@ enum BoxEarlyRunner {
         }
         // Keep the lease until exit; a native Guest may have registered
         // atexit handlers or left threads running after main returned.
-        BoxLiveProcess.report(root: root, id: request.id, stage: .returned)
+        BoxLiveProcess.report(root: root, id: request.id, stage: result == 0 ? .returned : .failed)
         withExtendedLifetime((lease, lifecycle)) { exit(result) }
     }
 }

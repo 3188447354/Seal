@@ -246,3 +246,46 @@ struct BoxLibraryTests {
         return url
     }
 }
+
+
+#if os(iOS)
+struct BoxLiveProcessRequestTests {
+    @Test
+    func abandoningPendingMainIsScopedAndCannotCancelConsumedRequest() throws {
+        let root = FileManager.default.temporaryDirectory
+            .resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let lease = try BoxRuntimeLease(root: root)
+        defer { withExtendedLifetime(lease) {} }
+        let first = UUID()
+        let other = UUID()
+        let hash = String(repeating: "a", count: 64)
+        let launch = BoxLaunchDescriptor(guestID: UUID(), containerID: UUID(),
+                                         bundleIdentifier: "org.seal.fixture", sha256: hash)
+        let request = BoxLiveProcess.Request(id: first, createdAt: Date(), launch: launch,
+                                            packageID: UUID(), storageID: nil,
+                                            signedSHA256: hash, preparedMain: true)
+        let artifact = BoxLiveProcess.signedArtifact(first, root: root)
+        let otherArtifact = BoxLiveProcess.signedArtifact(other, root: root)
+        try Data([1]).write(to: artifact)
+        try Data([2]).write(to: otherArtifact)
+        try BoxLiveProcess.publish(request, root: root)
+        #expect(try !BoxLiveProcess.abandonPendingMain(root: root, id: other))
+        #expect(FileManager.default.fileExists(atPath: artifact.path))
+        #expect(try BoxLiveProcess.abandonPendingMain(root: root, id: first))
+        #expect(BoxLiveProcess.status(root: root, id: first)?.stage == .failed)
+        #expect(!FileManager.default.fileExists(atPath: artifact.path))
+        #expect(FileManager.default.fileExists(atPath: otherArtifact.path))
+        #expect(throws: (any Error).self) {
+            try BoxLiveProcess.consume(root: root, preparedMain: true, expectedID: first)
+        }
+        try Data([1]).write(to: artifact)
+        try BoxLiveProcess.publish(request, root: root)
+        _ = try BoxLiveProcess.consume(root: root, preparedMain: true, expectedID: first)
+        #expect(try !BoxLiveProcess.abandonPendingMain(root: root, id: first))
+        #expect(FileManager.default.fileExists(atPath: artifact.path))
+        #expect(BoxLiveProcess.status(root: root, id: first)?.stage == .preparing)
+    }
+}
+#endif

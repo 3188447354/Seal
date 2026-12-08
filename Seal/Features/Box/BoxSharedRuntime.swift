@@ -181,6 +181,23 @@ enum BoxLiveProcess {
         }
     }
 
+    // Caller holds BoxRuntimeLease. Only abandon the exact, unconsumed
+    // request. Never cancel a newer request or touch the original package.
+    @discardableResult
+    static func abandonPendingMain(root: URL, id: UUID) throws -> Bool {
+        guard status(root: root, id: id)?.stage == .requested,
+              let request = try? pendingRequest(root: root, preparedMain: true, expectedID: id),
+              request.signedSHA256 != nil else { return false }
+        try FileManager.default.removeItem(at: pending(root))
+        report(root: root, id: id, stage: .failed)
+        let artifact = signedArtifact(id, root: root)
+        if FileManager.default.fileExists(atPath: artifact.path) {
+            let disposable = try BoxSandbox.regular(artifact)
+            try FileManager.default.removeItem(at: disposable)
+        }
+        return true
+    }
+
     static func pendingRequest(root: URL, preparedMain: Bool = false, expectedID: UUID? = nil) throws -> Request {
         let url = try BoxSandbox.regular(pending(root))
         let attributes = try url.resourceValues(forKeys: [.fileSizeKey])
@@ -204,6 +221,9 @@ enum BoxLiveProcess {
 
     static func consume(root: URL, preparedMain: Bool = false, expectedID: UUID? = nil) throws -> Request {
         let request = try pendingRequest(root: root, preparedMain: preparedMain, expectedID: expectedID)
+        guard status(root: root, id: request.id)?.stage == .requested else {
+            throw BoxSandbox.failure("启动请求没有匹配的待启动状态。")
+        }
         try FileManager.default.removeItem(at: pending(root))
         report(root: root, id: request.id, stage: .preparing)
         return request

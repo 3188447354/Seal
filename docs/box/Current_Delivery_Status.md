@@ -159,3 +159,7 @@ Box 宿主将 EXHostViewController 的实际系统激活/断开 delegate 接入�
 ## 显式 CF 偏好多键事务
 
 专项 CI 47965938513 六轮 Foundation 检查、两次 Xcode 构建通过，CF 主身份仍为 0。新增 BoxSetGuestPreferences，先验证并冻结更新字典和删除列表，再在同一锁内原子提交一次；同键删除优先。回归覆盖非法删除键、文件写入失败不改变旧值、重启持久化。仅供主动接入模块使用，不替换系统 CFPreferences，不改变独立进程授权或 IPA 暂停状态。新测试待 CI。
+
+## BoxLiveProcess 单次启动请求撤销与早期主入口失败处理
+
+专项 CI 47974435680 六轮 Foundation 检查及两次 Xcode 构建通过，CF 主身份仍为 0。宿主中断或取消尚未消费的独立启动请求时，在运行锁内只撤销匹配 UUID 的请求及其专用签名副本，不触碰其他请求或原 IPA；消费必须有匹配的 requested 状态。独立应用 Runner 在调用 dyld 前的失败会清理本次解包目录，非零 Guest main 返回标记失败。增加 iOS 单次请求撤销、其他请求隔离及消费后不撤销测试。Apple App Extension Programming Guide 明确扩展不能访问 UIApplication.sharedApplication；AppExtensionProcess 仅管理扩展进程，并非普通 application 进程启动 API。当前非 UI 扩展仍不能启动普通 IPA，未绕过系统授权，也没有实现远程普通 UIApplication Scene。新代码待 CI 和设备验证，IPA 打包暂停不变。

@@ -98,6 +98,7 @@ final class BoxNativeGuestSession: ObservableObject {
     }
 
     func stop() {
+        let stoppedID = generation
         generation = nil
         controller = nil
         scene?.invalidate()
@@ -107,6 +108,17 @@ final class BoxNativeGuestSession: ObservableObject {
         process?.invalidate()
         process = nil
         running = false
+        // A failed XPC connection can leave a signed request published but
+        // never consumed. Revoke only this request if the runtime lease is free.
+        if let id = stoppedID, let root = BoxSandbox.root {
+            do {
+                let lease = try BoxRuntimeLease(root: root)
+                defer { withExtendedLifetime(lease) {} }
+                _ = try BoxLiveProcess.abandonPendingMain(root: root, id: id)
+            } catch {
+                NSLog("[Box] Pending Guest cancellation unavailable; runtime may hold the lease.")
+            }
+        }
     }
 }
 
