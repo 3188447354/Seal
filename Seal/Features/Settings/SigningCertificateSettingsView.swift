@@ -1744,97 +1744,50 @@ private struct CertificateExportDocument: FileDocument {
     }
 }
 
-private struct ImportedSigningCertificateSheet: View {
-    private enum Selection: String {
-        case certificate
-        case profiles
-        case archive
+/// Collect a complete batch from Files, including separate visits to different folders.
+/// Failed selections leave the previous draft untouched; raw key material stays in memory.
+struct PaidCertificateImportFiles {
+    struct Certificate {
+        let name: String
+        let data: Data
+    }
+    private(set) var certificates: [Certificate] = []
+    private(set) var profiles: [Data] = []
 
+    mutating func append(_ urls: [URL]) throws {
+        guard urls.count <= 64 else {
+            throw ImportedSigningCertificate.failure("一次最多选择 64 个文件。")
+        }
+        var draft = self
+        for url in urls {
+            switch url.pathExtension.lowercased() {
+            case "p12":
+                draft.addCertificate(name: url.lastPathComponent, data: try Self.read(url, suffix: "p12"))
+            case "mobileprovision":
+                draft.addProfile(try Self.read(url, suffix: "mobileprovision"))
+            case "zip":
+                let archive = try Self.readArchive(url)
+                draft.addCertificate(name: url.lastPathComponent, data: archive.p12)
+                for profile in archive.profiles { draft.addProfile(profile) }
+            default:
+                throw ImportedSigningCertificate.failure("请选择 P12、MobileProvision 或证书 ZIP 文件。")
+            }
+            let bytes = draft.certificates.reduce(0) { $0 + $1.data.count } + draft.profiles.reduce(0) { $0 + $1.count }
+            guard draft.certificates.count + draft.profiles.count <= 64, bytes <= 32 * 1024 * 1024 else {
+                throw ImportedSigningCertificate.failure("已选证书及描述文件过多，请分批导入。")
+            }
+        }
+        self = draft
     }
 
-    @Environment(\.dismiss) private var dismiss
-    @State private var selection: Selection = .certificate
-    @State private var showsImporter = false
-    @State private var certificate: Data?
-    @State private var certificateName = ""
-    @State private var profiles: [Data] = []
-    @State private var password = ""
-    @State private var errorMessage: String?
-    @State private var skippedProfiles = 0
-    let onImport: (ImportedSigningCertificate) -> Void
+    private mutating func addCertificate(name: String, data: Data) {
+        if !certificates.contains(where: { $0.data == data }) {
+            certificates.append(Certificate(name: name, data: data))
+        }
+    }
 
-    var body: some View {
-        SealDrawer(title: "导入付费证书", heightTier: .compact) {
-            VStack(alignment: .leading, spacing: 14) {
-                Button("选择证书 ZIP") {
-                    selection = .archive
-                    showsImporter = true
-                }
-                Divider()
-                Button(certificateName.isEmpty ? "选择 P12 证书" : certificateName) {
-                    selection = .certificate
-                    showsImporter = true
-                }
-                Divider()
-                Button(profiles.isEmpty ? "选择描述文件" : "已选 \(profiles.count) 份描述文件") {
-                    selection = .profiles
-                    showsImporter = true
-                }
-                Divider()
-                SecureField("证书密码（可留空）", text: $password)
-                    .onChange(of: password) { _, _ in errorMessage = nil }
-                if let errorMessage {
-                    Text(errorMessage).foregroundStyle(.red)
-                }
-            }
-            .padding(16)
-            .sealContentCard(.prominent)
-        } footer: {
-            Button("导入证书") { save() }
-                .frame(maxWidth: .infinity)
-                .sealPrimaryAction(cornerRadius: 14)
-                .disabled(certificate == nil || profiles.isEmpty)
-        }
-        .background {
-            SealLocalFilePicker(
-                isPresented: showsImporter,
-                contentTypes: [.item],
-                allowsMultipleSelection: selection == .profiles
-            ) { [selection] result in
-                showsImporter = false
-                guard let result else { return }
-                do {
-                    let urls = try result.get()
-                    defer {
-                        urls.forEach { SealPickedFileCopy.discard(at: $0) }
-                    }
-                    guard let firstURL = urls.first else { return }
-                    switch selection {
-                    case .certificate:
-                        certificate = try Self.read(firstURL, suffix: "p12")
-                        certificateName = firstURL.lastPathComponent
-                    case .archive:
-                        let imported = try Self.readArchive(firstURL)
-                        certificate = imported.p12
-                        certificateName = firstURL.lastPathComponent
-                        profiles = imported.profiles
-                    case .profiles:
-                        profiles = urls.map { (try? Self.read($0, suffix: "mobileprovision")) ?? Data() }
-                    }
-                    errorMessage = nil
-                } catch {
-                    errorMessage = (error as? ImportFailure)?.reason ?? error.localizedDescription
-                }
-            }
-        }
-        .alert("证书已导入", isPresented: Binding(
-            get: { skippedProfiles > 0 },
-            set: { if !$0 { dismiss() } }
-        )) {
-            Button("完成") { dismiss() }
-        } message: {
-            Text("已跳过 \(skippedProfiles) 份无效或不匹配的描述文件。")
-        }
+    private mutating func addProfile(_ data: Data) {
+        if !profiles.contains(data) { profiles.append(data) }
     }
 
     static func read(_ url: URL, suffix: String, limit: Int = 1024 * 1024) throws -> Data {
@@ -1843,6 +1796,9 @@ private struct ImportedSigningCertificateSheet: View {
         }
         let accessing = url.startAccessingSecurityScopedResource()
         defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+        guard (try url.resourceValues(forKeys: [.isRegularFileKey])).isRegularFile == true else {
+            throw ImportedSigningCertificate.failure("请选择文件，而不是文件夹。")
+        }
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         guard let data = try handle.read(upToCount: limit + 1), !data.isEmpty, data.count <= limit else {
@@ -1852,7 +1808,7 @@ private struct ImportedSigningCertificateSheet: View {
 
     }
 
-    private static func readArchive(_ url: URL) throws -> (p12: Data, profiles: [Data]) {
+    static func readArchive(_ url: URL) throws -> (p12: Data, profiles: [Data]) {
         let archive = try Archive(data: read(url, suffix: "zip", limit: 16 * 1024 * 1024), accessMode: .read)
         var certificate: Data?
         var profiles: [Data] = []
@@ -1884,19 +1840,98 @@ private struct ImportedSigningCertificateSheet: View {
         return (certificate, profiles)
     }
 
-    private func save() {
-        guard let certificate else { return }
-        do {
-            let result = try ImportedSigningCertificate.importing(p12: certificate, password: password, profiles: profiles)
-            try result.certificate.save()
-            password = ""
-            onImport(result.certificate)
-            if result.skippedProfiles > 0 {
-                skippedProfiles = result.skippedProfiles
-            } else {
-                dismiss()
+}
+
+private struct ImportedSigningCertificateSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var showsImporter = false
+    @State private var files = PaidCertificateImportFiles()
+    @State private var password = ""
+    @State private var errorMessage: String?
+    @State private var skippedProfiles = 0
+    let onImport: (ImportedSigningCertificate) -> Void
+
+    var body: some View {
+        SealDrawer(title: "导入付费证书", heightTier: .compact) {
+            VStack(alignment: .leading, spacing: SealLayout.sectionSpacing) {
+                Button {
+                    showsImporter = true
+                } label: {
+                    Label("选择证书、描述文件或 ZIP", systemImage: "folder")
+                }
+                .accessibilityIdentifier("paid-certificate-select-files")
+                Text("可在文件中多选，也可分次添加。不同密码的 P12 请分批导入。")
+                    .font(.footnote)
+                    .foregroundStyle(Color.sealTextSecondary)
+                if !files.certificates.isEmpty || !files.profiles.isEmpty {
+                    Divider()
+                    Text("已选 \(files.certificates.count) 份证书、\(files.profiles.count) 份描述文件")
+                        .font(.subheadline.weight(.medium))
+                        .accessibilityIdentifier("paid-certificate-file-count")
+                    ForEach(Array(files.certificates.enumerated()), id: \.offset) { _, item in
+                        Text(item.name).font(.caption).foregroundStyle(Color.sealTextSecondary).lineLimit(1)
+                    }
+                    Button("清空已选文件") {
+                        files = PaidCertificateImportFiles()
+                        errorMessage = nil
+                    }
+                    .font(.footnote)
+                }
+                Divider()
+                SecureField("证书密码（可留空）", text: $password)
+                    .onChange(of: password) { _, _ in errorMessage = nil }
+                if let errorMessage {
+                    Text(errorMessage).font(.footnote).foregroundStyle(.red)
+                }
             }
-        } catch { errorMessage = (error as? ImportFailure)?.reason ?? error.localizedDescription }
+            .padding(SealLayout.cardContentInset)
+            .sealContentCard(.prominent)
+        } footer: {
+            Button("导入证书") { save() }
+                .frame(maxWidth: .infinity)
+                .sealPrimaryAction(cornerRadius: SealLayout.primaryActionCornerRadius)
+                .disabled(files.certificates.isEmpty || files.profiles.isEmpty)
+                .accessibilityIdentifier("paid-certificate-import-confirm")
+        }
+        .fileImporter(isPresented: $showsImporter, allowedContentTypes: [.data, .zip], allowsMultipleSelection: true) { result in
+            do {
+                try files.append(result.get())
+                errorMessage = nil
+            } catch {
+                errorMessage = (error as? ImportFailure)?.reason ?? error.localizedDescription
+            }
+        }
+        .tint(.sealAccent)
+        .alert("证书已导入", isPresented: Binding(
+            get: { skippedProfiles > 0 },
+            set: { if !$0 { dismiss() } }
+        )) {
+            Button("完成") { dismiss() }
+        } message: {
+            Text("已跳过 \(skippedProfiles) 份无效或与所选证书均不匹配的描述文件。")
+        }
+    }
+
+    private func save() {
+        guard !files.certificates.isEmpty, !files.profiles.isEmpty else { return }
+        do {
+            let imported = try files.certificates.map { item in
+                do {
+                    return try ImportedSigningCertificate.importing(p12: item.data, password: password, profiles: files.profiles).certificate
+                } catch {
+                    throw ImportedSigningCertificate.failure("\(item.name)：\((error as? ImportFailure)?.reason ?? error.localizedDescription)")
+                }
+            }
+            try ImportedSigningCertificate.saveAll(imported)
+            let matched = Set(imported.flatMap(\.profiles))
+            skippedProfiles = files.profiles.filter { !matched.contains($0) }.count
+            password = ""
+            if let last = imported.last { onImport(last) }
+            files = PaidCertificateImportFiles()
+            if skippedProfiles == 0 { dismiss() }
+        } catch {
+            errorMessage = (error as? ImportFailure)?.reason ?? error.localizedDescription
+        }
     }
 }
 

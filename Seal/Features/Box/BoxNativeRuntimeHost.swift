@@ -94,20 +94,20 @@ struct BoxNativeRuntimeHost: View {
                 .sealContentCard(.standard)
                 if BoxSandbox.root != nil {
                     Button("检查普通 IPA 独立进程（实验）") { startEarlyLaunch() }
-                        .sealPrimaryAction(cornerRadius: 14)
+                        .sealPrimaryAction(cornerRadius: SealLayout.primaryActionCornerRadius)
                         .disabled(busy || sharedLaunch || earlySession.running || earlyMonitor?.identities.count != 1)
                     if earlySession.running {
                         Button("结束独立进程检查") { earlySession.stop() }
-                            .sealOutlineAction(cornerRadius: 14)
+                            .sealOutlineAction(cornerRadius: SealLayout.primaryActionCornerRadius)
                     }
                     if !earlySession.message.isEmpty {
                         Text(earlySession.message).font(.caption).foregroundStyle(.secondary)
                     }
                     Button("在 Box 中运行所选容器") { startSharedLaunch(resign: false) }
-                        .sealPrimaryAction(cornerRadius: 14)
+                        .sealPrimaryAction(cornerRadius: SealLayout.primaryActionCornerRadius)
                         .disabled(busy || sharedLaunch || earlySession.running || monitor?.identities.count != 1)
                     Button("使用当前证书重签并运行") { startSharedLaunch(resign: true) }
-                        .sealOutlineAction(cornerRadius: 14)
+                        .sealOutlineAction(cornerRadius: SealLayout.primaryActionCornerRadius)
                         .disabled(busy || sharedLaunch || earlySession.running || monitor?.identities.count != 1)
                     Text("使用 Box 专属共享目录，无需复制运行配置或 ZIP。已启用的可信 dylib 随重签副本加载；仅支持 ABI 2 原生模块。")
                         .font(.caption).foregroundStyle(.secondary)
@@ -116,18 +116,18 @@ struct BoxNativeRuntimeHost: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Button("准备并重签普通 IPA 主程序") { prepareNativeMain() }
-                    .sealOutlineAction(cornerRadius: 14)
+                    .sealOutlineAction(cornerRadius: SealLayout.primaryActionCornerRadius)
                     .disabled(busy || sharedLaunch || earlySession.running)
                 Text("生成原生加载准备包，仅供后续早期启动进程使用，不能直接安装或运行。")
                     .font(.caption).foregroundStyle(.secondary)
                 Button("导出 IPA 到文件") { exportSelectedGuest() }
-                    .sealPrimaryAction(cornerRadius: 14)
+                    .sealPrimaryAction(cornerRadius: SealLayout.primaryActionCornerRadius)
                     .disabled(busy)
                 HStack(spacing: 10) {
                     Button("导出容器数据") { exportContainer() }
-                        .sealOutlineAction(cornerRadius: 14)
+                        .sealOutlineAction(cornerRadius: SealLayout.primaryActionCornerRadius)
                     Button("同步运行数据") { returnPicker = true }
-                        .sealOutlineAction(cornerRadius: 14)
+                        .sealOutlineAction(cornerRadius: SealLayout.primaryActionCornerRadius)
                 }
                 .disabled(busy)
                 Text("在独立运行进程中粘贴运行配置，再选择导出的 IPA。原生模块以所选容器 UUID 保存数据，更新 IPA 不改变此目录。解释器执行真实 ARM64 指令，支持部分包内动态链接和受控 C 接口。支持部分 Foundation Objective-C 消息调用；Guest 自定义类、Swift Runtime 及 UIKit/SwiftUI 界面尚未接入。")
@@ -161,6 +161,7 @@ struct BoxNativeRuntimeHost: View {
             .padding(.vertical, 12)
             .sealReadableWidth()
             .sealScreenBackground()
+            .tint(.sealAccent)
             .navigationTitle("Box · JIT-Less")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) {

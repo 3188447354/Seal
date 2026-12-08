@@ -56,8 +56,6 @@ struct AppSourcesRootView: View, Equatable {
     @State private var crossSourceResults: [CrossSourceSearchResult] = []
     @State private var sourceSearchIndexes: [UUID: AppSourceSearchIndex] = [:]
     @State private var displayedCrossSourceSearch = ""
-    @ScaledMetric(relativeTo: .body) private var sourceSearchHeight: CGFloat = 46
-    @ScaledMetric(relativeTo: .body) private var sourceSearchRowHeight: CGFloat = 35
     @State private var operationError: String?
     @State private var isRefreshingOfficialSource = false
     @State private var isRefreshingSourceList = false
@@ -66,7 +64,7 @@ struct AppSourcesRootView: View, Equatable {
     @Binding private var incomingSourceAddresses: String?
     @State private var sourceAddressPrefill = ""
     @State private var navigationPath: [AppSourceDestination] = []
-    @ScaledMetric(relativeTo: .largeTitle) private var sealTitleSize = 34
+    @ScaledMetric(relativeTo: .largeTitle) private var sealTitleSize = SealLayout.rootPageTitleSize
 
     nonisolated static func == (lhs: AppSourcesRootView, rhs: AppSourcesRootView) -> Bool {
         // Parent tab selection and signing progress do not change the source screen's model.
@@ -210,7 +208,7 @@ struct AppSourcesRootView: View, Equatable {
     }
 
     private var sourceList: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: SealLayout.rootPageSpacing) {
             SealRootPageHeader(
                 title: "软件源",
                 titleSize: sealTitleSize,
@@ -227,12 +225,11 @@ struct AppSourcesRootView: View, Equatable {
 
             // 搜索框保持 46pt 视觉高度；行占位与应用页 35pt 分组栏一致。
             sourceSearchField
-                .frame(height: sourceSearchRowHeight)
 
             sourceRows
         }
         .padding(.horizontal, SealLayout.screenHorizontalInset)
-        .padding(.top, 18)
+        .padding(.top, SealLayout.rootPageTopInset)
         .sealReadableWidth()
         .toolbar(.hidden, for: .navigationBar)
     }
@@ -408,35 +405,7 @@ struct AppSourcesRootView: View, Equatable {
     }
 
     private var sourceSearchField: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass").font(.system(size: 17))
-                .foregroundStyle(Color.sealTextSecondary)
-            TextField("搜索应用或软件源", text: $sourceSearchText)
-                .font(.callout).textInputAutocapitalization(.never).autocorrectionDisabled()
-                .submitLabel(.search)
-            if !sourceSearchText.isEmpty {
-                Button { sourceSearchText = "" } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(Color.sealTextSecondary)
-                }.buttonStyle(.plain).accessibilityLabel("清除搜索")
-            }
-        }
-        .padding(.horizontal, 14)
-        .frame(height: sourceSearchHeight)
-        .sealListCard(cornerRadius: 16)
-        .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .inset(by: 1)
-                .strokeBorder(
-                    LinearGradient(
-                        colors: [.white.opacity(colorScheme == .dark ? 0.12 : 0.8), .clear],
-                        startPoint: .top,
-                        endPoint: .center
-                    ),
-                    lineWidth: 0.75
-                )
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
+        SealRootSearchField(prompt: "搜索应用或软件源", query: $sourceSearchText, identifier: "source-search")
     }
 
     @MainActor

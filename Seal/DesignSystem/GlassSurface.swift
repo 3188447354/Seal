@@ -2,6 +2,14 @@ import SwiftUI
 
 enum SealLayout {
     static let screenHorizontalInset: CGFloat = 20
+    static let rootPageTitleSize: CGFloat = 38
+    static let rootPageTopInset: CGFloat = 18
+    static let rootPageSpacing: CGFloat = 18
+    static let rootListBottomInset: CGFloat = 30
+    static let rootSearchHeight: CGFloat = 46
+    static let rootSearchRowHeight: CGFloat = 35
+    static let rootSearchRadius: CGFloat = 16
+    static let rootSearchHorizontalInset: CGFloat = 14
     static let drawerActionVerticalInset: CGFloat = 12
     static let drawerContentFooterGap: CGFloat = 16
     static let drawerHorizontalInset: CGFloat = 22
@@ -304,5 +312,55 @@ private struct SealBackgroundPrivacy: ViewModifier {
 extension View {
     func sealBackgroundPrivacy(_ sensitive: Bool = true) -> some View {
         modifier(SealBackgroundPrivacy(sensitive: sensitive))
+    }
+}
+
+ 
+/// Shared root search layout: visual height and row allocation match the app tab strip.
+struct SealRootSearchField: View {
+    let prompt: String
+    @Binding var query: String
+    var identifier: String = "root-search"
+    @Environment(\.colorScheme) private var colorScheme
+    @ScaledMetric(relativeTo: .body) private var height = SealLayout.rootSearchHeight
+    @ScaledMetric(relativeTo: .body) private var rowHeight = SealLayout.rootSearchRowHeight
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 17))
+                .foregroundStyle(Color.sealTextSecondary)
+                .accessibilityHidden(true)
+            TextField(prompt, text: $query)
+                .font(.callout)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .submitLabel(.search)
+                .accessibilityIdentifier(identifier)
+            if !query.isEmpty {
+                Button { query = "" } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(Color.sealTextSecondary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("清除搜索")
+            }
+        }
+        .padding(.horizontal, SealLayout.rootSearchHorizontalInset)
+        .frame(height: height)
+        .sealListCard(cornerRadius: SealLayout.rootSearchRadius)
+        .overlay {
+            RoundedRectangle(cornerRadius: SealLayout.rootSearchRadius, style: .continuous)
+                .inset(by: 1)
+                .strokeBorder(
+                    LinearGradient(colors: [.white.opacity(colorScheme == .dark ? 0.12 : 0.8), .clear],
+                                   startPoint: .top, endPoint: .center),
+                    lineWidth: 0.75
+                )
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+        .frame(height: rowHeight)
+        .tint(.sealAccent)
     }
 }

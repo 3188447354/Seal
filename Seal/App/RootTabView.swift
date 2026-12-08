@@ -751,6 +751,7 @@ struct RootTabView: View {
                     }
                 #endif
             }
+            .toolbarBackground(.hidden, for: .tabBar)
             .tabItem {
                 Label(AppSection.container.title, systemImage: AppSection.container.systemImage)
                     .accessibilityIdentifier("root-tab-container")

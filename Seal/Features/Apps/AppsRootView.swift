@@ -36,7 +36,7 @@ struct AppsRootView: View {
     private var hasPendingBackgroundRenewalNotificationTap = false
     @AppStorage(BackgroundRenewalNotificationRoute.pendingTapRevisionKey)
     private var backgroundRenewalNotificationTapRevision = 0
-    @ScaledMetric(relativeTo: .largeTitle) private var sealTitleSize = 38
+    @ScaledMetric(relativeTo: .largeTitle) private var sealTitleSize = SealLayout.rootPageTitleSize
     /// 每次打开先落在设备已安装列表；空列表也留在此处，由状态卡解释，不自动切到待安装。
     @State private var mode: ListMode = .installed
     @State private var hasStartedInitialAppLoad = false
@@ -337,7 +337,7 @@ struct AppsRootView: View {
     }
 
     private var pageWithSheets: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: SealLayout.rootPageSpacing) {
             header
             if isPreparingPendingShare {
                 HStack(spacing: 8) {
@@ -362,7 +362,7 @@ struct AppsRootView: View {
             appPager
         }
         .padding(.horizontal, SealLayout.screenHorizontalInset)
-        .padding(.top, 18)
+        .padding(.top, SealLayout.rootPageTopInset)
         .sealReadableWidth()
         .overlay(alignment: .bottom) {
             if isSelectingPendingApps {

@@ -17,8 +17,7 @@ struct BoxLibraryView: View {
     @State private var failure: String?
     @State private var loading = true
     @State private var loadFailed = false
-    @ScaledMetric(relativeTo: .largeTitle) private var sealTitleSize = 38
-    @Environment(\.colorScheme) private var colorScheme
+    @ScaledMetric(relativeTo: .largeTitle) private var sealTitleSize = SealLayout.rootPageTitleSize
 
     private let library = BoxLibrary.shared
 
@@ -30,7 +29,7 @@ struct BoxLibraryView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: SealLayout.rootPageSpacing) {
             SealRootPageHeader(
                 title: "Box", titleSize: sealTitleSize,
                 buttonLabel: "导入应用", buttonIdentifier: "box-import-toolbar-button",
@@ -59,21 +58,25 @@ struct BoxLibraryView: View {
                                 .foregroundStyle(Color.sealTextSecondary)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(14)
+                        .padding(.horizontal, SealLayout.rootSearchHorizontalInset)
+                        .padding(.vertical, SealLayout.appListRowVerticalInset)
                         .sealListCard(cornerRadius: SealLayout.appListCardRadius)
                     }
                     guestList
                 }
-                .padding(.bottom, 30)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.bottom, SealLayout.rootListBottomInset)
             }
+            .scrollBounceBehavior(.always)
             .refreshable { await reloadGuests() }
             .scrollDismissesKeyboard(.interactively)
         }
         .padding(.horizontal, SealLayout.screenHorizontalInset)
-        .padding(.top, 18)
+        .padding(.top, SealLayout.rootPageTopInset)
         .sealReadableWidth()
         .toolbar(.hidden, for: .navigationBar)
         .sealScreenBackground()
+        .tint(.sealAccent)
         .task(id: isActive) {
             guard isActive else { return }
             await reloadGuests()
@@ -106,38 +109,7 @@ struct BoxLibraryView: View {
     }
 
     private var searchField: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 17))
-                .foregroundStyle(Color.sealTextSecondary)
-            TextField("搜索容器应用", text: $search)
-                .font(.callout)
-                .textInputAutocapitalization(.never)
-                .autocorrectionDisabled()
-                .submitLabel(.search)
-                .accessibilityIdentifier("box-app-search")
-            if !search.isEmpty {
-                Button { search = "" } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(Color.sealTextSecondary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("清除搜索")
-            }
-        }
-        .padding(.horizontal, 14)
-        .frame(height: 46)
-        .sealListCard(cornerRadius: 16)
-        .overlay {
-            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                .inset(by: 1)
-                .strokeBorder(
-                    LinearGradient(colors: [.white.opacity(colorScheme == .dark ? 0.12 : 0.8), .clear],
-                                   startPoint: .top, endPoint: .center),
-                    lineWidth: 0.75
-                )
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
+        SealRootSearchField(prompt: "搜索容器应用", query: $search, identifier: "box-app-search")
     }
 
     @ViewBuilder
@@ -339,7 +311,7 @@ private struct BoxGuestSheet: View {
                             }
                         }
                     }
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, SealLayout.cardContentInset)
                     .padding(.vertical, 4)
                     .sealContentCard(.standard)
                 } else if showPlugins {
@@ -433,7 +405,7 @@ private struct BoxGuestSheet: View {
                         Button { showPlugins = true } label: { row("插件", plugins.map { "\($0.count) 个" } ?? "—") }
                             .buttonStyle(.plain)
                     }
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, SealLayout.cardContentInset)
                     .padding(.vertical, 4)
                     .sealContentCard(.standard)
                     Button("导出 IPA") {
@@ -442,10 +414,10 @@ private struct BoxGuestSheet: View {
                             share = ShareItem(url: url)
                         }
                     }
-                    .sealOutlineAction(cornerRadius: 14)
+                    .sealOutlineAction(cornerRadius: SealLayout.primaryActionCornerRadius)
                     if guest.previousPackage != nil {
                         Button("切换到保留版本") { restore = true }
-                            .sealOutlineAction(cornerRadius: 14)
+                            .sealOutlineAction(cornerRadius: SealLayout.primaryActionCornerRadius)
                     }
                 }
             }
@@ -453,11 +425,11 @@ private struct BoxGuestSheet: View {
         } footer: {
             if showContainers {
                 Button("新建容器") { name = ""; newContainer = true }
-                    .sealPrimaryAction(cornerRadius: 14)
+                    .sealPrimaryAction(cornerRadius: SealLayout.primaryActionCornerRadius)
                     .disabled(isBusy)
             } else if showPlugins {
                 Button("导入 dylib") { pickerKind = .plugin; showFilePicker = true }
-                    .sealPrimaryAction(cornerRadius: 14)
+                    .sealPrimaryAction(cornerRadius: SealLayout.primaryActionCornerRadius)
                     .disabled(isBusy || pluginReadError != nil)
             } else if showRuntime {
                 Button(isBusy ? "检查中…" : "检查运行准备") {
@@ -471,12 +443,12 @@ private struct BoxGuestSheet: View {
                         }
                     }
                 }
-                .sealPrimaryAction(cornerRadius: 14)
+                .sealPrimaryAction(cornerRadius: SealLayout.primaryActionCornerRadius)
                 .disabled(isBusy)
             } else {
                 VStack(spacing: 10) {
                     Button("更新 IPA", action: update)
-                        .sealPrimaryAction(cornerRadius: 14)
+                        .sealPrimaryAction(cornerRadius: SealLayout.primaryActionCornerRadius)
                     Button("移除应用", role: .destructive) { remove = true }
                         .font(.subheadline.weight(.semibold))
                 }

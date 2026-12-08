@@ -101,16 +101,25 @@ struct ImportedSigningCertificate: Codable, Sendable, Identifiable {
     }
 
     func save() throws {
-        var certificates = try Self.loadAll()
-        if let index = certificates.firstIndex(where: { $0.id == id }) {
-            var updated = self
-            updated.name = certificates[index].name
-            updated.profiles = Self.mergedProfiles(certificates[index].profiles, with: profiles)
-            certificates[index] = updated
-        } else {
-            certificates.append(self)
+        try Self.saveAll([self])
+    }
+
+    /// Validate the full import before calling this method; persist the merged batch
+    /// with one Keychain write so an invalid later file cannot leave a partial import.
+    static func saveAll(_ incoming: [Self]) throws {
+        guard !incoming.isEmpty else { return }
+        var certificates = try loadAll()
+        for certificate in incoming {
+            if let index = certificates.firstIndex(where: { $0.id == certificate.id }) {
+                var updated = certificate
+                updated.name = certificates[index].name
+                updated.profiles = mergedProfiles(certificates[index].profiles, with: certificate.profiles)
+                certificates[index] = updated
+            } else {
+                certificates.append(certificate)
+            }
         }
-        try Self.store(certificates)
+        try store(certificates)
     }
 
     private static func mergedProfiles(_ existing: [Data], with incoming: [Data]) -> [Data] {
