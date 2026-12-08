@@ -155,3 +155,7 @@ Box 宿主将 EXHostViewController 的实际系统激活/断开 delegate 接入�
 ## 显式 CoreFoundation 类型偏好桥接
 
 专项 CI 47938343728 两次 Xcode 构建和六轮 Foundation 检查通过，CF 主身份仍为 0。新增 BoxCopyGuestPreference/BoxSetGuestPreference，供主动接入的可信原生模块使用 CF 类型读写所选容器的同一持久域，复用原子提交及锁，返回真实写入结果，不读取注册默认值。测试覆盖双向读取、删除、重启及写入失败。未替换系统 CFPreferences 符号，普通 IPA 无需修改即可透明使用的目标仍未实现；独立 Guest UIApplication 启动仍受扩展 API 限制。新测试待 Apple SDK CI，IPA 暂停不变。
+
+## 显式 CF 偏好多键事务
+
+专项 CI 47965938513 六轮 Foundation 检查、两次 Xcode 构建通过，CF 主身份仍为 0。新增 BoxSetGuestPreferences，先验证并冻结更新字典和删除列表，再在同一锁内原子提交一次；同键删除优先。回归覆盖非法删除键、文件写入失败不改变旧值、重启持久化。仅供主动接入模块使用，不替换系统 CFPreferences，不改变独立进程授权或 IPA 暂停状态。新测试待 CI。

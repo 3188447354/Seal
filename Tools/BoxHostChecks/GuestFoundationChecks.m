@@ -65,6 +65,13 @@ int main(int argc, char **argv) {
             assert(BoxSetGuestPreference(CFSTR("cf-deleted"), CFSTR("remove")));
             assert(BoxSetGuestPreference(CFSTR("cf-deleted"), NULL));
             assert(BoxCopyGuestPreference(CFSTR("cf-deleted")) == NULL);
+            assert(BoxSetGuestPreferences((__bridge CFDictionaryRef)@{@"batch": @42, @"discard": @1},
+                (__bridge CFArrayRef)@[@"discard"]));
+            assert([defaults integerForKey:@"batch"] == 42);
+            assert([defaults objectForKey:@"discard"] == nil);
+            assert(!BoxSetGuestPreferences((__bridge CFDictionaryRef)@{@"batch": @99},
+                (__bridge CFArrayRef)@[@1]));
+            assert([defaults integerForKey:@"batch"] == 42);
             [defaults setObject:@"persisted" forKey:@"text"];
             [defaults setObject:@"delete" forKey:@"removed"];
             [defaults removeObjectForKey:@"removed"];
@@ -87,6 +94,9 @@ int main(int argc, char **argv) {
             NSFileManager *fm = NSFileManager.defaultManager;
             assert([fm moveItemAtPath:preferences toPath:backup error:nil]);
             assert([fm createFileAtPath:preferences contents:[NSData data] attributes:nil]);
+            assert(!BoxSetGuestPreferences((__bridge CFDictionaryRef)@{@"batch": @99},
+                (__bridge CFArrayRef)@[@"cf-value"]));
+            assert([defaults integerForKey:@"batch"] == 42);
             assert(!BoxSetGuestPreference(CFSTR("cf-value"), CFSTR("failed")));
             assert([[defaults stringForKey:@"cf-value"] isEqualToString:@"shared"]);
             [defaults setInteger:99 forKey:@"counter"];
@@ -106,6 +116,8 @@ int main(int argc, char **argv) {
             assert([defaults integerForKey:@"existingCounter"] == 12);
             assert([defaults objectForKey:@"legacyCounter"] == nil);
         } else if (strcmp(argv[3], "read") == 0) {
+            assert([defaults integerForKey:@"batch"] == 42);
+            assert([defaults objectForKey:@"discard"] == nil);
             CFPropertyListRef cfValue = BoxCopyGuestPreference(CFSTR("cf-value"));
             assert(cfValue && CFEqual(cfValue, CFSTR("shared")));
             CFRelease(cfValue);

@@ -17,6 +17,7 @@
 @property(nonatomic) BOOL boxLastWriteFailed;
 - (instancetype)initWithFile:(NSURL *)file domain:(NSString *)domain values:(NSDictionary *)values;
 - (BOOL)boxSetPersistentValue:(id)value forKey:(NSString *)key;
+- (BOOL)boxApplyValues:(NSDictionary *)values removals:(NSArray *)removals;
 @end
 
 @implementation BoxContainerDefaults
@@ -80,6 +81,30 @@
     if (copied) next[key] = copied; else [next removeObjectForKey:key];
     BOOL saved = [self boxCommit:next];
     [self.boxLock unlock];
+    if (saved) [[NSNotificationCenter defaultCenter] postNotificationName:NSUserDefaultsDidChangeNotification object:self];
+    return saved;
+}
+- (BOOL)boxApplyValues:(NSDictionary *)values removals:(NSArray *)removals {
+    NSData *bytes = [NSPropertyListSerialization dataWithPropertyList:@[values, removals]
+        format:NSPropertyListBinaryFormat_v1_0 options:0 error:nil];
+    if (!bytes || bytes.length > 8 * 1024 * 1024) return NO;
+    NSArray *snapshot = [NSPropertyListSerialization propertyListWithData:bytes
+        options:NSPropertyListImmutable format:nil error:nil];
+    if (snapshot.count != 2) return NO;
+    NSDictionary *updates = snapshot[0];
+    NSArray *deleted = snapshot[1];
+    for (id key in updates) if (![key isKindOfClass:NSString.class]) return NO;
+    for (id key in deleted) if (![key isKindOfClass:NSString.class]) return NO;
+    [self.boxLock lock];
+    BOOL saved = NO;
+    @try {
+        NSMutableDictionary *next = [self.boxValues mutableCopy];
+        [next addEntriesFromDictionary:updates];
+        [next removeObjectsForKeys:deleted];
+        saved = [self boxCommit:next];
+    } @finally {
+        [self.boxLock unlock];
+    }
     if (saved) [[NSNotificationCenter defaultCenter] postNotificationName:NSUserDefaultsDidChangeNotification object:self];
     return saved;
 }
@@ -235,6 +260,16 @@ Boolean BoxSetGuestPreference(CFStringRef key, CFPropertyListRef value) {
     if (value && !CFPropertyListIsValid(value, kCFPropertyListBinaryFormat_v1_0)) return false;
     @try {
         return [guestDefaults boxSetPersistentValue:(__bridge id)value forKey:(__bridge NSString *)key];
+    } @catch (NSException *exception) {
+        return false;
+    }
+}
+Boolean BoxSetGuestPreferences(CFDictionaryRef values, CFArrayRef removals) {
+    if (!guestDefaults || (values && CFGetTypeID(values) != CFDictionaryGetTypeID()) ||
+        (removals && CFGetTypeID(removals) != CFArrayGetTypeID())) return false;
+    @try {
+        return [guestDefaults boxApplyValues:(__bridge NSDictionary *)values ?: @{}
+                                    removals:(__bridge NSArray *)removals ?: @[]];
     } @catch (NSException *exception) {
         return false;
     }

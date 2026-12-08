@@ -15,6 +15,8 @@ CFBundleRef BoxCopyGuestCFBundle(void) CF_RETURNS_RETAINED;
 // Persistent values only; registration defaults are not CF preferences.
 CFPropertyListRef BoxCopyGuestPreference(CFStringRef key) CF_RETURNS_RETAINED;
 Boolean BoxSetGuestPreference(CFStringRef key, CFPropertyListRef value);
+// Atomic multi-key transaction; removals win when a key appears in both.
+Boolean BoxSetGuestPreferences(CFDictionaryRef values, CFArrayRef removals);
 #endif
 int BoxGuestCFMainBundleMatches(void);
 int BoxCanStartGuestMain(void);
