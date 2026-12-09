@@ -15,7 +15,8 @@ struct RefreshPlanner: Sendable {
         predictiveWindow: TimeInterval? = nil
     ) -> [RefreshQueueItem] {
         apps
-            .filter { Self.isCandidate($0) && (includeSeal || !$0.isSeal) }
+            // 待补原始 IPA 的恢复记录仍显示在应用页，但不参加批量续签。
+            .filter { Self.isCandidate($0) && !$0.needsIPAImport && (includeSeal || !$0.isSeal) }
             .filter { app in
                 predictiveWindow.map {
                     PredictiveRenewalPolicy.needsBackgroundRenewal(app: app, now: now, window: $0)
@@ -25,12 +26,6 @@ struct RefreshPlanner: Sendable {
                 priority(for: lhs, now: now) < priority(for: rhs, now: now)
             }
             .map { app -> RefreshQueueItem in
-                if app.needsIPAImport, !ProfileOnlyRenewalPolicy.hasPersistedTargetsForRenewal(app) {
-                    return RefreshQueueItem(
-                        appID: app.id, accountID: nil, state: .requiresAction,
-                        requiresActionReason: "请重新导入 \(app.displayName) 的原始 IPA。"
-                    )
-                }
                 // 与单项续签、`beginSigning` **共用同一份判据**（`RenewalAccountResolver`）：
                 // 记录里的 `accountID` 可能是**悬空引用**（删过 Apple ID 再重新添加之后），
                 // 旧写法 `app.accountID ?? fallbackAccountID` 会把它原样带进队列 ⇒
