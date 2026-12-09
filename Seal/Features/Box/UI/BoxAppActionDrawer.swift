@@ -11,18 +11,37 @@ enum BoxAppDrawerAction: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
-/// Only the first layer. Actions are supplied by the future Box library/runtime;
+/// App operations and the container subpage share a single system sheet.
+/// Actions are supplied by the future Box library/runtime;
 /// an absent handler never pretends to change data or start a Guest.
 struct BoxAppActionDrawer: View {
     let app: BoxAppRowModel
     var onLaunch: (() -> Void)? = nil
     var onAction: ((BoxAppDrawerAction) -> Void)? = nil
+    var onContainerAction: ((BoxContainerAction) -> Void)? = nil
+
+    @State private var showsContainers = false
 
     @State private var unavailableTitle: String?
     @State private var confirmsRemoval = false
 
     var body: some View {
-        SealDrawer(title: "应用操作", heightTier: .standard) {
+        Group {
+            if showsContainers {
+                BoxContainerManagementDrawer(
+                    presentation: app.containerPresentation,
+                    onBack: { showsContainers = false },
+                    onAction: onContainerAction
+                )
+            } else {
+                operationDrawer
+            }
+        }
+        .sealFixedDrawerHeight(.standard)
+    }
+
+    private var operationDrawer: some View {
+        SealDrawer(title: "应用操作", heightTier: .standard, appliesFixedHeight: false) {
             VStack(spacing: 14) {
                 SealAppOperationIdentity(name: app.name, subtitle: app.identitySubtitle) {
                     AppIconThumbnail(primary: app.iconData, size: 56) {
@@ -50,7 +69,7 @@ struct BoxAppActionDrawer: View {
                     .sealCopyableIdentifier(app.bundleIdentifier)
                     .accessibilityIdentifier("box-drawer-bundle-id")
                     divider
-                    actionRow(.containers, value: app.activeContainerName ?? "—")
+                    actionRow(.containers, value: app.displayedContainerName ?? "—")
                     divider
                     actionRow(.runtime, value: app.runtimeModeTitle ?? "—")
                     divider
@@ -97,7 +116,8 @@ struct BoxAppActionDrawer: View {
 
     private func actionRow(_ action: BoxAppDrawerAction, value: String) -> some View {
         Button {
-            if let onAction { onAction(action) }
+            if action == .containers { showsContainers = true }
+            else if let onAction { onAction(action) }
             else { unavailableTitle = action.rawValue }
         } label: {
             SealAppOperationSummaryRow(title: action.rawValue, value: value, showsDisclosure: true)

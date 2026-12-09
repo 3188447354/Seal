@@ -42,12 +42,15 @@ struct SealAppOperationSummaryRow: View {
     var showsDisclosure = false
     var scaleToFit = false
     var sensitive = false
+    var reservesDisclosureSpace = false
+    var isDestructive = false
+    var allowsTextSelection = true
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             Text(title)
                 .font(.system(size: 14, weight: .regular))
-                .foregroundStyle(.primary)
+                .foregroundStyle(isDestructive ? Color.sealDanger : Color.primary)
                 .frame(width: 96, alignment: .leading)
             Text(value)
                 .sealBackgroundPrivacy(sensitive)
@@ -56,15 +59,28 @@ struct SealAppOperationSummaryRow: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .minimumScaleFactor(scaleToFit ? 0.4 : 1.0)
-                .textSelection(.enabled)
+                .modifier(SealOperationTextSelection(enabled: allowsTextSelection))
                 .frame(maxWidth: .infinity, alignment: .trailing)
             if showsDisclosure {
                 Image(systemName: "chevron.right")
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundColor(Color.sealTextSecondary.opacity(0.75))
+                    .frame(width: reservesDisclosureSpace ? 12 : nil)
+            } else if reservesDisclosureSpace {
+                Color.clear.frame(width: 12, height: 12).accessibilityHidden(true)
             }
         }
         .frame(minHeight: 42)
         .contentShape(Rectangle())
+    }
+}
+
+private struct SealOperationTextSelection: ViewModifier {
+    let enabled: Bool
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if enabled { content.textSelection(.enabled) }
+        else { content.textSelection(.disabled) }
     }
 }

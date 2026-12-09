@@ -221,3 +221,7 @@ Box 背景与证书签导入修复 bb51e5a 的专项编译 48201181460 已通过
 ## 2026-12-09：清除旧 Box 的 DEBUG 残留引用
 
 48242092108 的 compile-gate 与 signer-tests 通过；swift-regression 在 AppSourcesRootView.swift:2519 因已移除的 BoxLibrary 引用导致 DEBUG 编译失败，测试未执行。移除旧 DEBUG 导入菜单、方法、成功提示和状态，不恢复旧引擎，不影响普通源下载及签名导入。Release Safety 仍有既存 mutation anchor missing 和 guard failed，未关闭或弱化检查。新提交待 CI 复测；IPA 打包暂停，未执行设备数据迁移。
+
+## 从零重构：二级容器管理抽屉
+
+按用户最终确认效果图实现 BoxContainerManagementDrawer：同一系统 Sheet 内切换一级/二级，不叠加抽屉，复用 SealDrawer、SealAppOperationCard、SealAppOperationSummaryRow、主按钮及长按复制。无顶部统计卡、应用名、独立容器列表、添加按钮和装饰图标。容器名、容量·时间单行左右对齐，仅容器选择行有箭头，使用原生 Menu/Picker；容器路径与选择行合并同卡、单行右对齐并长按复制；新建容器菜单合并创建空白和克隆当前，保留重命名、导入/导出备份、清理缓存和删除。14pt 常规主文字、13pt 次级颜色、42pt 行高、14pt 卡片圆角与签名一致；危险文字使用 Seal 危险色，其他沿用主题。底部完成返回一级。引入真实数据快照及有目标 ID 的操作回调，不生成假容器、假路径或假成功；缺少服务明确提示，清理/删除二次确认，禁止删除最后一个及操作运行中或未知状态容器。新增模型测试。仍未接入实际文件/存储/运行，Apple SDK 与真机视觉待验证。既有全局 48247300436 compile-gate 和 signer-tests 通过，swift-regression 和 release safety 失败，未弱化任何校验；IPA 打包暂停。
