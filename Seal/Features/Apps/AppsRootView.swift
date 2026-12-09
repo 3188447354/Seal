@@ -44,7 +44,7 @@ struct AppsRootView: View {
     @State private var pagerProgress = CaterpillarTabsProgress(value: 1)
     @State private var detailApp: AppRecord?
     @State private var pendingDeleteApp: AppRecord?
-    #if DEBUG
+    #if DEBUG || BOX_RUNTIME_TEST
     @State private var boxImportInProgress = false
     @State private var boxImportName: String?
     #endif
@@ -533,7 +533,7 @@ struct AppsRootView: View {
         .alert(item: rootAlertFailure) { failure in
             standardAlert(failure)
         }
-        #if DEBUG
+        #if DEBUG || BOX_RUNTIME_TEST
         .alert("已导入 Box", isPresented: Binding(
             get: { boxImportName != nil },
             set: { if !$0 { boxImportName = nil } }
@@ -1140,7 +1140,7 @@ struct AppsRootView: View {
                                     } label: {
                                         Label("分享 IPA", systemImage: "square.and.arrow.up")
                                     }
-                                    #if DEBUG
+                                    #if DEBUG || BOX_RUNTIME_TEST
                                     Button("导入 Box") { importPendingAppIntoBox(ipaURL) }
                                         .disabled(boxImportInProgress)
                                     #endif
@@ -1156,8 +1156,17 @@ struct AppsRootView: View {
                                         }
                                     }
                                 }
-                            } else if pageMode == .installed, !app.isSeal, isExpired(app) {
-                                Button("删除记录", role: .destructive) { pendingDeleteApp = app }
+                            } else if pageMode == .installed, !app.isSeal {
+                                #if DEBUG || BOX_RUNTIME_TEST
+                                if let ipaURL = shareableOriginalIPAURL(for: app),
+                                   FileManager.default.fileExists(atPath: ipaURL.path) {
+                                    Button("导入 Box") { importPendingAppIntoBox(ipaURL) }
+                                        .disabled(boxImportInProgress)
+                                }
+                                #endif
+                                if isExpired(app) {
+                                    Button("删除记录", role: .destructive) { pendingDeleteApp = app }
+                                }
                             }
                         }
 
@@ -1171,7 +1180,7 @@ struct AppsRootView: View {
         }
     }
 
-    #if DEBUG
+    #if DEBUG || BOX_RUNTIME_TEST
     private func importPendingAppIntoBox(_ url: URL) {
         guard !boxImportInProgress else { return }
         boxImportInProgress = true

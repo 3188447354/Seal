@@ -702,6 +702,25 @@ struct RootTabView: View {
     }
 
 
+    #if DEBUG || BOX_RUNTIME_TEST
+    @ViewBuilder
+    private var boxRootPage: some View {
+        #if BOX_RUNTIME_TEST
+        // Like AppsRootView, the release test tab has no pushed navigation.
+        // Avoid a separate UIKit navigation background covering SealBackdrop.
+        BoxLibraryView(isActive: selection == .container)
+        #else
+        NavigationStack {
+            BoxLibraryView(isActive: selection == .container)
+                .navigationDestination(item: $containerLaunchRequest) { request in
+                    LegacyContainerRoute(request: request)
+                }
+        }
+        .sealScreenBackground()
+        #endif
+    }
+    #endif
+
     private var mainTabs: some View {
         TabView(selection: $selection) {
             AppSourcesRootView(appsViewModel: appsViewModel, viewModel: sourcesViewModel, installChannel: installChannel,
@@ -741,16 +760,7 @@ struct RootTabView: View {
             .tag(AppSection.apps)
 
             #if DEBUG || BOX_RUNTIME_TEST
-            NavigationStack {
-                #if BOX_RUNTIME_TEST
-                BoxLibraryView(isActive: selection == .container)
-                #else
-                BoxLibraryView(isActive: selection == .container)
-                    .navigationDestination(item: $containerLaunchRequest) { request in
-                        LegacyContainerRoute(request: request)
-                    }
-                #endif
-            }
+            boxRootPage
             .toolbarBackground(.hidden, for: .tabBar)
             .tabItem {
                 Label(AppSection.container.title, systemImage: AppSection.container.systemImage)

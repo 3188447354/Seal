@@ -67,6 +67,7 @@ struct BoxLibraryView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.bottom, SealLayout.rootListBottomInset)
             }
+            .scrollContentBackground(.hidden)
             .scrollBounceBehavior(.always)
             .refreshable { await reloadGuests() }
             .scrollDismissesKeyboard(.interactively)
@@ -74,25 +75,52 @@ struct BoxLibraryView: View {
         .padding(.horizontal, SealLayout.screenHorizontalInset)
         .padding(.top, SealLayout.rootPageTopInset)
         .sealReadableWidth()
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .toolbar(.hidden, for: .navigationBar)
-        .sealScreenBackground()
+        .sealScreenBackground(.primary)
         .tint(.sealAccent)
         .task(id: isActive) {
             guard isActive else { return }
             await reloadGuests()
         }
-        .fileImporter(isPresented: $importPicker, allowedContentTypes: [UTType("com.apple.itunes.ipa") ?? .data]) { result in
-            let id = replacement
-            replacement = nil
-            perform { try await library.importIPA(result.get(), replacing: id) }
+        .background {
+            // Match the Apps tab's copied-document flow, including providers
+            // that advertise an IPA as ZIP or generic data. Box validates the
+            // archive itself and never needs a signing identity just to import.
+            SealLocalFilePicker(
+                isPresented: importPicker,
+                contentTypes: [UTType("com.apple.itunes.ipa") ?? .archive, .zip, .data]
+            ) { result in
+                importPicker = false
+                let id = replacement
+                replacement = nil
+                switch result {
+                case .success(let url):
+                    guard !busy else {
+                        SealPickedFileCopy.discard(at: url)
+                        return
+                    }
+                    perform {
+                        defer { SealPickedFileCopy.discard(at: url) }
+                        try await library.importIPA(url, replacing: id)
+                    }
+                case .failure(let error):
+                    show(error)
+                case nil:
+                    break
+                }
+            }
+            .frame(width: 0, height: 0)
         }
         .sheet(isPresented: Binding(
             get: { selectedGuestID != nil },
             set: { if !$0 { selectedGuestID = nil } }
-        )) {
+        ), onDismiss: {
+            if replacement != nil { importPicker = true }
+        }) {
             if let guest = guests.first(where: { $0.id == selectedGuestID }) {
                 BoxGuestSheet(guest: guest, isBusy: busy, dismiss: { selectedGuestID = nil },
-                              update: { selectedGuestID = nil; chooseIPA(replacing: guest.id) },
+                              update: { replacement = guest.id; selectedGuestID = nil },
                               mutate: perform)
             }
         }
