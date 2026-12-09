@@ -1,0 +1,136 @@
+import Foundation
+import CryptoKit
+
+/// Box imports are independent of the signing library and of credential type.
+/// This store retains original IPA bytes only; it does not authorize execution.
+struct BoxImportedApp: Codable, Equatable, Sendable {
+    let id: UUID
+    let name: String
+    let version: String
+    let bundleIdentifier: String
+    let size: Int64
+    let iconData: Data?
+    let sha256: String
+    let createdAt: Date
+    let containerID: UUID
+    let warnings: [String]
+}
+
+enum BoxImportError: LocalizedError {
+    case duplicate
+    case invalidFile
+    case damagedRecord
+
+    var errorDescription: String? {
+        switch self {
+        case .duplicate: "相同 IPA 已导入 Box。"
+        case .invalidFile: "无法读取有效的 IPA 文件。"
+        case .damagedRecord: "Box 应用记录或原始 IPA 不完整，请保留数据并联系开发者。"
+        }
+    }
+}
+
+actor BoxImportLibrary {
+    private let root: URL
+    private let fileStore: AppFileStore?
+    private let files = FileManager.default
+    private let protector = CompleteFileProtector()
+
+    init(root: URL, fileStore: AppFileStore? = nil) {
+        self.root = root
+        self.fileStore = fileStore
+    }
+
+    static func live() -> BoxImportLibrary {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        // New versioned root: never interpret or migrate old Box directories.
+        return BoxImportLibrary(root: support.appendingPathComponent("Seal/BoxV2/Library", isDirectory: true))
+    }
+
+    func list() throws -> [BoxImportedApp] {
+        try ensureRoot()
+        let directories = try files.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        return try directories.compactMap { directory -> BoxImportedApp? in
+            guard let id = UUID(uuidString: directory.lastPathComponent) else { return nil }
+            let values = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            guard values.isDirectory == true, values.isSymbolicLink == false else { throw BoxImportError.damagedRecord }
+            let metadata = directory.appendingPathComponent("Record.json")
+            let ipa = directory.appendingPathComponent("Original.ipa")
+            let metaValues = try metadata.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            let ipaValues = try ipa.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+            guard metaValues.isRegularFile == true, metaValues.isSymbolicLink == false,
+                  ipaValues.isRegularFile == true, ipaValues.isSymbolicLink == false else {
+                throw BoxImportError.damagedRecord
+            }
+            let record = try JSONDecoder().decode(BoxImportedApp.self, from: Data(contentsOf: metadata))
+            let container = directory.appendingPathComponent("Containers/" + record.containerID.uuidString)
+            let containerValues = try container.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            guard record.id == id, let size = ipaValues.fileSize, Int64(size) == record.size,
+                  containerValues.isDirectory == true, containerValues.isSymbolicLink == false else {
+                throw BoxImportError.damagedRecord
+            }
+            return record
+        }.sorted { $0.createdAt > $1.createdAt }
+    }
+
+    func importIPA(_ source: URL) async throws -> BoxImportedApp {
+        let store: AppFileStore
+        if let fileStore { store = fileStore } else { store = try AppFileStore.live() }
+        let staged = try await store.stage(sourceURL: source)
+        let pending = root.appendingPathComponent(".import-" + UUID().uuidString, isDirectory: true)
+        var stageCleaned = false
+        do {
+            try Task.checkCancellation()
+            let parsed = try IPAParserService().parse(url: staged.url)
+            let hash = try Self.digest(staged.url)
+            let existing = try list()
+            guard !existing.contains(where: { $0.sha256 == hash }) else { throw BoxImportError.duplicate }
+            let record = BoxImportedApp(id: UUID(), name: parsed.name, version: parsed.version,
+                                       bundleIdentifier: parsed.bundleIdentifier, size: parsed.fileSize,
+                                       iconData: parsed.iconData, sha256: hash, createdAt: Date(),
+                                       containerID: UUID(), warnings: parsed.importWarnings)
+            guard record.size > 0 else { throw BoxImportError.invalidFile }
+            try files.createDirectory(at: pending, withIntermediateDirectories: false)
+            try protector.protect(pending)
+            let original = pending.appendingPathComponent("Original.ipa")
+            try files.copyItem(at: staged.url, to: original)
+            try protector.protect(original)
+            let container = pending.appendingPathComponent("Containers/" + record.containerID.uuidString, isDirectory: true)
+            try files.createDirectory(at: container, withIntermediateDirectories: true)
+            try protector.protect(container)
+            let metadata = pending.appendingPathComponent("Record.json")
+            try JSONEncoder().encode(record).write(to: metadata, options: .atomic)
+            try protector.protect(metadata)
+            try await store.cancel(staged)
+            stageCleaned = true
+            try Task.checkCancellation()
+            // The actor may have reentered while cleaning the shared staging
+            // transaction. Check again before publishing the directory.
+            guard try !list().contains(where: { $0.sha256 == hash }) else { throw BoxImportError.duplicate }
+            try files.moveItem(at: pending, to: root.appendingPathComponent(record.id.uuidString, isDirectory: true))
+            return record
+        } catch {
+            try? files.removeItem(at: pending)
+            if !stageCleaned { try await store.cancel(staged) }
+            throw error
+        }
+    }
+
+    private func ensureRoot() throws {
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        let values = try root.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard values.isDirectory == true, values.isSymbolicLink == false else { throw BoxImportError.damagedRecord }
+        try protector.protect(root)
+    }
+
+    private static func digest(_ url: URL) throws -> String {
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        var sha = SHA256()
+        while let chunk = try handle.read(upToCount: 1024 * 1024), !chunk.isEmpty {
+            try Task.checkCancellation()
+            sha.update(data: chunk)
+        }
+        return sha.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+}

@@ -737,7 +737,7 @@ struct RootTabView: View {
             }
             .tag(AppSection.apps)
 
-            BoxHomeView()
+            BoxLibraryHomeView()
                 .tabItem {
                     Label(AppSection.box.title, systemImage: AppSection.box.systemImage)
                         .accessibilityIdentifier("root-tab-box")

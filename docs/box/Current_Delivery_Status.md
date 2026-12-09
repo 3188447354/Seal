@@ -233,3 +233,7 @@ Box 背景与证书签导入修复 bb51e5a 的专项编译 48201181460 已通过
 ## 从零重构：共用签名 App 名称、App 图标子抽屉
 
 按用户明确要求直接调用既有 AppNameEditorSheet 和 AppIconSelectionSheet，不另建 Box 编辑页面；复用紧凑档位、名称校验、保存/取消、照片/文件/原图入口。共享组件只增加可选保存失败文案及图标说明文案，签名默认保持原样。Box 图标选择沿用签名的关闭后再呈现系统选择器时序；校验图片、显示失败、通过按应用 ID 对应的异步回调等待真实保存；无服务不读取图标、不假保存，不修改签名记录、Guest Bundle 或原 IPA。生产资料仓储尚未接入；本次只完成 UI 及回调接线，待 Apple SDK CI 和真机验证。上一提交 48265861016 compile-gate、signer-tests 成功，swift-regression 与 release safety 失败。插件按用户最新要求暂缓，保留原入口；IPA 打包暂停。
+
+## 从零重构：Box 文件选择与真实 IPA 导入
+
+按用户要求 ID 签、证书签使用同一导入路径，不读取或依赖账号、证书、描述文件类型。生产 RootTabView 使用 BoxLibraryHomeView，复用签名页 SealLocalFilePicker 的系统复制模式、多选、IPA/ZIP/data 类型及 SealPickedFileCopy 清理；复用 AppFileStore.stage/cancel 和 IPAParserService（包括原有嵌套 ZIP、路径、元数据、加密警告检查），真实导入进度及错误反馈。独立 Application Support/Seal/BoxV2/Library 每应用 UUID 目录原子提交 Original.ipa、Record.json、默认容器目录；SHA-256 去重，重启读取真实记录，不修改正常待签名库或旧 Box 数据。导入仅保存原包及资料，解析器警告不代表兼容性或可运行保证；启动前仍必须完成实际架构、加密、签名及安全检查。容器操作与运行设置持久化、源/应用页导入入口和 Guest 启动仍未接入。未执行真机 ID 签/P12 证书签验收。插件暂停，IPA 打包暂停，main 不变。前一提交 CI 48307213265 尚排队，本次按用户明确要求继续提交，新的 Apple SDK 编译待验证。
