@@ -140,9 +140,9 @@ enum AppleAuthenticationDiagnosis {
     /// 而这里账号和密码都是好的。
     static func twoFactorFailure(for error: Error) -> ImportFailure {
         ImportFailure(
-            title: "Apple ID 登录未完成",
-            reason: "请重新添加 Apple ID 后重试。",
-            recovery: "",
+            title: "Apple ID 双重认证未完成",
+            reason: "本次登录已中断，之前发送的验证码已作废。\n" + detail(for: error),
+            recovery: "保留已有账号和签名证书，重新验证 Apple ID 并输入新的六位验证码；若有待恢复的签名任务，验证成功后将自动继续。",
             code: "SEAL-AUTH-101a",
             condition: .twoFactorAuthenticationRequired,
             action: .enterNewVerificationCode,
