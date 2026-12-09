@@ -20,7 +20,10 @@ struct BoxAppActionDrawer: View {
     var onAction: ((BoxAppDrawerAction) -> Void)? = nil
     var onContainerAction: ((BoxContainerAction) -> Void)? = nil
 
+    var onRuntimeSettingsAction: ((BoxRuntimeSettingsAction) -> Void)? = nil
+
     @State private var showsContainers = false
+    @State private var showsRuntimeSettings = false
 
     @State private var unavailableTitle: String?
     @State private var confirmsRemoval = false
@@ -32,6 +35,12 @@ struct BoxAppActionDrawer: View {
                     presentation: app.containerPresentation,
                     onBack: { showsContainers = false },
                     onAction: onContainerAction
+                )
+            } else if showsRuntimeSettings {
+                BoxRuntimeSettingsDrawer(
+                    presentation: app.runtimeSettingsPresentation,
+                    onBack: { showsRuntimeSettings = false },
+                    onAction: onRuntimeSettingsAction
                 )
             } else {
                 operationDrawer
@@ -71,7 +80,7 @@ struct BoxAppActionDrawer: View {
                     divider
                     actionRow(.containers, value: app.displayedContainerName ?? "—")
                     divider
-                    actionRow(.runtime, value: app.runtimeModeTitle ?? "—")
+                    actionRow(.runtime, value: app.displayedRuntimeModeTitle ?? "—")
                     divider
                     actionRow(.plugins, value: app.pluginCount.map { "\($0) 个" } ?? "—")
                 }
@@ -117,6 +126,7 @@ struct BoxAppActionDrawer: View {
     private func actionRow(_ action: BoxAppDrawerAction, value: String) -> some View {
         Button {
             if action == .containers { showsContainers = true }
+            else if action == .runtime { showsRuntimeSettings = true }
             else if let onAction { onAction(action) }
             else { unavailableTitle = action.rawValue }
         } label: {

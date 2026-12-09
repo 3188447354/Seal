@@ -225,3 +225,7 @@ Box 背景与证书签导入修复 bb51e5a 的专项编译 48201181460 已通过
 ## 从零重构：二级容器管理抽屉
 
 按用户最终确认效果图实现 BoxContainerManagementDrawer：同一系统 Sheet 内切换一级/二级，不叠加抽屉，复用 SealDrawer、SealAppOperationCard、SealAppOperationSummaryRow、主按钮及长按复制。无顶部统计卡、应用名、独立容器列表、添加按钮和装饰图标。容器名、容量·时间单行左右对齐，仅容器选择行有箭头，使用原生 Menu/Picker；容器路径与选择行合并同卡、单行右对齐并长按复制；新建容器菜单合并创建空白和克隆当前，保留重命名、导入/导出备份、清理缓存和删除。14pt 常规主文字、13pt 次级颜色、42pt 行高、14pt 卡片圆角与签名一致；危险文字使用 Seal 危险色，其他沿用主题。底部完成返回一级。引入真实数据快照及有目标 ID 的操作回调，不生成假容器、假路径或假成功；缺少服务明确提示，清理/删除二次确认，禁止删除最后一个及操作运行中或未知状态容器。新增模型测试。仍未接入实际文件/存储/运行，Apple SDK 与真机视觉待验证。既有全局 48247300436 compile-gate 和 signer-tests 通过，swift-regression 和 release safety 失败，未弱化任何校验；IPA 打包暂停。
+
+## 从零重构：二级运行设置抽屉
+
+根据用户确认的运行设置模型图，接入一级应用操作同一系统 Sheet，复用 SealDrawer、SealAppOperationCard、SealAppOperationSummaryRow、主题色及固定完成按钮。三组分别为运行模式/渲染引擎/进程架构，JIT/调试日志/崩溃捕获/后台运行，数据隔离/系统权限。系统权限只读，不提供权限模拟；数据隔离由真实容器服务提供，只读，不重复创建数据隔离入口。设置值和支持选项由服务快照提供；未知显示 —，无服务或未知/运行中禁止修改，不显示假开启或假生效。用户交互通过应用级回调传递，未实现持久化或 Guest 运行。仅 DEBUG Preview 示例。新增模型测试；Foundation 独立模型检查通过，Apple SDK 编译待 CI。上一轮 48259371230 compile-gate/signer-tests 通过，Box 首页与容器共 6 个 XCTest 通过；全局 swift-regression 仍失败（1325 Swift 测试 37 issues，14 UI 测试 20 failures），未弱化验证；IPA 打包暂停。

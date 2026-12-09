@@ -15,6 +15,11 @@ struct BoxAppRowModel: Identifiable, Equatable {
     var runtimeModeTitle: String? = nil
     var pluginCount: Int? = nil
     var containerPresentation: BoxContainerPresentation? = nil
+    var runtimeSettingsPresentation: BoxRuntimeSettingsPresentation? = nil
+
+    var displayedRuntimeModeTitle: String? {
+        runtimeSettingsPresentation == nil ? runtimeModeTitle : runtimeSettingsPresentation?.choices[.mode]?.currentTitle
+    }
 
     var displayedContainerName: String? {
         containerPresentation == nil ? activeContainerName : containerPresentation?.current?.name
@@ -44,6 +49,7 @@ struct BoxHomeView: View {
     var onLaunch: ((BoxAppRowModel) -> Void)? = nil
     var onAppAction: ((BoxAppRowModel, BoxAppDrawerAction) -> Void)? = nil
     var onContainerAction: ((BoxAppRowModel, BoxContainerAction) -> Void)? = nil
+    var onRuntimeSettingsAction: ((BoxAppRowModel, BoxRuntimeSettingsAction) -> Void)? = nil
 
     @State private var query = ""
     @State private var selectedApp: BoxAppRowModel?
@@ -128,7 +134,8 @@ struct BoxHomeView: View {
                     app: app,
                     onLaunch: onLaunch.map { launch in { launch(app) } },
                     onAction: onAppAction.map { action in { action(app, $0) } },
-                    onContainerAction: onContainerAction.map { action in { action(app, $0) } }
+                    onContainerAction: onContainerAction.map { action in { action(app, $0) } },
+                    onRuntimeSettingsAction: onRuntimeSettingsAction.map { action in { action(app, $0) } }
                 )
             }
         }
