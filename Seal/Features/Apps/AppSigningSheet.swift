@@ -405,24 +405,16 @@ struct AppSigningSheet: View {
     }
 
     private func appIdentity(presentation: AppOperationPresentation) -> some View {
-        HStack(spacing: 14) {
+        SealAppOperationIdentity(
+            name: workingApp.displayName,
+            subtitle: "v\(workingApp.version) · \(Self.fileSizeFormatter.string(fromByteCount: workingApp.size))"
+        ) {
             appIcon(size: 56)
-            VStack(alignment: .leading, spacing: 5) {
-                Text(workingApp.displayName)
-                    .font(.system(size: 19, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .singleLine()
-                Text("v\(workingApp.version) · \(Self.fileSizeFormatter.string(fromByteCount: workingApp.size))")
-                    .font(.system(size: 13, weight: .regular))
-                    .foregroundColor(Color.sealTextSecondary)
-                    .singleLine()
-            }
-            Spacer(minLength: 8)
         }
     }
 
     private var operationSummaryCard: some View {
-        VStack(spacing: 0) {
+        SealAppOperationCard {
             if isRenewal == false {
                 summaryRow(title: "状态", value: statusText)
                 Divider().padding(.leading, 14)
@@ -483,8 +475,6 @@ struct AppSigningSheet: View {
                 .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 14)
-        .sealContentCard(.compact)
     }
 
     @ViewBuilder
@@ -617,28 +607,11 @@ struct AppSigningSheet: View {
         showsDisclosure: Bool = false,
         scaleToFit: Bool = false
     ) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Text(title)
-                .font(.system(size: 14, weight: .regular))
-                .foregroundStyle(.primary)
-                .frame(width: 96, alignment: .leading)
-            Text(value)
-                .sealBackgroundPrivacy(title == "签名账户" || title == "Apple ID")
-                .font(.system(size: 13, weight: .regular, design: (monospaced || scaleToFit) ? .monospaced : .default))
-                .foregroundColor(Color.sealTextSecondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .minimumScaleFactor(scaleToFit ? 0.4 : 1.0)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-            if showsDisclosure {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(Color.sealTextSecondary.opacity(0.75))
-            }
-        }
-        .frame(minHeight: 42)
-        .contentShape(Rectangle())
+        SealAppOperationSummaryRow(
+            title: title, value: value, monospaced: monospaced,
+            showsDisclosure: showsDisclosure, scaleToFit: scaleToFit,
+            sensitive: title == "签名账户" || title == "Apple ID"
+        )
     }
 
     @ViewBuilder

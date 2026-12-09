@@ -213,3 +213,7 @@ Box 背景与证书签导入修复 bb51e5a 的专项编译 48201181460 已通过
 ## 从零重构：图像 2 Box 首页
 
 依据用户 2026-12-09 确认图像 2，新建独立 BoxHomeView 与 UI 展示模型，不恢复任何旧运行实现。使用软件源同款 SealRootPageHeader、SealRootSearchField、SealAppListRow/Card/Divider 和间距，系统白底并适配深色，列表显示真实模型的名称、版本、Bundle ID，右侧主题色胶囊启动按钮，无日期、时间及大小。UI 通过可选回调与后续服务解耦；生产初始空库，未接入操作明确提示，示例只在 DEBUG Preview。恢复源/应用/Box/我的四个原生 Tab，移除 TabView 外层宽度约束，iOS 18+ tabBarOnly、iOS 26+ 系统滚动收起，保留旧系统原生布局。新增导航与搜索测试；尚未真机测量 Tab 宽度和渲染，不声明 IPA 导入或运行完成。IPA 打包暂停。
+
+## 从零重构：一级应用操作抽屉
+
+用户要求直接复用签名抽屉，不重复设计。将 AppSigningSheet 现有应用身份头部、紧凑信息卡和通用设置行提取为 SealAppOperationIdentity/Card/SummaryRow，签名页调用公共组件，原签名操作、认证、隐私保护及 Bundle ID 高亮逻辑保持不变。Box 首页点应用或长按应用操作打开新 BoxAppActionDrawer；复用 SealDrawer 标准档位、56pt 应用图标、42pt 信息行、14pt 卡片与实心按钮圆角、54pt 主按钮高度及固定底栏。六行依次为 App 名称、App 图标（使用原图/已自定义）、Bundle ID（只读，无箭头，复用长按复制）、容器管理、运行设置、插件；底部纯文字启动应用及红色移除应用。缺少真实元数据用 —，仅 Debug Preview 填示例；未接入的操作明确提示，不执行假启动或假修改，未来删除回调须二次确认。新增展示数据测试。二级页、实际导入和运行暂未实现，Apple SDK 编译及视觉验收待验证，IPA 打包暂停。

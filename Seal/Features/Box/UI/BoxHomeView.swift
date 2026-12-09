@@ -9,6 +9,22 @@ struct BoxAppRowModel: Identifiable, Equatable {
     let version: String
     let bundleIdentifier: String
     var iconData: Data? = nil
+    var packageSize: Int64? = nil
+    var usesCustomIcon: Bool? = nil
+    var activeContainerName: String? = nil
+    var runtimeModeTitle: String? = nil
+    var pluginCount: Int? = nil
+
+    var identitySubtitle: String {
+        let versionText = "v" + version
+        guard let packageSize, packageSize >= 0 else { return versionText }
+        return versionText + " · " + ByteCountFormatter.string(fromByteCount: packageSize, countStyle: .file)
+    }
+
+    var iconStatusTitle: String {
+        guard let usesCustomIcon else { return "—" }
+        return usesCustomIcon ? "已自定义" : "使用原图"
+    }
 
     func matches(_ query: String) -> Bool {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -21,22 +37,21 @@ struct BoxHomeView: View {
     var apps: [BoxAppRowModel] = []
     var onImport: (() -> Void)? = nil
     var onLaunch: ((BoxAppRowModel) -> Void)? = nil
-    var onManage: ((BoxAppRowModel) -> Void)? = nil
+    var onAppAction: ((BoxAppRowModel, BoxAppDrawerAction) -> Void)? = nil
 
     @State private var query = ""
+    @State private var selectedApp: BoxAppRowModel?
     @State private var unavailable: UnavailableAction?
     @ScaledMetric(relativeTo: .largeTitle) private var titleSize = SealLayout.rootPageTitleSize
 
     private enum UnavailableAction: String, Identifiable {
         case importing = "导入应用"
         case launching = "启动应用"
-        case managing = "应用操作"
         var id: String { rawValue }
         var message: String {
             switch self {
             case .importing: "Box 正在重构，IPA 导入服务尚未接入。"
             case .launching: "原生容器运行服务尚未接入，应用没有启动。"
-            case .managing: "应用管理服务尚未接入。"
             }
         }
     }
@@ -79,7 +94,7 @@ struct BoxHomeView: View {
                         SealAppListCard {
                             ForEach(filteredApps) { app in
                                 BoxHomeRow(app: app,
-                                           onManage: { if let onManage { onManage(app) } else { unavailable = .managing } },
+                                           onManage: { selectedApp = app },
                                            onLaunch: { if let onLaunch { onLaunch(app) } else { unavailable = .launching } })
                                 if app.id != filteredApps.last?.id { SealAppListDivider() }
                             }
@@ -101,6 +116,20 @@ struct BoxHomeView: View {
         .background(Color(uiColor: .systemBackground).ignoresSafeArea())
         .toolbar(.hidden, for: .navigationBar)
         .tint(.sealAccent)
+        .sheet(item: $selectedApp) { selection in
+            if let app = apps.first(where: { $0.id == selection.id }) {
+                BoxAppActionDrawer(
+                    app: app,
+                    onLaunch: onLaunch.map { launch in { launch(app) } },
+                    onAction: onAppAction.map { action in { action(app, $0) } }
+                )
+            }
+        }
+        .onChange(of: apps) { _, updatedApps in
+            if let selection = selectedApp, !updatedApps.contains(where: { $0.id == selection.id }) {
+                selectedApp = nil
+            }
+        }
         .alert(unavailable?.rawValue ?? "Box", isPresented: Binding(
             get: { unavailable != nil },
             set: { if !$0 { unavailable = nil } }
