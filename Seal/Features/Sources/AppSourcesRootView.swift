@@ -2111,9 +2111,6 @@ private struct SourceDownloadCenterContent: View {
     @State private var exportError: String?
     @State private var importingID: String?
     @State private var importError: String?
-    #if DEBUG
-    @State private var boxImportName: String?
-    #endif
     @State private var pendingLiveExports: [URL] = []
     @State private var liveExportTotal = 0
     @State private var returnedFromLiveContainer = false
@@ -2230,16 +2227,6 @@ private struct SourceDownloadCenterContent: View {
         .alert("已加入待注入清单", isPresented: $didQueuePlugins) {
             Button("完成", role: .cancel) {}
         }
-        #if DEBUG
-        .alert("已导入 Box", isPresented: Binding(
-            get: { boxImportName != nil },
-            set: { if !$0 { boxImportName = nil } }
-        )) {
-            Button("完成", role: .cancel) { boxImportName = nil }
-        } message: {
-            Text(boxImportName ?? "")
-        }
-        #endif
 
         .alert("无法导出插件", isPresented: Binding(
             get: { pluginShareError != nil },
@@ -2449,12 +2436,6 @@ private struct SourceDownloadCenterContent: View {
                     Button("添加到待签名应用", systemImage: "plus.app") { choosePluginTarget([item]) }
                         .disabled(isPreparingTransfer || isImporting)
                 }
-                #if DEBUG
-                if item.phase == .ready, item.pluginKind == nil, item.localURL != nil {
-                    Button("导入 Box") { importDownloadIntoBox(id: item.id) }
-                        .disabled(isPreparingTransfer || isImporting)
-                }
-                #endif
                 Button("移除下载记录", systemImage: "trash", role: .destructive) {
                     viewModel.removeSourceDownload(id: item.id)
                 }
@@ -2507,22 +2488,6 @@ private struct SourceDownloadCenterContent: View {
         }
     }
 
-    #if DEBUG
-    private func importDownloadIntoBox(id: String) {
-        guard !isImporting, !isPreparingTransfer,
-              let item = viewModel.sourceDownloadStatus(id: id), item.phase == .ready,
-              item.pluginKind == nil, let url = item.localURL else { return }
-        importingID = id
-        Task { @MainActor in
-            defer { importingID = nil }
-            do {
-                boxImportName = try await BoxLibrary.shared.importIPA(url).name
-            } catch {
-                importError = (error as? ImportFailure)?.reason ?? error.localizedDescription
-            }
-        }
-    }
-    #endif
 
     private func performAction(id: String) {
         guard let item = viewModel.sourceDownloadStatus(id: id), !isImporting else { return }

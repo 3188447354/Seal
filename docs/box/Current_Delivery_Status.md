@@ -217,3 +217,7 @@ Box 背景与证书签导入修复 bb51e5a 的专项编译 48201181460 已通过
 ## 从零重构：一级应用操作抽屉
 
 用户要求直接复用签名抽屉，不重复设计。将 AppSigningSheet 现有应用身份头部、紧凑信息卡和通用设置行提取为 SealAppOperationIdentity/Card/SummaryRow，签名页调用公共组件，原签名操作、认证、隐私保护及 Bundle ID 高亮逻辑保持不变。Box 首页点应用或长按应用操作打开新 BoxAppActionDrawer；复用 SealDrawer 标准档位、56pt 应用图标、42pt 信息行、14pt 卡片与实心按钮圆角、54pt 主按钮高度及固定底栏。六行依次为 App 名称、App 图标（使用原图/已自定义）、Bundle ID（只读，无箭头，复用长按复制）、容器管理、运行设置、插件；底部纯文字启动应用及红色移除应用。缺少真实元数据用 —，仅 Debug Preview 填示例；未接入的操作明确提示，不执行假启动或假修改，未来删除回调须二次确认。新增展示数据测试。二级页、实际导入和运行暂未实现，Apple SDK 编译及视觉验收待验证，IPA 打包暂停。
+
+## 2026-12-09：清除旧 Box 的 DEBUG 残留引用
+
+48242092108 的 compile-gate 与 signer-tests 通过；swift-regression 在 AppSourcesRootView.swift:2519 因已移除的 BoxLibrary 引用导致 DEBUG 编译失败，测试未执行。移除旧 DEBUG 导入菜单、方法、成功提示和状态，不恢复旧引擎，不影响普通源下载及签名导入。Release Safety 仍有既存 mutation anchor missing 和 guard failed，未关闭或弱化检查。新提交待 CI 复测；IPA 打包暂停，未执行设备数据迁移。
