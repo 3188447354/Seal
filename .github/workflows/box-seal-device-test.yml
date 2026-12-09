@@ -32,7 +32,7 @@ jobs:
       SEAL_BOX_RUNTIME_TEST: "1"
       SEAL_TEST_VERSION: "1.1.1.4"
       SEAL_TEST_DISPLAY_NAME: "Seal Box 测试版"
-      SEAL_BUILD_NUMBER: "2"
+      SEAL_BUILD_NUMBER: "1"
       SEAL_GENERATE_UPDATE_MANIFEST: "0"
       SEAL_OUTPUT_DIR: ${{ github.workspace }}/build/box-device-test
       SEAL_SKIP_XCODEGEN: "1"
@@ -118,13 +118,13 @@ jobs:
             -destination 'generic/platform=iOS' -derivedDataPath build/box-early-derived \
             CODE_SIGNING_ALLOWED=NO build 2>&1 | tee build/box-ci-environment/early-runner.log
       - name: Compile Seal Box without IPA packaging
-        if: ${{ !(github.event_name == 'push' && github.event.head_commit.message == 'Package Seal Box 1.1.1.4 build 2 for device feedback') }}
+        if: ${{ !(github.event_name == 'push' && github.event.head_commit.message == 'Package authorized Seal 1.1.1.4 Box import and background fix') }}
         run: |
           set -o pipefail
           mkdir -p build
           SEAL_COMPILE_ONLY=1 bash Scripts/build-unsigned-ipa.sh 2>&1 | tee build/box-seal-build.log
       - name: Build and verify unsigned Seal Box test IPA
-        if: ${{ github.event_name == 'push' && github.event.head_commit.message == 'Package Seal Box 1.1.1.4 build 2 for device feedback' }}
+        if: ${{ github.event_name == 'push' && github.event.head_commit.message == 'Package authorized Seal 1.1.1.4 Box import and background fix' }}
         run: |
           set -euo pipefail
           mkdir -p build
@@ -136,7 +136,7 @@ jobs:
           test ! -e "$SEAL_OUTPUT_DIR/latest.json"
           (cd "$SEAL_OUTPUT_DIR" && shasum -a 256 --check "$(basename "${packages[0]}").sha256")
       - name: Upload verified test IPA (unsigned, no release)
-        if: ${{ github.event_name == 'push' && github.event.head_commit.message == 'Package Seal Box 1.1.1.4 build 2 for device feedback' }}
+        if: ${{ github.event_name == 'push' && github.event.head_commit.message == 'Package authorized Seal 1.1.1.4 Box import and background fix' }}
         uses: actions/upload-artifact@v7.0.1
         with:
           name: Seal-Box-Device-Test-IPA
