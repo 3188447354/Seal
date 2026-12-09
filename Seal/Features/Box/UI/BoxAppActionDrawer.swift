@@ -1,4 +1,7 @@
 import SwiftUI
+import PhotosUI
+import UniformTypeIdentifiers
+import UIKit
 
 enum BoxAppDrawerAction: String, CaseIterable, Identifiable {
     case rename = "App 名称"
@@ -21,6 +24,17 @@ struct BoxAppActionDrawer: View {
     var onContainerAction: ((BoxContainerAction) -> Void)? = nil
 
     var onRuntimeSettingsAction: ((BoxRuntimeSettingsAction) -> Void)? = nil
+    var onNameSave: ((String) async -> Bool)? = nil
+    var onIconSave: ((Data?) async -> Bool)? = nil
+
+    @State private var showsNameEditor = false
+    @State private var showsIconSelector = false
+    @State private var pendingIconAction: AppIconSelectionSheet.Action?
+    @State private var showsPhotoPicker = false
+    @State private var showsIconFileImporter = false
+    @State private var selectedPhoto: PhotosPickerItem?
+    @State private var isSavingIcon = false
+    @State private var iconFailure: String?
 
     @State private var showsContainers = false
     @State private var showsRuntimeSettings = false
@@ -47,6 +61,98 @@ struct BoxAppActionDrawer: View {
             }
         }
         .sealFixedDrawerHeight(.standard)
+        .sheet(isPresented: $showsNameEditor) {
+            AppNameEditorSheet(
+                initialValue: app.name,
+                saveFailureMessage: onNameSave == nil
+                    ? "应用资料服务尚未接入，未保存名称。"
+                    : "名称保存失败，请重试。"
+            ) { name in
+                guard let onNameSave else { return false }
+                return await onNameSave(name)
+            }
+        }
+        .sheet(isPresented: $showsIconSelector, onDismiss: performPendingIconAction) {
+            AppIconSelectionSheet(explanation: "选择 Box 展示图标，也可恢复原图。") { action in
+                pendingIconAction = action
+                showsIconSelector = false
+            }
+        }
+        .photosPicker(isPresented: $showsPhotoPicker, selection: $selectedPhoto, matching: .images)
+        .onChange(of: selectedPhoto) { item in
+            guard let item else { return }
+            Task { @MainActor in
+                defer { selectedPhoto = nil; isSavingIcon = false }
+                isSavingIcon = true
+                do {
+                    guard let data = try await item.loadTransferable(type: Data.self) else {
+                        iconFailure = "无法读取所选照片。"
+                        return
+                    }
+                    await saveIcon(data)
+                } catch {
+                    iconFailure = "无法读取所选照片。"
+                }
+            }
+        }
+        .fileImporter(isPresented: $showsIconFileImporter, allowedContentTypes: [.image]) { result in
+            guard case .success(let url) = result else { return }
+            Task { @MainActor in
+                isSavingIcon = true
+                defer { isSavingIcon = false }
+                let didAccess = url.startAccessingSecurityScopedResource()
+                defer { if didAccess { url.stopAccessingSecurityScopedResource() } }
+                do {
+                    let data = try Data(contentsOf: url)
+                    await saveIcon(data)
+                } catch {
+                    iconFailure = "无法读取所选图标文件。"
+                }
+            }
+        }
+        .alert("修改 App 图标", isPresented: Binding(
+            get: { iconFailure != nil },
+            set: { if !$0 { iconFailure = nil } }
+        )) {
+            Button("知道了", role: .cancel) { iconFailure = nil }
+        } message: {
+            Text(iconFailure ?? "")
+        }
+        .interactiveDismissDisabled(isSavingIcon)
+    }
+
+    private func performPendingIconAction() {
+        guard let action = pendingIconAction else { return }
+        pendingIconAction = nil
+        guard onIconSave != nil else {
+            iconFailure = "应用资料服务尚未接入，未修改图标。"
+            return
+        }
+        switch action {
+        case .photos: showsPhotoPicker = true
+        case .files: showsIconFileImporter = true
+        case .original:
+            Task { @MainActor in
+                isSavingIcon = true
+                defer { isSavingIcon = false }
+                await saveIcon(nil)
+            }
+        }
+    }
+
+    @MainActor
+    private func saveIcon(_ data: Data?) async {
+        guard let onIconSave else {
+            iconFailure = "应用资料服务尚未接入，未修改图标。"
+            return
+        }
+        if let data, UIImage(data: data) == nil {
+            iconFailure = "所选文件不是有效的图片。"
+            return
+        }
+        if await onIconSave(data) == false {
+            iconFailure = "图标保存失败，请重试。"
+        }
     }
 
     private var operationDrawer: some View {
@@ -125,7 +231,9 @@ struct BoxAppActionDrawer: View {
 
     private func actionRow(_ action: BoxAppDrawerAction, value: String) -> some View {
         Button {
-            if action == .containers { showsContainers = true }
+            if action == .rename { showsNameEditor = true }
+            else if action == .icon { if !isSavingIcon { showsIconSelector = true } }
+            else if action == .containers { showsContainers = true }
             else if action == .runtime { showsRuntimeSettings = true }
             else if let onAction { onAction(action) }
             else { unavailableTitle = action.rawValue }

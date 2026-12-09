@@ -50,6 +50,8 @@ struct BoxHomeView: View {
     var onAppAction: ((BoxAppRowModel, BoxAppDrawerAction) -> Void)? = nil
     var onContainerAction: ((BoxAppRowModel, BoxContainerAction) -> Void)? = nil
     var onRuntimeSettingsAction: ((BoxAppRowModel, BoxRuntimeSettingsAction) -> Void)? = nil
+    var onNameSave: ((BoxAppRowModel, String) async -> Bool)? = nil
+    var onIconSave: ((BoxAppRowModel, Data?) async -> Bool)? = nil
 
     @State private var query = ""
     @State private var selectedApp: BoxAppRowModel?
@@ -135,7 +137,9 @@ struct BoxHomeView: View {
                     onLaunch: onLaunch.map { launch in { launch(app) } },
                     onAction: onAppAction.map { action in { action(app, $0) } },
                     onContainerAction: onContainerAction.map { action in { action(app, $0) } },
-                    onRuntimeSettingsAction: onRuntimeSettingsAction.map { action in { action(app, $0) } }
+                    onRuntimeSettingsAction: onRuntimeSettingsAction.map { action in { action(app, $0) } },
+                    onNameSave: onNameSave.map { save in { name in await save(app, name) } },
+                    onIconSave: onIconSave.map { save in { data in await save(app, data) } }
                 )
             }
         }

@@ -229,3 +229,7 @@ Box 背景与证书签导入修复 bb51e5a 的专项编译 48201181460 已通过
 ## 从零重构：二级运行设置抽屉
 
 根据用户确认的运行设置模型图，接入一级应用操作同一系统 Sheet，复用 SealDrawer、SealAppOperationCard、SealAppOperationSummaryRow、主题色及固定完成按钮。三组分别为运行模式/渲染引擎/进程架构，JIT/调试日志/崩溃捕获/后台运行，数据隔离/系统权限。系统权限只读，不提供权限模拟；数据隔离由真实容器服务提供，只读，不重复创建数据隔离入口。设置值和支持选项由服务快照提供；未知显示 —，无服务或未知/运行中禁止修改，不显示假开启或假生效。用户交互通过应用级回调传递，未实现持久化或 Guest 运行。仅 DEBUG Preview 示例。新增模型测试；Foundation 独立模型检查通过，Apple SDK 编译待 CI。上一轮 48259371230 compile-gate/signer-tests 通过，Box 首页与容器共 6 个 XCTest 通过；全局 swift-regression 仍失败（1325 Swift 测试 37 issues，14 UI 测试 20 failures），未弱化验证；IPA 打包暂停。
+
+## 从零重构：共用签名 App 名称、App 图标子抽屉
+
+按用户明确要求直接调用既有 AppNameEditorSheet 和 AppIconSelectionSheet，不另建 Box 编辑页面；复用紧凑档位、名称校验、保存/取消、照片/文件/原图入口。共享组件只增加可选保存失败文案及图标说明文案，签名默认保持原样。Box 图标选择沿用签名的关闭后再呈现系统选择器时序；校验图片、显示失败、通过按应用 ID 对应的异步回调等待真实保存；无服务不读取图标、不假保存，不修改签名记录、Guest Bundle 或原 IPA。生产资料仓储尚未接入；本次只完成 UI 及回调接线，待 Apple SDK CI 和真机验证。上一提交 48265861016 compile-gate、signer-tests 成功，swift-regression 与 release safety 失败。插件按用户最新要求暂缓，保留原入口；IPA 打包暂停。

@@ -1093,12 +1093,13 @@ struct AppIconSelectionSheet: View {
         case original
     }
 
+    var explanation: String = "选择新图标用于签名；选原图可清除草稿更改。"
     let onSelect: (Action) -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         SealDrawer(title: "修改 App 图标", heightTier: .compact) {
-            Text("选择新图标用于签名；选原图可清除草稿更改。")
+            Text(explanation)
                 .font(.subheadline)
                 .foregroundColor(Color.sealTextSecondary)
                 .singleLine()
@@ -1180,13 +1181,16 @@ private struct BundleIDEditorSheet: View {
 
 struct AppNameEditorSheet: View {
     let initialValue: String
+    let saveFailureMessage: String?
     let onSave: (String) async -> Bool
     @Environment(\.dismiss) private var dismiss
     @State private var draft: String
     @State private var isSaving = false
+    @State private var saveFailed = false
 
-    init(initialValue: String, onSave: @escaping (String) async -> Bool) {
+    init(initialValue: String, saveFailureMessage: String? = nil, onSave: @escaping (String) async -> Bool) {
         self.initialValue = initialValue
+        self.saveFailureMessage = saveFailureMessage
         self.onSave = onSave
         _draft = State(initialValue: initialValue)
     }
@@ -1204,6 +1208,10 @@ struct AppNameEditorSheet: View {
                         .font(.caption)
                         .foregroundStyle(Color.sealDanger)
                         .singleLine()
+                } else if saveFailed, let saveFailureMessage {
+                    Text(saveFailureMessage)
+                        .font(.caption)
+                        .foregroundStyle(Color.sealDanger)
                 }
             }
             .padding(.bottom, 12)
@@ -1213,10 +1221,12 @@ struct AppNameEditorSheet: View {
                     .sealOutlineAction(cornerRadius: 12)
                 Button {
                     isSaving = true
+                    saveFailed = false
                     Task { @MainActor in
                         let saved = await onSave(trimmed)
                         isSaving = false
                         if saved { dismiss() }
+                        else { saveFailed = true }
                     }
                 } label: {
                     if isSaving { ProgressView().frame(maxWidth: .infinity) }
