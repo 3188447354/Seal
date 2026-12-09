@@ -97,7 +97,9 @@ jobs:
       - name: Verify vendored RustBridge is present
         run: |
           test -f Vendor/Minimuxer/RustBridge/lib/RustBridge.xcframework/ios-arm64/librust_bridge.a
-          test -f Vendor/Minimuxer/RustBridge/lib/RustBridge.xcframework/ios-arm64-simulator/librust_bridge.a
+          test -f Vendor/Minimuxer/RustBridge/lib/RustBridge.xcframework/ios-arm64_x86_64-simulator/librust_bridge.a
+          xcrun lipo Vendor/Minimuxer/RustBridge/lib/RustBridge.xcframework/ios-arm64/librust_bridge.a -verify_arch arm64
+          xcrun lipo Vendor/Minimuxer/RustBridge/lib/RustBridge.xcframework/ios-arm64_x86_64-simulator/librust_bridge.a -verify_arch arm64 x86_64
           # 诊断：列出全部 rust_bridge 符号（确认新 FFI 是否编入静态库）
           xcrun nm -gU Vendor/Minimuxer/RustBridge/lib/RustBridge.xcframework/ios-arm64/librust_bridge.a 2>/dev/null | grep "rust_bridge" > rust_symbols.txt || true
           wc -l rust_symbols.txt
