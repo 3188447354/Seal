@@ -1,0 +1,3 @@
+# One-time owner-authorized Box test IPA
+
+2026-12-09: owner requested packaging. This isolated test branch is based on 82d5d6dbd530193f89d5fc64849e73e2c8aac46b; the development and main branches retain their original packaging rules. Build the current standard Seal target (no removed Box runtime restored), with test version 1.1.1.4, build 1, no update manifest, unsigned artifact only. Existing IPA verification, sensitive-material rejection, extension allowlist, version/identity and SHA-256 checks remain required. The normal iOS workflow remains unchanged; its release safety and regression failures are unresolved, so this is not a release or evidence of device compatibility.
