@@ -45,9 +45,6 @@ struct RootTabView: View {
     @State private var firstRunIgnoredImportID: UUID?
     @State private var firstRunCompletedNow = false
     @State private var selection: AppSection = .apps
-    #if DEBUG
-    @State private var containerLaunchRequest: ContainerLaunchRequest?
-    #endif
     @State private var isSelectingPendingApps = false
     @State private var opensPendingApps = false
     @State private var signingWidgetAppID: String?
@@ -361,11 +358,6 @@ struct RootTabView: View {
             && !appsViewModel.hasImportTransfer
         let requiresUpdate = updateCoordinator.requiresUpdate
         guard let index = incomingURLs.firstIndex(where: { request in
-            #if DEBUG
-            if ContainerLaunchLink.matches(request.url) {
-                return !requiresUpdate && scenePhase == .active && sheetArbiter.isIdle
-            }
-            #endif
             if Self.isSourceSubscriptionURL(request.url) {
                 return !requiresUpdate && scenePhase == .active && sheetArbiter.isIdle
             }
@@ -382,16 +374,6 @@ struct RootTabView: View {
         }) else { return }
         let request = incomingURLs.remove(at: index)
         let url = request.url
-        #if DEBUG
-        if ContainerLaunchLink.matches(url) {
-            if let id = ContainerLaunchLink.appID(from: url) {
-                containerLaunchRequest = ContainerLaunchRequest(appID: id)
-                selection = .container
-            }
-            Task { handleIncomingURL() }
-            return
-        }
-        #endif
         if url.isFileURL {
             if requiresUpdate {
                 pendingUpdateAction = .importSharedPackage(request)
@@ -702,25 +684,6 @@ struct RootTabView: View {
     }
 
 
-    #if DEBUG || BOX_RUNTIME_TEST
-    @ViewBuilder
-    private var boxRootPage: some View {
-        #if BOX_RUNTIME_TEST
-        // Like AppsRootView, the release test tab has no pushed navigation.
-        // Avoid a separate UIKit navigation background covering SealBackdrop.
-        BoxLibraryView(isActive: selection == .container)
-        #else
-        NavigationStack {
-            BoxLibraryView(isActive: selection == .container)
-                .navigationDestination(item: $containerLaunchRequest) { request in
-                    LegacyContainerRoute(request: request)
-                }
-        }
-        .sealScreenBackground()
-        #endif
-    }
-    #endif
-
     private var mainTabs: some View {
         TabView(selection: $selection) {
             AppSourcesRootView(appsViewModel: appsViewModel, viewModel: sourcesViewModel, installChannel: installChannel,
@@ -758,16 +721,6 @@ struct RootTabView: View {
                     .accessibilityIdentifier("root-tab-apps")
             }
             .tag(AppSection.apps)
-
-            #if DEBUG || BOX_RUNTIME_TEST
-            boxRootPage
-            .toolbarBackground(.hidden, for: .tabBar)
-            .tabItem {
-                Label(AppSection.container.title, systemImage: AppSection.container.systemImage)
-                    .accessibilityIdentifier("root-tab-container")
-            }
-            .tag(AppSection.container)
-            #endif
 
             SettingsRootView(
                 viewModel: settingsViewModel,
@@ -1345,16 +1298,3 @@ extension SettingsRoute {
     }
 }
 
-#if DEBUG
-private struct LegacyContainerRoute: View {
-    @State private var pendingRequest: ContainerLaunchRequest?
-
-    init(request: ContainerLaunchRequest) {
-        _pendingRequest = State(initialValue: request)
-    }
-
-    var body: some View {
-        ContainerPrototypeView(launchRequest: $pendingRequest)
-    }
-}
-#endif

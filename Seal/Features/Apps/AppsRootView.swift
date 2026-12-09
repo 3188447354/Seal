@@ -44,10 +44,6 @@ struct AppsRootView: View {
     @State private var pagerProgress = CaterpillarTabsProgress(value: 1)
     @State private var detailApp: AppRecord?
     @State private var pendingDeleteApp: AppRecord?
-    #if DEBUG || BOX_RUNTIME_TEST
-    @State private var boxImportInProgress = false
-    @State private var boxImportName: String?
-    #endif
     @Binding var isSelectingPendingApps: Bool
     @Binding var opensPendingApps: Bool
     @Binding var signingWidgetAppID: String?
@@ -533,16 +529,6 @@ struct AppsRootView: View {
         .alert(item: rootAlertFailure) { failure in
             standardAlert(failure)
         }
-        #if DEBUG || BOX_RUNTIME_TEST
-        .alert("已导入 Box", isPresented: Binding(
-            get: { boxImportName != nil },
-            set: { if !$0 { boxImportName = nil } }
-        )) {
-            Button("完成", role: .cancel) { boxImportName = nil }
-        } message: {
-            Text(boxImportName ?? "")
-        }
-        #endif
     }
 
     private var importerPresentation: some View {
@@ -1140,10 +1126,6 @@ struct AppsRootView: View {
                                     } label: {
                                         Label("分享 IPA", systemImage: "square.and.arrow.up")
                                     }
-                                    #if DEBUG || BOX_RUNTIME_TEST
-                                    Button("导入 Box") { importPendingAppIntoBox(ipaURL) }
-                                        .disabled(boxImportInProgress)
-                                    #endif
                                 }
                                 Button(role: .destructive) {
                                     pendingDeleteApp = app
@@ -1157,13 +1139,6 @@ struct AppsRootView: View {
                                     }
                                 }
                             } else if pageMode == .installed, !app.isSeal {
-                                #if DEBUG || BOX_RUNTIME_TEST
-                                if let ipaURL = shareableOriginalIPAURL(for: app),
-                                   FileManager.default.fileExists(atPath: ipaURL.path) {
-                                    Button("导入 Box") { importPendingAppIntoBox(ipaURL) }
-                                        .disabled(boxImportInProgress)
-                                }
-                                #endif
                                 if isExpired(app) {
                                     Button("删除记录", role: .destructive) { pendingDeleteApp = app }
                                 }
@@ -1180,23 +1155,6 @@ struct AppsRootView: View {
         }
     }
 
-    #if DEBUG || BOX_RUNTIME_TEST
-    private func importPendingAppIntoBox(_ url: URL) {
-        guard !boxImportInProgress else { return }
-        boxImportInProgress = true
-        Task { @MainActor in
-            defer { boxImportInProgress = false }
-            do {
-                boxImportName = try await BoxLibrary.shared.importIPA(url).name
-            } catch {
-                viewModel.alertFailure = (error as? ImportFailure) ?? ImportFailure(
-                    title: "无法导入 Box", reason: error.localizedDescription,
-                    recovery: "知道了", code: "SEAL-BOX-013"
-                )
-            }
-        }
-    }
-    #endif
 
     private var loadingAppListCard: some View {
         VStack(spacing: 12) {

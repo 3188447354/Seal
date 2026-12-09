@@ -6,13 +6,10 @@ cd "$repo_root"
 source Scripts/lib/release-config.sh
 source Scripts/lib/xcode-build.sh
 
-# Keep standard delivery on hold until native Box acceptance. The owner explicitly
-# authorized an opt-in, versioned Box test artifact (2026-12-08), without updates.
+# Preserve the delivery hold during the Box rewrite; only compilation is allowed.
 if [[ -f "$repo_root/docs/box/IPA_PACKAGING_HOLD" && "${SEAL_COMPILE_ONLY:-0}" != "1" ]]; then
-  if [[ "${SEAL_BOX_RUNTIME_TEST:-0}" != "1" || -z "${SEAL_TEST_VERSION:-}" || "${SEAL_GENERATE_UPDATE_MANIFEST:-}" != "0" ]]; then
-    echo "::error::Standard IPA packaging remains on hold; only an explicit Box test IPA is authorized." >&2
-    exit 2
-  fi
+  echo "::error::IPA packaging remains on hold during the Box rewrite." >&2
+  exit 2
 fi
 
 # Every distributable package is built from the same optimized Release config.
@@ -87,10 +84,6 @@ fi
 
 test -d "$product"
 if [[ "${SEAL_COMPILE_ONLY:-0}" == "1" ]]; then
-  if [[ "${SEAL_BOX_RUNTIME_TEST:-0}" == "1" ]]; then
-    test -f "$product/Extensions/BoxLiveProcess.appex/BoxLiveProcess"
-    test -f "$product/Extensions/BoxProbeScene.appex/BoxProbeScene"
-  fi
   echo "Release compilation complete; no IPA generated."
   exit 0
 fi
@@ -159,22 +152,10 @@ for binary in Seal PlugIns/SealLiveActivity.appex/SealLiveActivity; do
   entitlement_binary="$work_dir/$(basename "$binary")"
   cp -p "$packaged_binary" "$entitlement_binary"
   requested_entitlements="$widget_entitlements"
-  if [[ "${SEAL_BOX_RUNTIME_TEST:-0}" == "1" && "$binary" == "Seal" ]]; then
-    requested_entitlements="$repo_root/Tools/BoxRuntimeEngine/Entitlements/BoxHost.entitlements"
-  fi
   /usr/bin/codesign --force --sign - --timestamp=none --generate-entitlement-der \
     --entitlements "$requested_entitlements" "$entitlement_binary"
   mv "$entitlement_binary" "$packaged_binary"
 done
-if [[ "${SEAL_BOX_RUNTIME_TEST:-0}" == "1" ]]; then
-  for runtime in BoxProbeScene BoxLiveProcess; do
-    box_binary="$work_dir/package/Payload/Seal.app/Extensions/$runtime.appex/$runtime"
-    test -f "$box_binary"
-    /usr/bin/codesign --force --sign - --timestamp=none --generate-entitlement-der \
-      --entitlements "$repo_root/Tools/BoxRuntimeEngine/Entitlements/BoxGuest.entitlements" "$box_binary"
-  done
-fi
-
 # Xcode treats .so as Mach-O binaries and skips them in resources; package the
 # local Anisette libraries explicitly so every build uses the same identity source.
 anisette_dst="$work_dir/package/Payload/Seal.app/Anisette"

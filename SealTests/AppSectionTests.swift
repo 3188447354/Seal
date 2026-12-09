@@ -3,11 +3,7 @@ import XCTest
 
 final class AppSectionTests: XCTestCase {
     func testRootSectionsMatchTheTwoEntryPointNavigation() {
-        #if DEBUG
-        XCTAssertEqual(AppSection.allCases, [.apps, .sources, .container, .settings])
-        #else
         XCTAssertEqual(AppSection.allCases, [.apps, .sources, .settings])
-        #endif
     }
 
     func testRootSectionTitlesAreConciseChinese() {
