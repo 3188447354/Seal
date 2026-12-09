@@ -684,7 +684,22 @@ struct RootTabView: View {
     }
 
 
+    @ViewBuilder
     private var mainTabs: some View {
+        // Let the OS size and position the native tab bar. Only the content
+        // pages own readable-width constraints, never the system chrome.
+        if #available(iOS 26.0, *) {
+            rootTabContent
+                .tabViewStyle(.tabBarOnly)
+                .tabBarMinimizeBehavior(.onScrollDown)
+        } else if #available(iOS 18.0, *) {
+            rootTabContent.tabViewStyle(.tabBarOnly)
+        } else {
+            rootTabContent
+        }
+    }
+
+    private var rootTabContent: some View {
         TabView(selection: $selection) {
             AppSourcesRootView(appsViewModel: appsViewModel, viewModel: sourcesViewModel, installChannel: installChannel,
                                showsAppCollection: showsAppCollection, hidesTabBar: $hidesSourceTabBar,
@@ -722,6 +737,13 @@ struct RootTabView: View {
             }
             .tag(AppSection.apps)
 
+            BoxHomeView()
+                .tabItem {
+                    Label(AppSection.box.title, systemImage: AppSection.box.systemImage)
+                        .accessibilityIdentifier("root-tab-box")
+                }
+                .tag(AppSection.box)
+
             SettingsRootView(
                 viewModel: settingsViewModel,
                 relatedApps: appsViewModel.apps,
@@ -741,9 +763,6 @@ struct RootTabView: View {
             }
             .tag(AppSection.settings)
         }
-        // Keep the tab and every pushed page centered at a readable width on iPad;
-        // phones continue to use the full safe-area width.
-        .sealReadableWidth()
     }
 
     private func firstRunHandling<Content: View>(_ content: Content) -> some View {

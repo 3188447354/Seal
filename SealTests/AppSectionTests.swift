@@ -3,17 +3,19 @@ import XCTest
 
 final class AppSectionTests: XCTestCase {
     func testRootSectionsMatchTheTwoEntryPointNavigation() {
-        XCTAssertEqual(AppSection.allCases, [.apps, .sources, .settings])
+        XCTAssertEqual(AppSection.allCases, [.sources, .apps, .box, .settings])
     }
 
     func testRootSectionTitlesAreConciseChinese() {
         XCTAssertEqual(AppSection.apps.title, "应用")
         XCTAssertEqual(AppSection.settings.title, "我的")
+        XCTAssertEqual(AppSection.box.title, "Box")
     }
 
     func testRootSectionIconsAreStable() {
         XCTAssertEqual(AppSection.apps.systemImage, "square.grid.2x2")
         XCTAssertEqual(AppSection.settings.systemImage, "person.crop.circle")
+        XCTAssertEqual(AppSection.box.systemImage, "shippingbox.fill")
     }
 
     func testMissingAccountSetupOpensAddAccountDirectly() {

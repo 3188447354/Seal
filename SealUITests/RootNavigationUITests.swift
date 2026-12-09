@@ -29,6 +29,27 @@ final class RootNavigationUITests: XCTestCase {
     }
 
     @MainActor
+    func testBoxUsesNativeTabAndEmptyLibrary() {
+        let app = XCUIApplication()
+        app.launchArguments = ["--ui-testing-empty", "--ui-testing-agreement-accepted"]
+        app.launch()
+        let box = tabButton(identifier: "root-tab-box", title: "Box", in: app)
+        XCTAssertTrue(box.waitForExistence(timeout: 10))
+        box.tap()
+        XCTAssertTrue(app.textFields["box-app-search"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["容器应用"].exists)
+        XCTAssertTrue(app.staticTexts["暂无容器应用"].exists)
+        let importButton = app.buttons["box-import-toolbar-button"]
+        XCTAssertTrue(importButton.exists)
+        importButton.tap()
+        XCTAssertTrue(app.alerts["导入应用"].waitForExistence(timeout: 5))
+        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        attachment.name = "Box UI - empty library"
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+
+    @MainActor
     private func tabButton(identifier: String, title: String, in app: XCUIApplication) -> XCUIElement {
         let identified = app.buttons[identifier]
         if identified.waitForExistence(timeout: 2) {
