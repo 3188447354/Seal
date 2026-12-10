@@ -33,7 +33,7 @@ enum BoxContainerError: LocalizedError {
 
 /// All operations are serialized by BoxImportLibrary. Index publication is atomic.
 /// No Guest is running in the current V2 implementation.
-struct BoxContainerStore: Sendable {
+struct BoxContainerStore {
     let appDirectory: URL
     let record: BoxImportedApp
     private let fm = FileManager.default
