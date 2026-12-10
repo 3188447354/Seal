@@ -18,6 +18,8 @@ configFiles:
   Debug: Config/Debug.xcconfig
   Release: Config/Release.xcconfig
 packages:
+  SealLCMetadata:
+    path: Modules/SealLCMetadata
   SealOfficialSource:
     path: Modules/SealOfficialSource
   ZIPFoundation:
@@ -78,6 +80,7 @@ targets:
       - path: Seal/Resources/SealElleKit.sealruntime
     dependencies:
       - package: SealOfficialSource
+      - package: SealLCMetadata
       - package: ZIPFoundation
       - package: AltSign
         product: AltSign-Static

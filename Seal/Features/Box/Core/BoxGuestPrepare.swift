@@ -40,19 +40,17 @@ struct BoxGuestPrepare: Sendable {
               let infoSize = infoValues.fileSize, infoSize > 0,
               UInt64(infoSize) <= ArchiveLimits().maximumMetadataSize,
               let info = try PropertyListSerialization.propertyList(from: Data(contentsOf: infoURL), options: [], format: nil) as? [String: Any],
-              let id = info["CFBundleIdentifier"] as? String, !id.isEmpty,
-              let name = info["CFBundleExecutable"] as? String,
-              ArchivePathValidator.isSafe(name), !name.contains("/") else {
+              let metadata = try? BoxLCAppMetadata.read(info) else {
             throw BoxGuestPrepareError.invalidMetadata
         }
-        guard id == expectedBundleID else { throw BoxGuestPrepareError.identityMismatch }
-        let executable = app.appendingPathComponent(name)
+        guard metadata.bundleIdentifier == expectedBundleID else { throw BoxGuestPrepareError.identityMismatch }
+        let executable = app.appendingPathComponent(metadata.executableName)
         let values = try executable.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
         guard values.isRegularFile == true, values.isSymbolicLink == false,
               (values.fileSize ?? 0) > 0 else { throw BoxGuestPrepareError.invalidMetadata }
         let architectures = try Self.inspectExecutable(at: executable)
         try Task.checkCancellation()
-        return BoxPreparedGuest(bundleURL: app, executableURL: executable, bundleIdentifier: id, architectures: architectures)
+        return BoxPreparedGuest(bundleURL: app, executableURL: executable, bundleIdentifier: metadata.bundleIdentifier, architectures: architectures)
     }
 
     static func inspectExecutable(at url: URL) throws -> [String] {

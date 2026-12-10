@@ -28,6 +28,9 @@ SideSign
 https://github.com/SideStore/SideSign
 
 AGPL-3.0
+LiveContainer — LCAppInfo.m metadata accessors, adapted for Seal.
+https://github.com/LiveContainer/LiveContainer
+Corresponding source: upstream/LiveContainer and Modules/SealLCMetadata.
 AnisetteKit, Minimuxer, CodeSignKit, GSACryptoKit, and ldid
 https://github.com/mahee96/AnisetteKit
 https://github.com/SideStore/minimuxer

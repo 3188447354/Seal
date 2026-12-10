@@ -159,12 +159,11 @@ final class BoxStagedArchive {
         let size = try plist.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
         guard size.isRegularFile == true, let length = size.fileSize, (1...2_097_152).contains(length),
               let metadata = try PropertyListSerialization.propertyList(from: Data(contentsOf: plist), format: nil) as? [String: Any],
-              metadata["CFBundleIdentifier"] as? String == bundleIdentifier,
-              let executable = metadata["CFBundleExecutable"] as? String,
-              ArchivePathValidator.isSafe(executable), !executable.contains("/") else {
+              let upstream = try? BoxLCAppMetadata.read(metadata),
+              upstream.bundleIdentifier == bundleIdentifier else {
             throw BoxLiveProcessError.archiveRejected
         }
-        let binary = bundle.appendingPathComponent(executable)
+        let binary = bundle.appendingPathComponent(upstream.executableName)
         let values = try binary.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
         guard values.isRegularFile == true, (values.fileSize ?? 0) >= 32 else {
             throw BoxLiveProcessError.archiveRejected
