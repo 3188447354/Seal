@@ -2,6 +2,8 @@
 
 ## 2026-12-10：全新 Box V2 当前状态（以下旧实现记录仅供历史查阅）
 
+增量：新增独立 SealBoxRuntime ExtensionKit 构建目标、共享版本化 XPC 协议及扩展端真实应答（独立进程 PID）；宿主 opt-in 构建时通过系统 Monitor 发现嵌入扩展、连接并发起握手，完成后释放连接。仅 project-box-runtime.yml 选择性构建，专用 CI 编译并检查嵌入身份，不产出 IPA、不改变默认 project.yml 或发布安全门。扩展不带 Seal 账号、签名材料、共享组或 Guest 加载代码，始终以真实 guestStarted=false 应答；仍需签名安装验证进程握手。当前绑定固定 canonical com.mjorb.seal，重写宿主 Bundle ID 的 ID 签适配尚未完成。普通 IPA 原生加载、JIT-Less 重签、实际远程 Guest Scene 仍未完成。上一提交 f2eb69a 的 Release、签名器及 Box 21 个专项单测通过，全局回归仍有 37 个 Swift issues / 21 个 UI failures，发布安全检查仍失败。
+
 增量 BoxSceneHost：通过公开 ExtensionKit EXHostViewController 承载专用已安装扩展提供的远程 Scene，绑定独立进程请求 UUID、应用及容器 UUID 与 XPC PID，拒绝尚未实际启动的 Guest；处理激活、断开、退出清理。此宿主适配尚无扩展端实现与生产展示入口，未验证普通 IPA 界面、触摸、键盘、窗口或 UIApplication 生命周期。同步修复 run 48483065967 的 Swift actor 检查错误（BoxLiveProcess 配置非 Sendable，改用同 actor 同步初始化入口）；最新编译与测试待验证。不修改签名、权限和生产发布门。
 
 增量 BoxLiveProcess：新增版本化进程请求/应答、请求 UUID/容器 UUID/经 XPC 认证的独立 PID 校验、iOS 26+ ExtensionFoundation 宿主连接适配（系统 AppExtensionProcess、XPC、超时、取消和断开清理）。尚未声明或嵌入 SealBoxRuntime.appex，尚未接入扩展端实现、Guest 代码执行或远程 Scene；生产启动仍明确阻塞。iOS 17.4–25 不调用该 API，原部署目标和签名/发布配置不变。新增协议测试待 CI。参考 Apple ExtensionFoundation 文档，不恢复旧 Box 代码。

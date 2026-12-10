@@ -97,13 +97,7 @@ struct BoxSceneHost: UIViewControllerRepresentable {
     }
 
     private static func isTrusted(_ identity: AppExtensionIdentity) -> Bool {
-        guard let hostID = Bundle.main.bundleIdentifier,
-              let plugins = Bundle.main.builtInPlugInsURL else { return false }
-        let extensionID = hostID + ".box-runtime"
-        let embedded = plugins.appendingPathComponent("SealBoxRuntime.appex", isDirectory: true)
-        return identity.bundleIdentifier == extensionID
-            && identity.extensionPointIdentifier == hostID + ".BoxRuntime"
-            && Bundle(url: embedded)?.bundleIdentifier == extensionID
+        BoxEmbeddedRuntime.matches(identity)
     }
 
     @MainActor

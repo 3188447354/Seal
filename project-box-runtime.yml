@@ -1,0 +1,34 @@
+# Experimental compile-only Box extension. The normal project.yml remains unchanged.
+# Use Release (canonical com.mjorb.seal identity) and an iOS 26+ SDK/device.
+include:
+  - project.yml
+targets:
+  Seal:
+    dependencies:
+      - target: SealBoxRuntime
+        embed: true
+        codeSign: true
+    settings:
+      base:
+        EX_ENABLE_EXTENSION_POINT_GENERATION: YES
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) BOX_RUNTIME_EXTENSION"
+  SealBoxRuntime:
+    type: extensionkit-extension
+    platform: iOS
+    deploymentTarget: "26.0"
+    sources:
+      - path: SealBoxRuntime/SealBoxRuntimeExtension.swift
+      - path: Shared/BoxLiveProcessProtocol.swift
+    settings:
+      base:
+        IPHONEOS_DEPLOYMENT_TARGET: "26.0"
+        PRODUCT_BUNDLE_IDENTIFIER: com.mjorb.seal.box-runtime
+        PRODUCT_NAME: SealBoxRuntime
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: YES
+        EX_ENABLE_EXTENSION_POINT_GENERATION: YES
+        CODE_SIGN_STYLE: Automatic
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+        ENABLE_DEBUG_DYLIB: NO
+        INFOPLIST_KEY_CFBundleDisplayName: Seal Box Runtime

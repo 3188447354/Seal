@@ -39,9 +39,23 @@ final class BoxRuntime: ObservableObject {
     private var activeRequest: UUID?
 
     typealias Preparation = @MainActor (BoxBootstrap.Report) async throws -> BoxBootstrapResult
+    typealias ProcessCheck = @MainActor (BoxLiveProcessRequest) async throws -> BoxLiveProcessReply
 
     func launch(appID: UUID, library: BoxImportLibrary, hostBundle: URL, hostExecutable: URL) async throws {
-        try await attempt(appID: appID) { report in
+        let check: ProcessCheck?
+        #if BOX_RUNTIME_EXTENSION && canImport(ExtensionFoundation)
+        if #available(iOS 26.0, *) {
+            check = { request in
+                let connection = BoxLiveProcessConnection()
+                return try await connection.checkEmbeddedProcess(request)
+            }
+        } else {
+            check = nil
+        }
+        #else
+        check = nil
+        #endif
+        try await attempt(appID: appID, processCheck: check) { report in
             try await self.bootstrap.prepare(
                 appID: appID,
                 guest: { try await library.preflightGuest($0) },
@@ -52,7 +66,7 @@ final class BoxRuntime: ObservableObject {
         }
     }
 
-    func attempt(appID: UUID, prepare: Preparation) async throws {
+    func attempt(appID: UUID, processCheck: ProcessCheck? = nil, prepare: Preparation) async throws {
         guard activeRequest == nil else { throw BoxRuntimeError.busy }
         let request = UUID()
         activeRequest = request
@@ -67,10 +81,21 @@ final class BoxRuntime: ObservableObject {
             }
             try Task.checkCancellation()
             guard result.environment.appID == appID else { throw BoxBootstrapError.unsafeContainer }
-            // Build and validate the future process's versioned request now.
-            // No installed BoxRuntime extension or Guest execution backend exists yet.
             let processRequest = BoxLiveProcessRequest(preparation: result, requestID: request)
             try BoxLiveProcess.validate(processRequest)
+            if let processCheck {
+                let reply = try await processCheck(processRequest)
+                try Task.checkCancellation()
+                // The connection has already validated the system-reported PID.
+                // Acknowledged IPC is not a Guest execution acknowledgement.
+                guard reply.accepted, !reply.guestStarted,
+                      reply.requestID == processRequest.requestID,
+                      reply.appID == processRequest.appID,
+                      reply.containerID == processRequest.containerID else {
+                    throw BoxLiveProcessError.invalidReply
+                }
+                throw BoxRuntimeError.engineUnavailable("独立运行扩展已响应（PID \(reply.processID)）。Guest 加载器尚未接入，应用没有启动。")
+            }
             throw BoxRuntimeError.engineUnavailable(result.statusMessage)
         } catch is CancellationError {
             phase = .cancelled(appID)

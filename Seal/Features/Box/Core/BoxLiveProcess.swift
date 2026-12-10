@@ -1,77 +1,48 @@
 import Foundation
 
-/// Versioned IPC payload; only identifiers and architecture names are sent.
-/// No host paths, credentials, arbitrary commands or signing keys cross this interface.
-struct BoxLiveProcessRequest: Codable, Equatable, Sendable {
-    let version: Int
-    let requestID: UUID
-    let appID: UUID
-    let containerID: UUID
-    let architectures: [String]
-
+extension BoxLiveProcessRequest {
     init(preparation: BoxBootstrapResult, requestID: UUID = UUID()) {
-        version = 1
-        self.requestID = requestID
-        appID = preparation.environment.appID
-        containerID = preparation.environment.containerID
-        architectures = preparation.architectures
-    }
-}
-
-struct BoxLiveProcessReply: Codable, Equatable, Sendable {
-    let version: Int
-    let requestID: UUID
-    let appID: UUID
-    let containerID: UUID
-    let processID: Int32
-    let accepted: Bool
-    let guestStarted: Bool
-}
-
-enum BoxLiveProcessError: LocalizedError, Equatable {
-    case invalidRequest, invalidReply, untrustedExtension, connectionLost, timeout
-
-    var errorDescription: String? {
-        switch self {
-        case .invalidRequest: "独立进程启动请求无效。"
-        case .invalidReply: "独立进程返回了不匹配的会话。"
-        case .untrustedExtension: "未找到受信任且已安装的 Box 运行扩展。"
-        case .connectionLost: "独立进程连接已断开。"
-        case .timeout: "独立进程响应超时。"
-        }
-    }
-}
-
-enum BoxLiveProcess {
-    static func validate(_ request: BoxLiveProcessRequest) throws {
-        guard request.version == 1, !request.architectures.isEmpty,
-              request.architectures.count <= 64,
-              request.architectures.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 128 }) else {
-            throw BoxLiveProcessError.invalidRequest
-        }
-    }
-
-    static func validate(_ reply: BoxLiveProcessReply, for request: BoxLiveProcessRequest,
-                         expectedPID: Int32, hostPID: Int32) throws {
-        try validate(request)
-        guard reply.version == request.version, reply.requestID == request.requestID,
-              reply.appID == request.appID, reply.containerID == request.containerID,
-              expectedPID > 0, reply.processID == expectedPID, expectedPID != hostPID,
-              !reply.guestStarted || reply.accepted else {
-            throw BoxLiveProcessError.invalidReply
-        }
+        self.init(version: 1, requestID: requestID,
+                  appID: preparation.environment.appID,
+                  containerID: preparation.environment.containerID,
+                  architectures: preparation.architectures)
     }
 }
 
 #if canImport(ExtensionFoundation)
 import ExtensionFoundation
 
-/// The protocol is deliberately limited to a versioned request and response.
-/// The future signed extension implements this interface in its own process.
+/// ExtensionKit embeds generic extensions under Extensions rather than the
+/// traditional PlugIns directory. Require the actual embedded bundle and
+/// the system-discovered identifier; never accept an external extension.
 @available(iOS 26.0, *)
-@objc protocol BoxLiveProcessRemote {
-    func prepareSession(_ request: Data, reply: @escaping (Data) -> Void)
+enum BoxEmbeddedRuntime {
+    static func matches(_ identity: AppExtensionIdentity, host: Bundle = .main) -> Bool {
+        guard let hostID = host.bundleIdentifier,
+              identity.bundleIdentifier == hostID + ".box-runtime",
+              identity.extensionPointIdentifier == hostID + ".BoxRuntime"
+                  || identity.extensionPointIdentifier == "BoxRuntime" else { return false }
+        let locations = [
+            host.bundleURL.appendingPathComponent("Extensions", isDirectory: true),
+            host.builtInPlugInsURL
+        ].compactMap { $0 }
+        return locations.contains { location in
+            let embedded = location.appendingPathComponent("SealBoxRuntime.appex", isDirectory: true)
+            return Bundle(url: embedded)?.bundleIdentifier == identity.bundleIdentifier
+        }
+    }
 }
+#if BOX_RUNTIME_EXTENSION
+@available(iOS 26.0, *)
+extension AppExtensionPoint {
+    @Definition
+    static var sealBoxRuntime: AppExtensionPoint {
+        Name("BoxRuntime")
+        UserInterface(false)
+        // Default scope permits only extensions embedded in the host.
+    }
+}
+#endif
 
 /// Public iOS 26+ process connection. Only a system-resolved identity matching
 /// the installed, dedicated embedded extension can be used.
@@ -87,13 +58,7 @@ final class BoxLiveProcessConnection {
 
     func connect(identity: AppExtensionIdentity, host: Bundle = .main) async throws {
         disconnect()
-        guard let hostID = host.bundleIdentifier,
-              let plugins = host.builtInPlugInsURL else { throw BoxLiveProcessError.untrustedExtension }
-        let expectedID = hostID + ".box-runtime"
-        let embeddedURL = plugins.appendingPathComponent("SealBoxRuntime.appex", isDirectory: true)
-        guard identity.bundleIdentifier == expectedID,
-              identity.extensionPointIdentifier == hostID + ".BoxRuntime",
-              Bundle(url: embeddedURL)?.bundleIdentifier == expectedID else {
+        guard BoxEmbeddedRuntime.matches(identity, host: host) else {
             throw BoxLiveProcessError.untrustedExtension
         }
         let token = UUID()
@@ -129,6 +94,21 @@ final class BoxLiveProcessConnection {
     private static func startProcess(configuration: AppExtensionProcess.Configuration) throws -> AppExtensionProcess {
         try AppExtensionProcess(configuration: configuration)
     }
+
+    #if BOX_RUNTIME_EXTENSION
+    /// The system monitor supplies only installed and enabled identities.
+    func checkEmbeddedProcess(_ request: BoxLiveProcessRequest, host: Bundle = .main) async throws -> BoxLiveProcessReply {
+        try Task.checkCancellation()
+        let monitor = try await AppExtensionPoint.Monitor(appExtensionPoint: .sealBoxRuntime)
+        let candidates = monitor.identities.filter { BoxEmbeddedRuntime.matches($0, host: host) }
+        guard candidates.count == 1, let identity = candidates.first else {
+            throw BoxLiveProcessError.untrustedExtension
+        }
+        defer { disconnect() }
+        try await connect(identity: identity, host: host)
+        return try await prepare(request)
+    }
+    #endif
 
     func prepare(_ request: BoxLiveProcessRequest) async throws -> BoxLiveProcessReply {
         try BoxLiveProcess.validate(request)

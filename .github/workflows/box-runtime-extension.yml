@@ -1,0 +1,134 @@
+name: Box isolated runtime extension compile
+
+on:
+  push:
+    branches: [develop/box-runtime]
+    paths:
+      - "SealBoxRuntime/**"
+      - "Shared/BoxLiveProcessProtocol.swift"
+      - "Seal/Features/Box/**"
+      - "project-box-runtime.yml"
+      - ".github/workflows/box-runtime-extension.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: box-runtime-extension-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  compile-box-extension:
+    runs-on: macos-15
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6.0.2
+
+      - name: Cache Rust toolchain and cargo artifacts
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/.rustup/toolchains
+            ~/.cargo/registry
+            ~/.cargo/git
+            Vendor/Minimuxer/RustBridge/target
+            Vendor/Minimuxer/RustBridge/lib/RustBridge.xcframework
+          key: rustbridge-${{ runner.os }}-${{ hashFiles('Vendor/Minimuxer/RustBridge/Cargo.lock', 'Vendor/Minimuxer/RustBridge/Cargo.toml', 'Vendor/Minimuxer/RustBridge/Makefile', 'Vendor/Minimuxer/RustBridge/src/**') }}
+          restore-keys: |
+            rustbridge-${{ runner.os }}-
+
+      # Xcode 编译产物缓存（Release）。build-unsigned-ipa.sh 以 build/DerivedData 为
+      # derivedDataPath，这里连同 SPM 依赖缓存一起存：命中后第三方依赖不再重编、
+      # 业务源码走 Xcode 增量编译，全量编译（约 8-9 分钟）可望降到几分钟。
+      # key 只押配置类文件（project.yml / xcconfig / Info.plist），改业务代码不换 key，
+      # 由 Xcode 自行按源文件差异增量；restore-keys 兜底最近一次缓存。
+
+      - name: Fetch pinned local AltSign dependencies
+        run: |
+          python3 Scripts/fetch-pinned-altsign-dependencies.py
+
+
+      - name: Cache Xcode DerivedData and SwiftPM (Release)
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            build/DerivedData
+          key: xcode-box-extension-${{ runner.os }}-${{ hashFiles('project.yml', 'project-box-runtime.yml', 'Config/*.xcconfig', 'Seal/Resources/Info.plist') }}
+          restore-keys: |
+            xcode-box-extension-${{ runner.os }}-
+
+
+      - name: Select Xcode
+        run: |
+          set -euo pipefail
+          echo "available under /Applications:"
+          ls -d /Applications/Xcode*.app 2>/dev/null || true
+          if [ -d /Applications/Xcode_26.5.app ]; then
+            selected=/Applications/Xcode_26.5.app
+          else
+            selected="$(ls -d /Applications/Xcode*.app 2>/dev/null | sort -V | tail -n 1 || true)"
+          fi
+          if [ -z "${selected:-}" ] || [ ! -d "$selected" ]; then
+            echo "::error::no Xcode found under /Applications"
+            exit 1
+          fi
+          echo "switching to: $selected"
+          sudo xcode-select --switch "$selected/Contents/Developer"
+          xcodebuild -version
+
+
+      - name: Install pinned Rust inspection tools
+        run: |
+          rustup toolchain install 1.97.1 --profile minimal --component llvm-tools-preview
+          rustup default 1.97.1
+          rustc --version --verbose
+
+
+      - name: Ensure RustBridge matches Rust source
+        env:
+          RUST_TOOLCHAIN: 1.97.1
+        run: |
+          bash Scripts/ensure-rustbridge.sh
+
+      # 复用仓库内 vendored 的 `Unicorn.xcframework`（不再拉上游远程二进制包）。
+      # 指纹命中即早退、不重编，但**当场复核产物**：零 ARMv8.1 LSE 指令 + minOS ≤ 17.4。
+      # 漏跑 ⇒ 可能用到带 LSE 的旧库 ⇒ A10/A10X（iPad 第 6/7 代）在 `_cpu_exec_aarch64` 秒退。
+
+      - name: Install pinned XcodeGen
+        run: |
+          curl --fail --location --silent --show-error \
+            --output "$RUNNER_TEMP/xcodegen.zip" \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.45.4/xcodegen.zip
+          echo "090ec29491aad50aec10631bf6e62253fed733c50f3aab0f5ffc86bc170bdbef  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 --check
+          ditto -x -k "$RUNNER_TEMP/xcodegen.zip" "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
+          "$RUNNER_TEMP/xcodegen/bin/xcodegen" --version
+
+      - name: Generate Xcode project
+        run: xcodegen generate --spec project-box-runtime.yml
+
+      - name: Compile only (Release, no packaging)
+        env:
+          SEAL_BUILD_NUMBER: "1"
+        run: |
+          source Scripts/lib/release-config.sh
+          source Scripts/lib/xcode-build.sh
+          BUILD_NUMBER="$(seal_build_number "$PWD")"
+          seal_xcodebuild_release "$PWD" "$PWD/build/DerivedData" "$BUILD_NUMBER"
+
+      - name: Verify compiled extension and embedded identity
+        run: |
+          set -euo pipefail
+          APP="$PWD/build/DerivedData/Build/Products/Release-iphoneos/Seal.app"
+          test -d "$APP"
+          EXT="$APP/Extensions/SealBoxRuntime.appex"
+          if [ ! -d "$EXT" ]; then EXT="$APP/PlugIns/SealBoxRuntime.appex"; fi
+          test -d "$EXT"
+          test -f "$EXT/SealBoxRuntime"
+          /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$EXT/Info.plist" | grep -Fx 'com.mjorb.seal.box-runtime'
+          find "$APP" -name '*.appext' -print
+          test -n "$(find "$APP" -name '*.appext' -print -quit)"
+          /usr/libexec/PlistBuddy -c 'Print' "$EXT/Info.plist"
+          echo "Embedded extension compiled. This is NOT a signed IPA or Guest execution test."
