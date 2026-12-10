@@ -36,6 +36,30 @@ final class BoxSigningTests: XCTestCase {
         XCTAssertFalse(BoxSigning.matchesCertificate(Data([0x30, 0x00]), host: host, now: now))
     }
 
+    func testGuestProfileMustAuthorizeBundleCertificateAndDevices() throws {
+        let host = try BoxSigning.validate(target(), now: now)
+        func profile(_ bundle: String, devices: [String], fingerprint: String = String(repeating: "a", count: 64),
+                     team: String = "TEAM123456", expiry: TimeInterval = 3600) -> ProvisioningProfileReader.Details {
+            .init(uuid: "fixture", name: nil, creationDate: now.addingTimeInterval(-3600),
+                  expirationDate: now.addingTimeInterval(expiry), teamIdentifier: team,
+                  applicationIdentifier: team + "." + bundle, bundleIdentifier: bundle,
+                  deviceIdentifiers: devices, provisionsAllDevices: false,
+                  developerCertificates: [.init(serialNumber: "1234", sha256Fingerprint: fingerprint)], entitlements: [:])
+        }
+        let installed = profile("com.example.seal", devices: ["A", "B"])
+        let guest = "com.example.guest"
+        for candidate in [profile(guest, devices: ["A", "B"]), profile("com.example.*", devices: ["A", "B", "C"])] {
+            XCTAssertNotNil(BoxSigning.authorizedProfileRank(candidate, hostProfile: installed, host: host, guestBundleID: guest, now: now))
+        }
+        for candidate in [profile("com.example.seal", devices: ["A", "B"]),
+                          profile(guest, devices: ["A"]),
+                          profile(guest, devices: ["A", "B"], fingerprint: String(repeating: "b", count: 64)),
+                          profile(guest, devices: ["A", "B"], team: "OTHER"),
+                          profile(guest, devices: ["A", "B"], expiry: -1)] {
+            XCTAssertNil(BoxSigning.authorizedProfileRank(candidate, hostProfile: installed, host: host, guestBundleID: guest, now: now))
+        }
+    }
+
     func testExpiredOrIncompleteHostRejected() {
         XCTAssertThrowsError(try BoxSigning.validate(target(profileOffset: -1), now: now)) {
             XCTAssertEqual($0 as? BoxSigningError, .hostProfileExpired)

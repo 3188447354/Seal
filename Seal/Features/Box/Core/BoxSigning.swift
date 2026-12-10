@@ -17,6 +17,7 @@ struct BoxHostSigningIdentity: Equatable, Sendable {
 enum BoxSigningError: LocalizedError, Equatable {
     case hostIdentityUnavailable, hostSignatureInvalid, hostProfileMismatch
     case hostProfileExpired, hostCertificateExpired
+    case localMaterialUnavailable, guestProfileUnavailable, unsupportedNestedTargets, guestSignatureInvalid
 
     var errorDescription: String? {
         switch self {
@@ -25,6 +26,10 @@ enum BoxSigningError: LocalizedError, Equatable {
         case .hostProfileMismatch: "Seal 的已签名应用标识与描述文件授权不一致。"
         case .hostProfileExpired: "Seal 的描述文件已过期。"
         case .hostCertificateExpired: "Seal 的签名证书已过期。"
+        case .localMaterialUnavailable: "本机没有与 Seal 签名证书一致的私钥。"
+        case .guestProfileUnavailable: "没有授权此应用 Bundle ID 和当前设备的有效描述文件。"
+        case .unsupportedNestedTargets: "当前 Box 签名链暂不支持带独立扩展或子应用的 IPA。"
+        case .guestSignatureInvalid: "Guest 重签后的签名或身份验证失败。"
         }
     }
 }
@@ -43,27 +48,127 @@ struct BoxSigning: Sendable {
         return try Self.validate(target, now: now)
     }
 
-    /// The upstream JIT-less path requires the actual host certificate, not
-    /// just another certificate from the same team. Only a boolean leaves
-    /// this host-side lookup; no credential material is sent to the extension.
-    func checkLocalMaterial(_ host: BoxHostSigningIdentity, vault: KeychainVault,
-                            now: Date = Date()) async throws -> Bool {
-        guard let serial = host.certificateSerialNumber, !serial.isEmpty, host.expiresAt > now else { return false }
+    /// The certificate and key remain in the signing host. The caller only
+    /// publishes the resulting signed archive, never this material.
+    private struct Material: Sendable {
+        let certificate: Data
+        let privateKey: Data
+        let profiles: [Data]
+    }
+
+    private func localMaterial(_ host: BoxHostSigningIdentity, vault: KeychainVault,
+                               now: Date) async throws -> Material? {
+        guard let serial = host.certificateSerialNumber, !serial.isEmpty, host.expiresAt > now else { return nil }
         for material in try ImportedSigningCertificate.loadAll() {
             try Task.checkCancellation()
             guard !material.privateKey.isEmpty, material.expires > now,
                   material.team == host.teamIdentifier,
                   SigningCertificateSelectionPolicy.normalizedSerialNumber(material.serial)
                     == SigningCertificateSelectionPolicy.normalizedSerialNumber(serial) else { continue }
-            if Self.matchesCertificate(material.certificate, host: host, now: now) { return true }
+            if Self.matchesCertificate(material.certificate, host: host, now: now) {
+                return Material(certificate: material.certificate, privateKey: material.privateKey, profiles: material.profiles)
+            }
         }
         for secret in try await vault.loadAllSecretsIncludingVault() {
             try Task.checkCancellation()
             guard let certificate = SigningCertificateMaterialPolicy.availableCertificate(secret: secret, serialNumber: serial),
                   let data = certificate.data else { continue }
-            if Self.matchesCertificate(data, host: host, now: now) { return true }
+            if Self.matchesCertificate(data, host: host, now: now) {
+                return Material(certificate: data, privateKey: certificate.privateKey, profiles: [])
+            }
         }
-        return false
+        return nil
+    }
+
+    func checkLocalMaterial(_ host: BoxHostSigningIdentity, vault: KeychainVault,
+                            now: Date = Date()) async throws -> Bool {
+        try await localMaterial(host, vault: vault, now: now) != nil
+    }
+
+    /// Standard signing for a provisioned app, not a Mach-O executable-to-library
+    /// transformation. No host entitlements are copied to the Guest.
+    func signAuthorizedGuest(_ guest: BoxPreparedGuest, host: BoxHostSigningIdentity,
+                             hostProfileData: Data, vault: KeychainVault,
+                             now: Date = Date()) async throws {
+        guard let material = try await localMaterial(host, vault: vault, now: now) else {
+            throw BoxSigningError.localMaterialUnavailable
+        }
+        let fm = FileManager.default
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
+        var scanError: Error?
+        guard let enumerator = fm.enumerator(at: guest.bundleURL, includingPropertiesForKeys: keys,
+            options: [], errorHandler: { _, error in scanError = error; return false }) else {
+            throw BoxSigningError.guestSignatureInvalid
+        }
+        for case let url as URL in enumerator {
+            try Task.checkCancellation()
+            let values = try url.resourceValues(forKeys: Set(keys))
+            guard values.isSymbolicLink == false, values.isDirectory == true || values.isRegularFile == true else {
+                throw BoxSigningError.guestSignatureInvalid
+            }
+            if values.isDirectory == true, ["app", "appex", "xpc"].contains(url.pathExtension.lowercased()) {
+                throw BoxSigningError.unsupportedNestedTargets
+            }
+        }
+        if let scanError { throw scanError }
+
+        let reader = ProvisioningProfileReader()
+        let installedProfile = try reader.details(from: hostProfileData)
+        let selected = ([hostProfileData] + material.profiles).compactMap { data -> (Data, Int, Date)? in
+            guard let profile = try? reader.details(from: data),
+                  let rank = Self.authorizedProfileRank(profile, hostProfile: installedProfile,
+                    host: host, guestBundleID: guest.bundleIdentifier, now: now),
+                  let expiry = profile.expirationDate else { return nil }
+            return (data, rank, expiry)
+        }.sorted { a, b in a.1 == b.1 ? a.2 > b.2 : a.1 > b.1 }.first
+        guard let selected else { throw BoxSigningError.guestProfileUnavailable }
+        try Task.checkCancellation()
+        try await SideSignAppSigner.signAppBundle(at: guest.bundleURL,
+            certificateData: material.certificate, privateKeyData: material.privateKey,
+            teamID: host.teamIdentifier, teamName: host.teamIdentifier, isFreeTeam: false,
+            mainBundleID: guest.bundleIdentifier,
+            profiles: [.init(bundleID: guest.bundleIdentifier, data: selected.0)],
+            useExplicitTargetProfiles: true)
+        try Task.checkCancellation()
+
+        let verified = SignatureVerifier.verify(url: guest.bundleURL, deep: true, strict: true)
+        let identity = try AppBundleSigningIdentityReader().readMainTarget(bundleURL: guest.bundleURL)
+        guard verified.isValid, identity.status == .complete,
+              identity.bundleIdentifier == guest.bundleIdentifier,
+              identity.teamIdentifier == host.teamIdentifier,
+              identity.signerCertificateSHA256.lowercased() == host.certificateSHA256.lowercased(),
+              let signedID = identity.signedAccessIdentity?.applicationIdentifier,
+              !signedID.contains("*"), signedID.hasSuffix("." + guest.bundleIdentifier),
+              try Data(contentsOf: guest.bundleURL.appendingPathComponent("embedded.mobileprovision")) == selected.0 else {
+            throw BoxSigningError.guestSignatureInvalid
+        }
+    }
+
+    /// Require an exact or supported wildcard application authorization,
+    /// the same signer, and conservative coverage of the installed profile's
+    /// device set. With no known current-device binding we do not guess.
+    static func authorizedProfileRank(_ candidate: ProvisioningProfileReader.Details,
+                                      hostProfile: ProvisioningProfileReader.Details,
+                                      host: BoxHostSigningIdentity, guestBundleID: String,
+                                      now: Date) -> Int? {
+        guard host.expiresAt > now, candidate.teamIdentifier == host.teamIdentifier,
+              hostProfile.teamIdentifier == host.teamIdentifier,
+              let expiry = candidate.expirationDate, expiry > now,
+              candidate.creationDate.map({ $0 <= now }) != false,
+              let pattern = candidate.bundleIdentifier,
+              let appID = candidate.applicationIdentifier,
+              appID.hasSuffix("." + pattern),
+              candidate.developerCertificates.contains(where: {
+                  $0.sha256Fingerprint.lowercased() == host.certificateSHA256.lowercased()
+              }),
+              let rank = ImportedSigningCertificate.profileMatchSpecificity(pattern, bundleID: guestBundleID),
+              pattern.filter({ $0 == "*" }).count <= 1,
+              !guestBundleID.contains("*") else { return nil }
+        if candidate.provisionsAllDevices { return rank }
+        let installedDevices = Set(hostProfile.deviceIdentifiers)
+        guard !hostProfile.provisionsAllDevices, !installedDevices.isEmpty,
+              installedDevices.isSubset(of: Set(candidate.deviceIdentifiers)) else { return nil }
+        return rank
     }
 
     static func matchesCertificate(_ certificate: Data, host: BoxHostSigningIdentity, now: Date) -> Bool {

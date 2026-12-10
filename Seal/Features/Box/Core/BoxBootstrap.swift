@@ -5,6 +5,7 @@ enum BoxBootstrapStage: String, Sendable {
     case inspectingHost = "正在检查 Seal 签名身份"
     case initializingContainer = "正在初始化数据目录"
     case transferringGuest = "正在向独立运行扩展传输应用"
+    case signingGuest = "正在签名并校验应用"
 }
 
 enum BoxBootstrapError: LocalizedError, Equatable {

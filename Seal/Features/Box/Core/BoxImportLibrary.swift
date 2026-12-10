@@ -37,6 +37,11 @@ struct BoxGuestArchiveSource: Sendable {
     let sha256: String
 }
 
+struct BoxAuthorizedGuestArchive: Sendable {
+    let source: BoxGuestArchiveSource
+    let workspace: URL
+}
+
 actor BoxImportLibrary {
     private let root: URL
     private let fileStore: AppFileStore?
@@ -147,6 +152,56 @@ actor BoxImportLibrary {
         let original = root.appendingPathComponent(id.uuidString).appendingPathComponent("Original.ipa")
         return BoxGuestArchiveSource(url: original, bundleIdentifier: record.bundleIdentifier,
                                      byteCount: UInt64(record.size), sha256: record.sha256)
+    }
+
+    /// Produce a verified, separately signed archive only when an existing
+    /// provisioning profile authorizes the original Guest Bundle ID.
+    /// Caller owns workspace cleanup. Original.ipa and data are never altered.
+    func prepareAuthorizedGuestArchive(_ request: BoxLiveProcessRequest,
+                                       hostBundle: URL, hostExecutable: URL) async throws -> BoxAuthorizedGuestArchive {
+        let source = try archiveSource(request.appID, containerID: request.containerID)
+        guard try Self.digest(source.url) == source.sha256 else { throw BoxImportError.damagedRecord }
+        let appDirectory = root.appendingPathComponent(request.appID.uuidString, isDirectory: true)
+        let workspace = appDirectory.appendingPathComponent(".signed-" + UUID().uuidString, isDirectory: true)
+        try files.createDirectory(at: workspace, withIntermediateDirectories: false)
+        do {
+            try protector.protect(workspace)
+            let expanded = workspace.appendingPathComponent("Expanded", isDirectory: true)
+            try files.createDirectory(at: expanded, withIntermediateDirectories: false)
+            let guest = try BoxGuestPrepare().prepare(ipa: source.url, workspace: expanded,
+                                                     expectedBundleID: source.bundleIdentifier)
+            guard Set(guest.architectures) == Set(request.architectures) else { throw BoxImportError.damagedRecord }
+            let signing = BoxSigning()
+            let host = try signing.inspectInstalledHost(bundleURL: hostBundle, executableURL: hostExecutable)
+            let profile = try Data(contentsOf: hostBundle.appendingPathComponent("embedded.mobileprovision"))
+            try await signing.signAuthorizedGuest(guest, host: host, hostProfileData: profile, vault: KeychainVault())
+            try Task.checkCancellation()
+            // Actor reentrancy while the signer was active must not switch
+            // the requested data container or change the source identity.
+            guard try archiveSource(request.appID, containerID: request.containerID).sha256 == source.sha256 else {
+                throw BoxImportError.damagedRecord
+            }
+            let output = workspace.appendingPathComponent("Guest.ipa")
+            try SigningWorkspace.writeIPA(from: expanded.appendingPathComponent("Payload"), to: output)
+            try protector.protect(output)
+            let values = try output.resourceValues(forKeys: [.fileSizeKey, .isRegularFileKey])
+            guard values.isRegularFile == true, let size = values.fileSize, size > 0,
+                  UInt64(size) <= BoxGuestArchiveManifest.maximumBytes else { throw BoxImportError.invalidFile }
+            let hash = try Self.digest(output)
+            try files.removeItem(at: expanded)
+            return BoxAuthorizedGuestArchive(source: .init(url: output, bundleIdentifier: source.bundleIdentifier,
+                                               byteCount: UInt64(size), sha256: hash), workspace: workspace)
+        } catch {
+            try? files.removeItem(at: workspace)
+            throw error
+        }
+    }
+
+    func discardAuthorizedGuestArchive(_ archive: BoxAuthorizedGuestArchive) {
+        // Only delete the uniquely named temporary workspace under this library.
+        guard archive.workspace.lastPathComponent.hasPrefix(".signed-"),
+              archive.workspace.deletingLastPathComponent().deletingLastPathComponent().standardizedFileURL == root.standardizedFileURL else { return }
+        try? files.removeItem(at: archive.workspace)
     }
 
     /// Host signing metadata is checked on the library actor, not the UI thread.

@@ -47,8 +47,16 @@ final class BoxRuntime: ObservableObject {
         if #available(iOS 26.0, *) {
             check = { request in
                 let connection = BoxLiveProcessConnection()
-                let source = try await library.archiveSource(request.appID, containerID: request.containerID)
-                return try await connection.checkEmbeddedProcess(request, source: source)
+                let signed = try await library.prepareAuthorizedGuestArchive(request,
+                    hostBundle: hostBundle, hostExecutable: hostExecutable)
+                do {
+                    let reply = try await connection.checkEmbeddedProcess(request, source: signed.source)
+                    await library.discardAuthorizedGuestArchive(signed)
+                    return reply
+                } catch {
+                    await library.discardAuthorizedGuestArchive(signed)
+                    throw error
+                }
             }
         } else {
             check = nil
@@ -85,7 +93,7 @@ final class BoxRuntime: ObservableObject {
             let processRequest = BoxLiveProcessRequest(preparation: result, requestID: request)
             try BoxLiveProcess.validate(processRequest)
             if let processCheck {
-                phase = .preparing(appID, .transferringGuest)
+                phase = .preparing(appID, .signingGuest)
                 let reply = try await processCheck(processRequest)
                 try Task.checkCancellation()
                 // The connection has already validated the system-reported PID.

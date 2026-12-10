@@ -2,6 +2,8 @@
 
 ## 2026-12-10：全新 Box V2 当前状态（以下旧实现记录仅供历史查阅）
 
+增量：暂停新建/克隆/备份等外围开发。默认运行链路接入既有 SideSignAppSigner 的真实标准重签调用：本机同宿主证书私钥、已有目标 Bundle ID 和设备授权 profile、临时工作区、签后资源与身份校验、重新归档、只读 XPC 传输及清理。未申请 App ID、未修改主程序类型或系统校验、未传出私钥。当前保守拒绝嵌套 app/appex/xpc，无目标授权 profile 时明确失败；并非 LiveContainer 无需每 Guest profile 的 JIT-less 转换链，仍不运行普通 IPA。仅试验性独立扩展启动路径调用，单元测试新增 profile 匹配，尚未编译/真机测试。CI 和打包继续暂停。
+
 增量：复用上游 LCContainer.swift 的 makeLCContainerInfoPlist 字段构造，新增 BoxLCContainerMetadata；沿用 Seal 原有 UUID/JSON 索引和目录，默认容器及新建、改名、克隆、备份恢复同步派生 LCContainerInfo.plist。克隆和 ZIP 不继承旧元数据，keychainGroupId 固定 -1（未授权），不启用 App Group 或 IDFV 模拟。保留上游版权和 AGPL-3.0，尚未接入运行时 hooks，新增单测待验证；CI 与打包暂缓。
 
 增量：实际提取并复用固定上游 LCAppInfo.m 四个 Objective-C 元数据方法（urlSchemes、displayName、version、bundleIdentifier），通过 SealLCMetadata 模块接入宿主和试验性独立扩展的 Info.plist 读取。保留原方法名，Seal 仅命名适配模块及外部产品身份；保留原版权及 AGPL-3.0。没有引入系统验证绕过或加载代码。仅元数据部分，不等同于完整 LCAppInfo，待编译；CI/打包暂缓。
