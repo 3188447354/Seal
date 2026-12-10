@@ -102,7 +102,7 @@ final class BoxLiveProcessConnection {
             let config = AppExtensionProcess.Configuration(appExtensionIdentity: identity) { [weak self] in
                 Task { @MainActor in self?.interrupted(token) }
             }
-            let launched = try await AppExtensionProcess(configuration: config)
+            let launched = try Self.startProcess(configuration: config)
             guard generation == token, !Task.isCancelled else {
                 launched.invalidate()
                 throw CancellationError()
@@ -122,6 +122,12 @@ final class BoxLiveProcessConnection {
             if generation == token { disconnect() }
             throw error
         }
+    }
+
+    // The SDK configuration is not Sendable. Use its synchronous initializer
+    // on the owning actor instead of crossing an actor boundary with config.
+    private static func startProcess(configuration: AppExtensionProcess.Configuration) throws -> AppExtensionProcess {
+        try AppExtensionProcess(configuration: configuration)
     }
 
     func prepare(_ request: BoxLiveProcessRequest) async throws -> BoxLiveProcessReply {

@@ -2,6 +2,8 @@
 
 ## 2026-12-10：全新 Box V2 当前状态（以下旧实现记录仅供历史查阅）
 
+增量 BoxSceneHost：通过公开 ExtensionKit EXHostViewController 承载专用已安装扩展提供的远程 Scene，绑定独立进程请求 UUID、应用及容器 UUID 与 XPC PID，拒绝尚未实际启动的 Guest；处理激活、断开、退出清理。此宿主适配尚无扩展端实现与生产展示入口，未验证普通 IPA 界面、触摸、键盘、窗口或 UIApplication 生命周期。同步修复 run 48483065967 的 Swift actor 检查错误（BoxLiveProcess 配置非 Sendable，改用同 actor 同步初始化入口）；最新编译与测试待验证。不修改签名、权限和生产发布门。
+
 增量 BoxLiveProcess：新增版本化进程请求/应答、请求 UUID/容器 UUID/经 XPC 认证的独立 PID 校验、iOS 26+ ExtensionFoundation 宿主连接适配（系统 AppExtensionProcess、XPC、超时、取消和断开清理）。尚未声明或嵌入 SealBoxRuntime.appex，尚未接入扩展端实现、Guest 代码执行或远程 Scene；生产启动仍明确阻塞。iOS 17.4–25 不调用该 API，原部署目标和签名/发布配置不变。新增协议测试待 CI。参考 Apple ExtensionFoundation 文档，不恢复旧 Box 代码。
 
 增量：BoxContainerStore 新增独立原子容器索引，兼容当前 BoxV2 默认目录，实际支持创建、选择、改名、克隆、缓存清理、删除（至少保留一个）及 ZIP 备份导出/恢复为新容器。容器目录与选中项接入启动准备；UI 调用异步存储服务、显示实际容量及选中项。拒绝符号链接和不安全的归档路径，保留原 IPA、既有容器和凭据目录。备份只含所选容器数据但可能含敏感应用数据，分享前提示。新增持久化、克隆、备份恢复测试，尚未取得 CI 通过证据；仍非系统级沙盒。
