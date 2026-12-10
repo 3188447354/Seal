@@ -1,14 +1,27 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// One selector, two aligned metadata rows, one action card. The parent
 /// retains the sheet detent; returning never stacks a second presentation.
 struct BoxContainerManagementDrawer: View {
     let presentation: BoxContainerPresentation?
     let onBack: () -> Void
-    var onAction: ((BoxContainerAction) -> Void)? = nil
+    var onAction: ((BoxContainerAction, String?, URL?) async throws -> BoxContainerOperationResult)? = nil
 
     @State private var message: String?
     @State private var confirmation: PendingConfirmation?
+    @State private var updatedPresentation: BoxContainerPresentation?
+    @State private var isWorking = false
+    @State private var pendingNameAction: BoxContainerAction?
+    @State private var showsNameInput = false
+    @State private var nameInput = ""
+    @State private var showsBackupImporter = false
+    @State private var exportedBackup: ExportedBackup?
+
+    private struct ExportedBackup: Identifiable {
+        let url: URL
+        var id: URL { url }
+    }
 
     private enum PendingConfirmation: Identifiable {
         case cache(UUID, String)
@@ -40,7 +53,8 @@ struct BoxContainerManagementDrawer: View {
         }
     }
 
-    private var current: BoxContainerRowModel? { presentation?.current }
+    private var snapshot: BoxContainerPresentation? { updatedPresentation ?? presentation }
+    private var current: BoxContainerRowModel? { snapshot?.current }
 
     var body: some View {
         SealDrawer(
@@ -110,6 +124,44 @@ struct BoxContainerManagementDrawer: View {
                 .sealPrimaryAction(cornerRadius: SealLayout.primaryActionCornerRadius)
                 .accessibilityIdentifier("box-container-done")
         }
+        .disabled(isWorking)
+        .interactiveDismissDisabled(isWorking)
+        .overlay {
+            if isWorking {
+                ProgressView("正在处理容器")
+                    .padding(20)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+            }
+        }
+        .onChange(of: presentation) { _, value in updatedPresentation = value }
+        .alert("容器名称", isPresented: $showsNameInput) {
+            TextField("请输入容器名称", text: $nameInput)
+            Button("取消", role: .cancel) { pendingNameAction = nil }
+            Button("保存") {
+                guard let action = pendingNameAction else { return }
+                pendingNameAction = nil
+                perform(action, name: nameInput)
+            }
+        }
+        .fileImporter(isPresented: $showsBackupImporter, allowedContentTypes: [.zip]) { result in
+            switch result {
+            case .success(let url): perform(.importBackup, backup: url)
+            case .failure(let error): message = error.localizedDescription
+            }
+        }
+        .sheet(item: $exportedBackup) { backup in
+            VStack(spacing: 18) {
+                Text("容器备份已生成").font(.headline)
+                Text("备份包含应用数据，请妥善保管。")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                ShareLink(item: backup.url) { Text("导出备份") }
+                    .sealPrimaryAction(cornerRadius: SealLayout.primaryActionCornerRadius)
+                Button("完成") { exportedBackup = nil }
+            }
+            .padding(24)
+            .presentationDetents([.medium])
+            .onDisappear { try? FileManager.default.removeItem(at: backup.url.deletingLastPathComponent()) }
+        }
         .alert("容器管理", isPresented: Binding(
             get: { message != nil },
             set: { if !$0 { message = nil } }
@@ -156,7 +208,7 @@ struct BoxContainerManagementDrawer: View {
 
     private var containerSelector: some View {
         Menu {
-            if let presentation, !presentation.containers.isEmpty {
+            if let presentation = snapshot, !presentation.containers.isEmpty {
                 // Native Picker in Menu, matching the system account selection
                 // interaction. Only its system selection mark appears in the menu.
                 Picker("选择容器", selection: Binding<UUID?>(
@@ -204,7 +256,7 @@ struct BoxContainerManagementDrawer: View {
     }
 
     private func validate(_ action: BoxContainerAction) -> Bool {
-        guard let presentation, onAction != nil else {
+        guard let presentation = snapshot, onAction != nil, !isWorking else {
             message = "容器服务尚未接入，未修改数据。"
             return false
         }
@@ -221,9 +273,37 @@ struct BoxContainerManagementDrawer: View {
     }
 
     private func dispatch(_ action: BoxContainerAction) {
-        if case .select(let id) = action, id == presentation?.activeContainerID { return }
+        if case .select(let id) = action, id == snapshot?.activeContainerID { return }
         guard validate(action) else { return }
-        onAction?(action)
+        switch action {
+        case .createEmpty, .clone, .rename:
+            pendingNameAction = action
+            switch action {
+            case .createEmpty: nameInput = "新容器"
+            case .clone: nameInput = (current?.name ?? "容器") + " 副本"
+            default: nameInput = current?.name ?? ""
+            }
+            showsNameInput = true
+        case .importBackup:
+            showsBackupImporter = true
+        default:
+            perform(action)
+        }
+    }
+
+    private func perform(_ action: BoxContainerAction, name: String? = nil, backup: URL? = nil) {
+        guard validate(action), let onAction else { return }
+        isWorking = true
+        Task { @MainActor in
+            defer { isWorking = false }
+            let accessed = backup?.startAccessingSecurityScopedResource() ?? false
+            defer { if accessed { backup?.stopAccessingSecurityScopedResource() } }
+            do {
+                let result = try await onAction(action, name, backup)
+                updatedPresentation = result.presentation
+                if let url = result.backupURL { exportedBackup = ExportedBackup(url: url) }
+            } catch { message = error.localizedDescription }
+        }
     }
 }
 

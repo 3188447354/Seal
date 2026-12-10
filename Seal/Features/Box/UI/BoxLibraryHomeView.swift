@@ -8,12 +8,14 @@ struct BoxLibraryHomeView: View {
     @StateObject private var runtime = BoxRuntime()
     @State private var launchTask: Task<Void, Never>?
     @State private var records: [BoxImportedApp] = []
+    @State private var containerSnapshots: [UUID: BoxContainerPresentation] = [:]
+    @State private var containerWork = false
     @State private var showingPicker = false
     @State private var progress: String?
     @State private var notice: String?
     @State private var isLoading = true
 
-    private var busy: Bool { progress != nil || launchTask != nil }
+    private var busy: Bool { progress != nil || launchTask != nil || containerWork }
 
     var body: some View {
         BoxHomeView(
@@ -22,11 +24,7 @@ struct BoxLibraryHomeView: View {
                     id: record.id, name: record.name, version: record.version,
                     bundleIdentifier: record.bundleIdentifier, iconData: record.iconData,
                     packageSize: record.size, usesCustomIcon: false,
-                    containerPresentation: .init(containers: [
-                        .init(id: record.containerID, name: "默认容器",
-                              relativePath: "BoxV2/Library/" + record.id.uuidString + "/Containers/" + record.containerID.uuidString,
-                              createdAt: record.createdAt, isRunning: nil)
-                    ], activeContainerID: record.containerID)
+                    containerPresentation: containerSnapshots[record.id]
                 )
             },
             onImport: {
@@ -47,6 +45,21 @@ struct BoxLibraryHomeView: View {
                     } catch is CancellationError {
                         notice = "已取消启动准备，原始 IPA 和容器数据已保留。"
                     } catch { notice = message(for: error) }
+                }
+            },
+            onContainerAction: { app, action, name, backup in
+                guard !busy else { throw BoxBootstrapError.busy }
+                containerWork = true
+                defer { containerWork = false }
+                do {
+                    let result = try await library.performContainerAction(appID: app.id, action: action, name: name, backup: backup)
+                    containerSnapshots[app.id] = result.presentation
+                    return result
+                } catch {
+                    if let updated = try? await library.containerPresentation(app.id) {
+                        containerSnapshots[app.id] = updated
+                    }
+                    throw error
                 }
             }
         )
@@ -85,7 +98,12 @@ struct BoxLibraryHomeView: View {
         }
         .task {
             defer { isLoading = false }
-            do { records = try await library.list() }
+            do {
+                records = try await library.list()
+                for record in records {
+                    containerSnapshots[record.id] = try await library.containerPresentation(record.id)
+                }
+            }
             catch { notice = message(for: error) }
         }
         .alert("Box", isPresented: Binding(
@@ -113,6 +131,7 @@ struct BoxLibraryHomeView: View {
                 let record = try await library.importIPA(url)
                 records.insert(record, at: 0)
                 imported += 1
+                containerSnapshots[record.id] = try await library.containerPresentation(record.id)
                 if !record.warnings.isEmpty {
                     warnings.append(record.name + "：" + record.warnings.joined(separator: "；"))
                 }

@@ -48,7 +48,7 @@ struct BoxHomeView: View {
     var onImport: (() -> Void)? = nil
     var onLaunch: ((BoxAppRowModel) -> Void)? = nil
     var onAppAction: ((BoxAppRowModel, BoxAppDrawerAction) -> Void)? = nil
-    var onContainerAction: ((BoxAppRowModel, BoxContainerAction) -> Void)? = nil
+    var onContainerAction: ((BoxAppRowModel, BoxContainerAction, String?, URL?) async throws -> BoxContainerOperationResult)? = nil
     var onRuntimeSettingsAction: ((BoxAppRowModel, BoxRuntimeSettingsAction) -> Void)? = nil
     var onNameSave: ((BoxAppRowModel, String) async -> Bool)? = nil
     var onIconSave: ((BoxAppRowModel, Data?) async -> Bool)? = nil
@@ -139,7 +139,7 @@ struct BoxHomeView: View {
                         launch(app)
                     } },
                     onAction: onAppAction.map { action in { action(app, $0) } },
-                    onContainerAction: onContainerAction.map { action in { action(app, $0) } },
+                    onContainerAction: onContainerAction.map { action in { operation, name, backup in try await action(app, operation, name, backup) } },
                     onRuntimeSettingsAction: onRuntimeSettingsAction.map { action in { action(app, $0) } },
                     onNameSave: onNameSave.map { save in { name in await save(app, name) } },
                     onIconSave: onIconSave.map { save in { data in await save(app, data) } }

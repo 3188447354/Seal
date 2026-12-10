@@ -92,7 +92,9 @@ struct BoxContainerStore: Sendable {
     private func walk(_ root: URL) throws -> [(String, URL, Bool, Int64)] {
         try checkedDirectory(root)
         let keys: [URLResourceKey] = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
-        guard let enumerator = fm.enumerator(at: root, includingPropertiesForKeys: keys) else {
+        var traversalError: Error?
+        guard let enumerator = fm.enumerator(at: root, includingPropertiesForKeys: keys,
+            options: [], errorHandler: { _, error in traversalError = error; return false }) else {
             throw BoxContainerError.unsafeData
         }
         var output: [(String, URL, Bool, Int64)] = []
@@ -106,6 +108,7 @@ struct BoxContainerStore: Sendable {
             guard ArchivePathValidator.isSafe(relative), output.count < 200_000 else { throw BoxContainerError.unsafeData }
             output.append((relative, url, v.isDirectory == true, Int64(v.fileSize ?? 0)))
         }
+        if let traversalError { throw traversalError }
         return output
     }
 
@@ -246,7 +249,8 @@ struct BoxContainerStore: Sendable {
             }
             for item in items {
                 try Task.checkCancellation()
-                try archive.addEntry(with: "Data/" + item.0, fileURL: item.1, compressionMethod: .deflate)
+                let entryPath = "Data/" + item.0 + (item.2 ? "/" : "")
+                try archive.addEntry(with: entryPath, fileURL: item.1, compressionMethod: .deflate)
             }
             try CompleteFileProtector().protect(output)
             return output

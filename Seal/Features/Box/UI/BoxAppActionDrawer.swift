@@ -21,7 +21,7 @@ struct BoxAppActionDrawer: View {
     let app: BoxAppRowModel
     var onLaunch: (() -> Void)? = nil
     var onAction: ((BoxAppDrawerAction) -> Void)? = nil
-    var onContainerAction: ((BoxContainerAction) -> Void)? = nil
+    var onContainerAction: ((BoxContainerAction, String?, URL?) async throws -> BoxContainerOperationResult)? = nil
 
     var onRuntimeSettingsAction: ((BoxRuntimeSettingsAction) -> Void)? = nil
     var onNameSave: ((String) async -> Bool)? = nil
