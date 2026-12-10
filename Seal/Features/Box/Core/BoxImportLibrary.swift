@@ -116,6 +116,23 @@ actor BoxImportLibrary {
         }
     }
 
+    /// Run the preparation pipeline without authorizing execution or retaining a
+    /// temporary copy. Future signing must consume a fresh prepared workspace.
+    func preflightGuest(_ id: UUID) throws -> [String] {
+        guard let record = try list().first(where: { $0.id == id }) else {
+            throw BoxImportError.damagedRecord
+        }
+        let appDirectory = root.appendingPathComponent(id.uuidString, isDirectory: true)
+        let original = appDirectory.appendingPathComponent("Original.ipa")
+        guard try Self.digest(original) == record.sha256 else { throw BoxImportError.damagedRecord }
+        let workspace = appDirectory.appendingPathComponent(".prepare-" + UUID().uuidString, isDirectory: true)
+        try files.createDirectory(at: workspace, withIntermediateDirectories: false)
+        defer { try? files.removeItem(at: workspace) }
+        try protector.protect(workspace)
+        return try BoxGuestPrepare().prepare(ipa: original, workspace: workspace,
+                                             expectedBundleID: record.bundleIdentifier).architectures
+    }
+
     private func ensureRoot() throws {
         try files.createDirectory(at: root, withIntermediateDirectories: true)
         let values = try root.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])

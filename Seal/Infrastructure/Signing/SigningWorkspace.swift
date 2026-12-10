@@ -181,6 +181,25 @@ struct SigningWorkspace: Sendable {
         }
     }
 
+    /// Extract an unmodified Guest into a caller-owned, empty staging directory.
+    /// Unlike signing or plugin editing, this never uses the shared workspace cache.
+    func unpackGuestWorkspace(from ipa: URL, to directory: URL) throws {
+        let fm = FileManager.default
+        let properties = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard properties.isDirectory == true, properties.isSymbolicLink == false,
+              try fm.contentsOfDirectory(atPath: directory.path).isEmpty else {
+            throw CocoaError(.fileWriteFileExists)
+        }
+        let archive = try Archive(url: ipa, accessMode: .read)
+        let encoding = IPAArchivePathPolicy.selectEncoding(
+            utf8Archive: archive, defaultArchive: archive, maximumMetadataSize: limits.maximumMetadataSize
+        )
+        let expanded = try validate(archive, pathEncoding: encoding)
+        let bytes = (try fm.attributesOfItem(atPath: ipa.path)[.size] as? NSNumber)?.uint64Value ?? 0
+        try validateFreeSpace(expandedBytes: expanded, ipaBytes: bytes, at: directory)
+        _ = try extractSigningArchive(at: ipa, to: directory, pathEncoding: encoding, onProgress: nil)
+    }
+
     func unpackPluginWorkspace(from ipa: URL, to directory: URL) throws {
         let fm = FileManager.default
         let archive = try Archive(url: ipa, accessMode: .read)

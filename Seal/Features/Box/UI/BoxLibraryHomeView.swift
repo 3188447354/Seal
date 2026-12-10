@@ -28,6 +28,17 @@ struct BoxLibraryHomeView: View {
             onImport: {
                 guard !isLoading, progress == nil else { return }
                 showingPicker = true
+            },
+            onLaunch: { app in
+                guard !isLoading, progress == nil else { return }
+                progress = "正在检查应用"
+                Task {
+                    defer { progress = nil }
+                    do {
+                        let architectures = try await library.preflightGuest(app.id)
+                        notice = "应用准备检查通过（" + architectures.joined(separator: "、") + "）。运行核心尚未接入，应用没有启动。"
+                    } catch { notice = message(for: error) }
+                }
             }
         )
         .background {
@@ -62,7 +73,7 @@ struct BoxLibraryHomeView: View {
             do { records = try await library.list() }
             catch { notice = message(for: error) }
         }
-        .alert("Box 导入", isPresented: Binding(
+        .alert("Box", isPresented: Binding(
             get: { notice != nil },
             set: { if !$0 { notice = nil } }
         )) {
