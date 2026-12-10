@@ -194,7 +194,7 @@ private struct BoxHomeRow: View {
             .accessibilityIdentifier("box-app-row")
         } accessory: {
             Button(action: onLaunch) {
-                Label("启动", systemImage: "play.fill")
+                Text("启动")
                     .font(.subheadline.weight(.medium))
                     .lineLimit(1)
                     .foregroundStyle(Color.sealAccent)
