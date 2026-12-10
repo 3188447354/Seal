@@ -99,7 +99,14 @@ final class BoxRuntime: ObservableObject {
                 guard reply.archivePrepared == true,
                       let architectures = reply.inspectedArchitectures,
                       Set(architectures) == Set(processRequest.architectures) else { throw BoxLiveProcessError.archiveRejected }
-                throw BoxRuntimeError.engineUnavailable("独立运行扩展已校验 IPA、解包及主程序入口（PID \(reply.processID)）。Guest 执行引擎尚未接入，应用没有启动。")
+                guard let graph = reply.dependencySummary, !graph.isEmpty, graph.count <= 64,
+                      Set(graph.map(\.architecture)) == Set(architectures),
+                      graph.allSatisfy({ [ $0.bundledImages, $0.systemReferences, $0.missingRequired, $0.missingWeak ].allSatisfy { (0...8192).contains($0) } }) else {
+                    throw BoxLiveProcessError.invalidReply
+                }
+                let missing = graph.reduce(0) { $0 + $1.missingRequired }
+                let detail = missing > 0 ? "发现 \(missing) 项未解析的强依赖（按架构统计）。" : "包内依赖检查完成，系统库尚未验证。"
+                throw BoxRuntimeError.engineUnavailable("独立运行扩展已检查 IPA、主程序及依赖（PID \(reply.processID)）。" + detail + "Guest 执行引擎尚未接入，应用没有启动。")
             }
             throw BoxRuntimeError.engineUnavailable(result.statusMessage)
         } catch is CancellationError {

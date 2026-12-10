@@ -72,9 +72,15 @@ final class BoxRuntimeEndpoint: NSObject, BoxLiveProcessRemote {
         })
         let inspected = prepared.flatMap { try? BoxGuestImageInspector.inspect($0.executableURL) }
         let names = inspected.map { Array(Set($0.map(\.architecture))).sorted() }
+        let graph: [BoxGuestDependencySummary]? = prepared.flatMap { archive in
+            inspected.flatMap { images in
+                try? BoxGuestDependencyGraph.inspect(bundle: archive.bundleURL, executable: archive.executableURL,
+                    images: images, cancelled: { [self] in lock.withLock { closed } })
+            }
+        }
         let accepted = lock.withLock {
             staging = false
-            guard !closed, let prepared, let names, !names.isEmpty,
+            guard !closed, let prepared, let names, !names.isEmpty, let graph, !graph.isEmpty,
                   Set(names) == Set(decoded.request.architectures) else { return false }
             staged = prepared
             return true
@@ -84,7 +90,7 @@ final class BoxRuntimeEndpoint: NSObject, BoxLiveProcessRemote {
             appID: request.appID, containerID: request.containerID,
             processID: ProcessInfo.processInfo.processIdentifier,
             accepted: accepted, guestStarted: false, archivePrepared: accepted,
-            inspectedArchitectures: accepted ? names : nil)
+            inspectedArchitectures: accepted ? names : nil, dependencySummary: accepted ? graph : nil)
         reply((try? JSONEncoder().encode(response)) ?? Data())
     }
 

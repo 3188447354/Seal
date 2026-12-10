@@ -21,6 +21,7 @@ targets:
       - path: Shared/BoxLiveProcessProtocol.swift
       - path: Shared/BoxStagedArchive.swift
       - path: Shared/BoxGuestImageInspector.swift
+      - path: Shared/BoxGuestDependencyGraph.swift
       - path: Seal/Core/Import/ArchivePathValidator.swift
     dependencies:
       - package: ZIPFoundation

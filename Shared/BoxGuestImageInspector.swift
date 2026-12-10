@@ -5,8 +5,9 @@ import Foundation
 struct BoxGuestImageInfo: Codable, Equatable, Sendable {
     let architecture: String
     let minimumOS: UInt32
-    let entryOffset: UInt64
+    let entryOffset: UInt64?
     let dependencies: [String]
+    let weakDependencies: [String]
     let runpaths: [String]
 }
 
@@ -16,7 +17,7 @@ enum BoxGuestImageInspector {
         let size: UInt64
     }
 
-    static func inspect(_ url: URL) throws -> [BoxGuestImageInfo] {
+    static func inspect(_ url: URL, library: Bool = false) throws -> [BoxGuestImageInfo] {
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
         let size = try file.seekToEnd()
@@ -64,7 +65,7 @@ enum BoxGuestImageInspector {
             let header = try read(range.offset, 32)
             guard value(header, 0, 4) == 0xfeedfacf,
                   value(header, 4, 4) == 0x0100000c,
-                  value(header, 12, 4) == 2 else { throw BoxLiveProcessError.archiveRejected }
+                  value(header, 12, 4) == (library ? 6 : 2) else { throw BoxLiveProcessError.archiveRejected }
             let subtype = value(header, 8, 4)
             let architecture: String
             switch subtype {
@@ -81,6 +82,9 @@ enum BoxGuestImageInspector {
             var entry: UInt64?
             var executableRanges: [Range] = []
             var dependencies: [String] = []
+            var weakDependencies: [String] = []
+            var strongDependencies = Set<String>()
+            var installName: String?
             var runpaths: [String] = []
             var minimumOS: UInt32?
             for _ in 0..<count {
@@ -116,7 +120,13 @@ enum BoxGuestImageInspector {
                     guard length >= 20, value(command, 16, 4) == 0 else { throw BoxLiveProcessError.archiveRejected }
                 case 0xc, 0x80000018, 0x8000001f, 0x20, 0x80000023:
                     guard length >= 24 else { throw BoxLiveProcessError.archiveRejected }
-                    dependencies.append(try string(command, minimum: 24))
+                    let path = try string(command, minimum: 24)
+                    dependencies.append(path)
+                    if type == 0x80000018 { weakDependencies.append(path) }
+                    else { strongDependencies.insert(path) }
+                case 0xd: // LC_ID_DYLIB
+                    guard library, length >= 24, installName == nil else { throw BoxLiveProcessError.archiveRejected }
+                    installName = try string(command, minimum: 24)
                 case 0x8000001c:
                     guard length >= 12 else { throw BoxLiveProcessError.archiveRejected }
                     runpaths.append(try string(command, minimum: 12))
@@ -125,13 +135,20 @@ enum BoxGuestImageInspector {
                 }
                 pos += length
             }
-            guard pos == bytes, let entry, let minimumOS,
-                  executableRanges.contains(where: { entry >= $0.offset && entry - $0.offset < $0.size }),
+            guard pos == bytes, let minimumOS, !executableRanges.isEmpty,
                   dependencies.count <= 2048, runpaths.count <= 256 else {
                 throw BoxLiveProcessError.archiveRejected
             }
+            if library {
+                guard installName != nil, entry == nil else { throw BoxLiveProcessError.archiveRejected }
+            } else {
+                guard let entry,
+                      executableRanges.contains(where: { entry >= $0.offset && entry - $0.offset < $0.size }) else {
+                    throw BoxLiveProcessError.archiveRejected
+                }
+            }
             result.append(.init(architecture: architecture, minimumOS: minimumOS, entryOffset: entry,
-                                dependencies: dependencies, runpaths: runpaths))
+                                dependencies: dependencies, weakDependencies: weakDependencies.filter { !strongDependencies.contains($0) }, runpaths: runpaths))
         }
         guard !result.isEmpty else { throw BoxLiveProcessError.archiveRejected }
         return result
