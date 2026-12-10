@@ -67,8 +67,10 @@ final class BoxRuntime: ObservableObject {
             }
             try Task.checkCancellation()
             guard result.environment.appID == appID else { throw BoxBootstrapError.unsafeContainer }
-            // A prepared archive and matching host signer do not prove
-            // execution permission. There is no authorized Guest engine yet.
+            // Build and validate the future process's versioned request now.
+            // No installed BoxRuntime extension or Guest execution backend exists yet.
+            let processRequest = BoxLiveProcessRequest(preparation: result, requestID: request)
+            try BoxLiveProcess.validate(processRequest)
             throw BoxRuntimeError.engineUnavailable(result.statusMessage)
         } catch is CancellationError {
             phase = .cancelled(appID)
