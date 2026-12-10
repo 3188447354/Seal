@@ -54,6 +54,7 @@ final class BoxLiveProcessConnection {
     private var connection: NSXPCConnection?
     private var generation: UUID?
     private var pending: CheckedContinuation<BoxLiveProcessReply, Error>?
+    private var pendingToken: UUID?
     private var deadline: Task<Void, Never>?
 
     func connect(identity: AppExtensionIdentity, host: Bundle = .main) async throws {
@@ -97,7 +98,7 @@ final class BoxLiveProcessConnection {
 
     #if BOX_RUNTIME_EXTENSION
     /// The system monitor supplies only installed and enabled identities.
-    func checkEmbeddedProcess(_ request: BoxLiveProcessRequest, host: Bundle = .main) async throws -> BoxLiveProcessReply {
+    func checkEmbeddedProcess(_ request: BoxLiveProcessRequest, source: BoxGuestArchiveSource, host: Bundle = .main) async throws -> BoxLiveProcessReply {
         try Task.checkCancellation()
         let monitor = try await AppExtensionPoint.Monitor(appExtensionPoint: .sealBoxRuntime)
         let candidates = monitor.identities.filter { BoxEmbeddedRuntime.matches($0, host: host) }
@@ -106,23 +107,48 @@ final class BoxLiveProcessConnection {
         }
         defer { disconnect() }
         try await connect(identity: identity, host: host)
-        return try await prepare(request)
+        let reply = try await prepare(request)
+        guard reply.accepted, !reply.guestStarted, reply.archivePrepared != true else {
+            throw BoxLiveProcessError.invalidReply
+        }
+        return try await stageArchive(source, request: request)
     }
     #endif
 
     func prepare(_ request: BoxLiveProcessRequest) async throws -> BoxLiveProcessReply {
+        let data = try JSONEncoder().encode(request)
+        return try await exchange(request, seconds: 10) { remote, reply in
+            remote.prepareSession(data, reply: reply)
+        }
+    }
+
+    private func stageArchive(_ source: BoxGuestArchiveSource, request: BoxLiveProcessRequest) async throws -> BoxLiveProcessReply {
+        let manifest = BoxGuestArchiveManifest(request: request, bundleIdentifier: source.bundleIdentifier,
+                                               byteCount: source.byteCount, sha256: source.sha256)
+        try manifest.validate()
+        let file = try FileHandle(forReadingFrom: source.url)
+        defer { try? file.close() }
+        let data = try JSONEncoder().encode(manifest)
+        return try await exchange(request, seconds: 180) { remote, reply in
+            remote.prepareArchive(data, archive: file, reply: reply)
+        }
+    }
+
+    private func exchange(_ request: BoxLiveProcessRequest, seconds: Int,
+                          send: (BoxLiveProcessRemote, @escaping (Data) -> Void) -> Void) async throws -> BoxLiveProcessReply {
         try BoxLiveProcess.validate(request)
         try Task.checkCancellation()
         guard let channel = connection, let token = generation, pending == nil else {
             throw BoxLiveProcessError.connectionLost
         }
-        let data = try JSONEncoder().encode(request)
+        let operation = UUID()
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { continuation in
                 pending = continuation
+                pendingToken = operation
                 deadline = Task { @MainActor [weak self] in
-                    do { try await Task.sleep(for: .seconds(10)) } catch { return }
-                    guard let self, self.generation == token else { return }
+                    do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+                    guard let self, self.generation == token, self.pendingToken == operation else { return }
                     self.close(with: BoxLiveProcessError.timeout)
                 }
                 guard let remote = channel.remoteObjectProxyWithErrorHandler({ [weak self] _ in
@@ -131,9 +157,9 @@ final class BoxLiveProcessConnection {
                     close(with: BoxLiveProcessError.connectionLost)
                     return
                 }
-                remote.prepareSession(data) { [weak self] replyData in
+                send(remote) { [weak self] replyData in
                     Task { @MainActor in
-                        guard let self, self.generation == token, self.pending != nil else { return }
+                        guard let self, self.generation == token, self.pendingToken == operation else { return }
                         do {
                             guard replyData.count <= 65_536 else { throw BoxLiveProcessError.invalidReply }
                             let reply = try JSONDecoder().decode(BoxLiveProcessReply.self, from: replyData)
@@ -165,6 +191,7 @@ final class BoxLiveProcessConnection {
         deadline = nil
         let continuation = pending
         pending = nil
+        pendingToken = nil
         continuation?.resume(with: result)
     }
 

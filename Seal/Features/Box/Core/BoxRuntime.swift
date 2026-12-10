@@ -47,7 +47,8 @@ final class BoxRuntime: ObservableObject {
         if #available(iOS 26.0, *) {
             check = { request in
                 let connection = BoxLiveProcessConnection()
-                return try await connection.checkEmbeddedProcess(request)
+                let source = try await library.archiveSource(request.appID, containerID: request.containerID)
+                return try await connection.checkEmbeddedProcess(request, source: source)
             }
         } else {
             check = nil
@@ -84,6 +85,7 @@ final class BoxRuntime: ObservableObject {
             let processRequest = BoxLiveProcessRequest(preparation: result, requestID: request)
             try BoxLiveProcess.validate(processRequest)
             if let processCheck {
+                phase = .preparing(appID, .transferringGuest)
                 let reply = try await processCheck(processRequest)
                 try Task.checkCancellation()
                 // The connection has already validated the system-reported PID.
@@ -94,7 +96,8 @@ final class BoxRuntime: ObservableObject {
                       reply.containerID == processRequest.containerID else {
                     throw BoxLiveProcessError.invalidReply
                 }
-                throw BoxRuntimeError.engineUnavailable("独立运行扩展已响应（PID \(reply.processID)）。Guest 加载器尚未接入，应用没有启动。")
+                guard reply.archivePrepared == true else { throw BoxLiveProcessError.archiveRejected }
+                throw BoxRuntimeError.engineUnavailable("独立运行扩展已校验并解包 IPA（PID \(reply.processID)）。Guest 执行引擎尚未接入，应用没有启动。")
             }
             throw BoxRuntimeError.engineUnavailable(result.statusMessage)
         } catch is CancellationError {

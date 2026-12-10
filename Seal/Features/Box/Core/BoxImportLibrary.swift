@@ -30,6 +30,13 @@ enum BoxImportError: LocalizedError {
     }
 }
 
+struct BoxGuestArchiveSource: Sendable {
+    let url: URL
+    let bundleIdentifier: String
+    let byteCount: UInt64
+    let sha256: String
+}
+
 actor BoxImportLibrary {
     private let root: URL
     private let fileStore: AppFileStore?
@@ -129,6 +136,17 @@ actor BoxImportLibrary {
         try protector.protect(workspace)
         return try BoxGuestPrepare().prepare(ipa: original, workspace: workspace,
                                              expectedBundleID: record.bundleIdentifier).architectures
+    }
+
+    /// A source descriptor for a verified catalog record. Only a read-only
+    /// file handle and a bounded manifest leave the host process.
+    func archiveSource(_ id: UUID, containerID: UUID) throws -> BoxGuestArchiveSource {
+        guard let record = try list().first(where: { $0.id == id }),
+              try containerStore(record).load().activeID == containerID,
+              record.size > 0 else { throw BoxImportError.damagedRecord }
+        let original = root.appendingPathComponent(id.uuidString).appendingPathComponent("Original.ipa")
+        return BoxGuestArchiveSource(url: original, bundleIdentifier: record.bundleIdentifier,
+                                     byteCount: UInt64(record.size), sha256: record.sha256)
     }
 
     /// Host signing metadata is checked on the library actor, not the UI thread.

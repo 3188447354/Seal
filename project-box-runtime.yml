@@ -19,6 +19,10 @@ targets:
     sources:
       - path: SealBoxRuntime/SealBoxRuntimeExtension.swift
       - path: Shared/BoxLiveProcessProtocol.swift
+      - path: Shared/BoxStagedArchive.swift
+      - path: Seal/Core/Import/ArchivePathValidator.swift
+    dependencies:
+      - package: ZIPFoundation
     settings:
       base:
         IPHONEOS_DEPLOYMENT_TARGET: "26.0"
