@@ -2,6 +2,8 @@
 
 ## 2026-12-10：全新 Box V2 当前状态（以下旧实现记录仅供历史查阅）
 
+增量：复用上游 LCContainer.swift 的 makeLCContainerInfoPlist 字段构造，新增 BoxLCContainerMetadata；沿用 Seal 原有 UUID/JSON 索引和目录，默认容器及新建、改名、克隆、备份恢复同步派生 LCContainerInfo.plist。克隆和 ZIP 不继承旧元数据，keychainGroupId 固定 -1（未授权），不启用 App Group 或 IDFV 模拟。保留上游版权和 AGPL-3.0，尚未接入运行时 hooks，新增单测待验证；CI 与打包暂缓。
+
 增量：实际提取并复用固定上游 LCAppInfo.m 四个 Objective-C 元数据方法（urlSchemes、displayName、version、bundleIdentifier），通过 SealLCMetadata 模块接入宿主和试验性独立扩展的 Info.plist 读取。保留原方法名，Seal 仅命名适配模块及外部产品身份；保留原版权及 AGPL-3.0。没有引入系统验证绕过或加载代码。仅元数据部分，不等同于完整 LCAppInfo，待编译；CI/打包暂缓。
 
 用户明确目标为 LiveContainer 普通 IPA 兼容，不要求第三方 Guest 改源码、增加 Seal 自定义 ABI 或专用组件入口。保持现有 Seal UI，继续以仓库固定 upstream/LiveContainer/README.md、LCAppModel.swift、LCAppInfo.m、LCBootstrap.m、LiveProcess/main.m 为参考。上游包含私有 dyld/NSBundle/XPC 修改及验证绕过，不能直接等同于公开系统授权路径；不复制验证绕过，不将凭据送入 Guest。此次对齐上游 JIT-less 同证书前置条件：读取宿主实际签名证书序列号和 DER SHA-256，匹配 Seal 本地导入证书及账号历史 P12，检查证书有效期及私钥存在，仅返回匹配状态，不自动创建、撤销或导出证书，不执行 Guest 重签。未编译验证；通用 IPA 执行仍未实现，保持 CI/打包暂停。

@@ -80,6 +80,15 @@ struct BoxContainerStore {
         try JSONEncoder().encode(index).write(to: indexURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
+    /// Rebuild the LC metadata from authoritative records, including after
+    /// interruption between an index commit and its derived metadata write.
+    func synchronizeLCMetadata(_ index: BoxContainerIndex) throws {
+        for entry in index.entries {
+            try BoxLCContainerMetadata.write(directory: path(entry.id), name: entry.name,
+                                             appIdentifier: record.bundleIdentifier)
+        }
+    }
+
     static func normalizedName(_ text: String) throws -> String {
         let name = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, name.count <= 64,
@@ -130,6 +139,7 @@ struct BoxContainerStore {
 
     func presentation() throws -> BoxContainerPresentation {
         let index = try load()
+        try synchronizeLCMetadata(index)
         return BoxContainerPresentation(containers: index.entries.map { entry in
             let items = try? walk(path(entry.id))
             return BoxContainerRowModel(id: entry.id, name: entry.name,
@@ -153,6 +163,8 @@ struct BoxContainerStore {
         }
         try CompleteFileProtector().protect(pending)
         try populate(pending)
+        try BoxLCContainerMetadata.write(directory: pending, name: entry.name,
+                                         appIdentifier: record.bundleIdentifier)
         try Task.checkCancellation()
         try fm.moveItem(at: pending, to: final)
         published = true
@@ -184,6 +196,7 @@ struct BoxContainerStore {
             try add(&index, name: name ?? "克隆容器") { target in
                 for child in try fm.contentsOfDirectory(at: source, includingPropertiesForKeys: nil) {
                     try Task.checkCancellation()
+                    if child.lastPathComponent == BoxLCContainerMetadata.filename { continue }
                     try fm.copyItem(at: child, to: target.appendingPathComponent(child.lastPathComponent))
                 }
             }
@@ -249,6 +262,7 @@ struct BoxContainerStore {
             }
             for item in items {
                 try Task.checkCancellation()
+                if item.0 == BoxLCContainerMetadata.filename { continue }
                 let entryPath = "Data/" + item.0 + (item.2 ? "/" : "")
                 try archive.addEntry(with: entryPath, fileURL: item.1, compressionMethod: .deflate)
             }
@@ -280,6 +294,15 @@ struct BoxContainerStore {
             guard ArchivePathValidator.isSafe(relative), names.insert(relative.precomposedStringWithCanonicalMapping.lowercased()).inserted else {
                 throw BoxContainerError.invalidBackup
             }
+            // Metadata from previous backups is not authoritative and must
+            // not reintroduce an assigned keychain group or vendor identifier.
+            let reserved = BoxLCContainerMetadata.filename.lowercased()
+            let normalized = relative.lowercased()
+            if normalized == reserved {
+                guard entry.type == .file else { throw BoxContainerError.invalidBackup }
+                continue
+            }
+            guard !normalized.hasPrefix(reserved + "/") else { throw BoxContainerError.invalidBackup }
             let (sum, overflow) = expanded.addingReportingOverflow(entry.uncompressedSize)
             guard !overflow else { throw BoxContainerError.invalidBackup }
             expanded = sum

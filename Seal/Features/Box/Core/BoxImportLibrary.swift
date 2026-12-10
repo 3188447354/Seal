@@ -164,8 +164,10 @@ actor BoxImportLibrary {
         guard let record = try list().first(where: { $0.id == appID }) else {
             throw BoxImportError.damagedRecord
         }
-        let active = try containerStore(record).load().activeID
-        return try BoxLaunchEnvironment.initialize(appID: appID, containerID: active, libraryRoot: root)
+        let store = containerStore(record)
+        let index = try store.load()
+        try store.synchronizeLCMetadata(index)
+        return try BoxLaunchEnvironment.initialize(appID: appID, containerID: index.activeID, libraryRoot: root)
     }
 
     private func containerStore(_ record: BoxImportedApp) -> BoxContainerStore {
