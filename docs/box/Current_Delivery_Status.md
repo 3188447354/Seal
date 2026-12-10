@@ -1,5 +1,10 @@
 # Box 当前交付状态（未完成）
 
+## 2026-12-10：全新 Box V2 当前状态（以下旧实现记录仅供历史查阅）
+
+旧 Box 代码已在 7831d9a 清除。当前生产入口为 BoxLibraryHomeView，BoxImportLibrary 持久化原始 IPA；BoxGuestPrepare 复用流式安全解包和只读可执行文件检查；BoxSigning 仅检查 Seal 已安装签名身份、描述文件及有效期，尚非 Guest 签名器。本次新增 BoxBootstrap，统一准备流程及互斥检查，按已导入应用的默认容器初始化 Documents、Library/Preferences、Library/Application Support、Library/Caches、tmp，不修改进程全局环境，保留既有数据。界面明确显示尚未启动。当前没有普通 IPA 的原生运行器、独立 Guest 进程、远程 Scene 或真正的系统级隔离。插件暂缓，生产发布门不变。以上新代码待云端编译与测试；以下历史章节不得用作当前实现证据。
+
+
 本目录为累计源码快照，不是完成版或可发布 IPA。此前已交付的归档、导入、数据管理、插件文件管理、代码清理及资源优化均保留。LiveContainer 及两个子模块位于 `upstream/LiveContainer`，未接入生产启动目标。
 
 ## 当前阻塞

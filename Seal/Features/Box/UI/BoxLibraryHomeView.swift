@@ -5,6 +5,7 @@ import UniformTypeIdentifiers
 /// No Apple ID, imported certificate, profile or signing-channel dependency.
 struct BoxLibraryHomeView: View {
     @State private var library = BoxImportLibrary.live()
+    @State private var bootstrap = BoxBootstrap()
     @State private var records: [BoxImportedApp] = []
     @State private var showingPicker = false
     @State private var progress: String?
@@ -31,19 +32,23 @@ struct BoxLibraryHomeView: View {
             },
             onLaunch: { app in
                 guard !isLoading, progress == nil else { return }
-                progress = "正在检查应用"
+                progress = BoxBootstrapStage.preparingGuest.rawValue
                 Task {
                     defer { progress = nil }
                     do {
-                        let architectures = try await library.preflightGuest(app.id)
-                        progress = "正在检查 Seal 签名身份"
                         guard let executable = Bundle.main.executableURL else {
                             throw BoxSigningError.hostIdentityUnavailable
                         }
-                        let identity = try await library.inspectHostSigning(bundleURL: Bundle.main.bundleURL,
-                                                                            executableURL: executable)
-                        let kind = identity.usesDistributionCertificate ? "分发证书" : "开发证书"
-                        notice = "应用准备检查通过（" + architectures.joined(separator: "、") + "），Seal 签名身份检查通过（" + kind + "）。Guest 签名及运行服务尚未接入，应用没有启动。"
+                        let store = library
+                        let hostBundle = Bundle.main.bundleURL
+                        let result = try await bootstrap.prepare(
+                            appID: app.id,
+                            guest: { try await store.preflightGuest($0) },
+                            host: { try await store.inspectHostSigning(bundleURL: hostBundle, executableURL: executable) },
+                            environment: { try await store.initializeLaunchEnvironment($0) },
+                            report: { progress = $0.rawValue }
+                        )
+                        notice = result.statusMessage
                     } catch { notice = message(for: error) }
                 }
             }

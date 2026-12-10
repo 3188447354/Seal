@@ -134,7 +134,10 @@ struct BoxHomeView: View {
             if let app = apps.first(where: { $0.id == selection.id }) {
                 BoxAppActionDrawer(
                     app: app,
-                    onLaunch: onLaunch.map { launch in { launch(app) } },
+                    onLaunch: onLaunch.map { launch in {
+                        selectedApp = nil
+                        launch(app)
+                    } },
                     onAction: onAppAction.map { action in { action(app, $0) } },
                     onContainerAction: onContainerAction.map { action in { action(app, $0) } },
                     onRuntimeSettingsAction: onRuntimeSettingsAction.map { action in { action(app, $0) } },

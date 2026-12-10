@@ -139,6 +139,15 @@ actor BoxImportLibrary {
         try BoxSigning().inspectInstalledHost(bundleURL: bundleURL, executableURL: executableURL)
     }
 
+    /// Prepare only the selected record's own data directories, without
+    /// redirecting system APIs or moving existing container data.
+    func initializeLaunchEnvironment(_ appID: UUID) throws -> BoxLaunchEnvironment {
+        guard let record = try list().first(where: { $0.id == appID }) else {
+            throw BoxImportError.damagedRecord
+        }
+        return try BoxLaunchEnvironment.initialize(appID: appID, containerID: record.containerID, libraryRoot: root)
+    }
+
     private func ensureRoot() throws {
         try files.createDirectory(at: root, withIntermediateDirectories: true)
         let values = try root.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
