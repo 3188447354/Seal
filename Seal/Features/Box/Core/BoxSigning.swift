@@ -1,5 +1,7 @@
 import Foundation
 import CodeSignKit
+import CryptoKit
+@preconcurrency import AltSign
 
 /// Public signing metadata only. Never contains a certificate private key,
 /// account token, or an entitlement grant to a Guest.
@@ -8,6 +10,8 @@ struct BoxHostSigningIdentity: Equatable, Sendable {
     let certificateSHA256: String
     let expiresAt: Date
     let usesDistributionCertificate: Bool
+    var certificateSerialNumber: String? = nil
+    var matchingLocalCertificate: Bool? = nil
 }
 
 enum BoxSigningError: LocalizedError, Equatable {
@@ -37,6 +41,46 @@ struct BoxSigning: Sendable {
         }
         try Task.checkCancellation()
         return try Self.validate(target, now: now)
+    }
+
+    /// The upstream JIT-less path requires the actual host certificate, not
+    /// just another certificate from the same team. Only a boolean leaves
+    /// this host-side lookup; no credential material is sent to the extension.
+    func checkLocalMaterial(_ host: BoxHostSigningIdentity, vault: KeychainVault,
+                            now: Date = Date()) async throws -> Bool {
+        guard let serial = host.certificateSerialNumber, !serial.isEmpty, host.expiresAt > now else { return false }
+        for material in try ImportedSigningCertificate.loadAll() {
+            try Task.checkCancellation()
+            guard !material.privateKey.isEmpty, material.expires > now,
+                  material.team == host.teamIdentifier,
+                  SigningCertificateSelectionPolicy.normalizedSerialNumber(material.serial)
+                    == SigningCertificateSelectionPolicy.normalizedSerialNumber(serial) else { continue }
+            if Self.matchesCertificate(material.certificate, host: host, now: now) { return true }
+        }
+        for secret in try await vault.loadAllSecretsIncludingVault() {
+            try Task.checkCancellation()
+            guard let certificate = SigningCertificateMaterialPolicy.availableCertificate(secret: secret, serialNumber: serial),
+                  let data = certificate.data else { continue }
+            if Self.matchesCertificate(data, host: host, now: now) { return true }
+        }
+        return false
+    }
+
+    static func matchesCertificate(_ certificate: Data, host: BoxHostSigningIdentity, now: Date) -> Bool {
+        let der: Data?
+        if certificate.first == 0x30 {
+            der = certificate
+        } else {
+            der = String(data: certificate, encoding: .utf8).flatMap { text in
+                Data(base64Encoded: text.split(whereSeparator: \.isNewline)
+                    .filter { !$0.hasPrefix("-----") }.joined(), options: .ignoreUnknownCharacters)
+            }
+        }
+        guard let der, host.expiresAt > now,
+              let validity = X509CertificateValidityReader.validity(from: der),
+              validity.notBefore <= now, validity.notAfter > now else { return false }
+        let fingerprint = SHA256.hash(data: der).map { String(format: "%02x", $0) }.joined()
+        return fingerprint == host.certificateSHA256.lowercased()
     }
 
     static func validate(_ target: SignedTargetIdentity, now: Date) throws -> BoxHostSigningIdentity {
@@ -73,6 +117,7 @@ struct BoxSigning: Sendable {
         return BoxHostSigningIdentity(teamIdentifier: target.teamIdentifier,
                                       certificateSHA256: target.signerCertificateSHA256.lowercased(),
                                       expiresAt: min(target.profileExpirationDate, certificateExpiry),
-                                      usesDistributionCertificate: distribution)
+                                      usesDistributionCertificate: distribution,
+                                      certificateSerialNumber: target.signerSerialNumber)
     }
 }

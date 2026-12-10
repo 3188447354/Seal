@@ -25,7 +25,15 @@ final class BoxSigningTests: XCTestCase {
             let result = try BoxSigning.validate(target(distribution: distribution), now: now)
             XCTAssertEqual(result.usesDistributionCertificate, distribution)
             XCTAssertEqual(result.expiresAt, now.addingTimeInterval(3600))
+            XCTAssertEqual(result.certificateSerialNumber, "1234")
+            XCTAssertNil(result.matchingLocalCertificate)
         }
+    }
+
+    func testInvalidCertificateMaterialNeverMatchesHost() throws {
+        let host = try BoxSigning.validate(target(), now: now)
+        XCTAssertFalse(BoxSigning.matchesCertificate(Data(), host: host, now: now))
+        XCTAssertFalse(BoxSigning.matchesCertificate(Data([0x30, 0x00]), host: host, now: now))
     }
 
     func testExpiredOrIncompleteHostRejected() {

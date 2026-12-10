@@ -73,7 +73,13 @@ struct BoxBootstrapResult: Sendable {
 
     var statusMessage: String {
         let kind = hostIdentity.usesDistributionCertificate ? "分发证书" : "开发证书"
-        return "应用准备检查通过（" + architectures.joined(separator: "、") + "），Seal 签名身份检查通过（" + kind + "），数据目录已初始化。Guest 签名与运行服务尚未接入，应用没有启动。"
+        let material: String
+        switch hostIdentity.matchingLocalCertificate {
+        case true?: material = "已找到与 Seal 本体相同的本机签名证书及私钥。"
+        case false?: material = "未找到与 Seal 本体相同的本机签名证书及私钥。"
+        case nil: material = "尚未检查本机签名材料。"
+        }
+        return "应用准备检查通过（" + architectures.joined(separator: "、") + "），Seal 签名身份检查通过（" + kind + "），数据目录已初始化。" + material + "Guest 签名与运行服务尚未接入，应用没有启动。"
     }
 }
 

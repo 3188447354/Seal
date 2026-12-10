@@ -151,8 +151,11 @@ actor BoxImportLibrary {
 
     /// Host signing metadata is checked on the library actor, not the UI thread.
     /// No private material is transferred to the imported application.
-    func inspectHostSigning(bundleURL: URL, executableURL: URL) throws -> BoxHostSigningIdentity {
-        try BoxSigning().inspectInstalledHost(bundleURL: bundleURL, executableURL: executableURL)
+    func inspectHostSigning(bundleURL: URL, executableURL: URL) async throws -> BoxHostSigningIdentity {
+        let signing = BoxSigning()
+        var identity = try signing.inspectInstalledHost(bundleURL: bundleURL, executableURL: executableURL)
+        identity.matchingLocalCertificate = try await signing.checkLocalMaterial(identity, vault: KeychainVault())
+        return identity
     }
 
     /// Prepare only the selected record's own data directories, without
