@@ -63,12 +63,10 @@ actor BoxImportLibrary {
                 throw BoxImportError.damagedRecord
             }
             let record = try JSONDecoder().decode(BoxImportedApp.self, from: Data(contentsOf: metadata))
-            let container = directory.appendingPathComponent("Containers/" + record.containerID.uuidString)
-            let containerValues = try container.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-            guard record.id == id, let size = ipaValues.fileSize, Int64(size) == record.size,
-                  containerValues.isDirectory == true, containerValues.isSymbolicLink == false else {
+            guard record.id == id, let size = ipaValues.fileSize, Int64(size) == record.size else {
                 throw BoxImportError.damagedRecord
             }
+            _ = try BoxContainerStore(appDirectory: directory, record: record).load()
             return record
         }.sorted { $0.createdAt > $1.createdAt }
     }
@@ -145,7 +143,23 @@ actor BoxImportLibrary {
         guard let record = try list().first(where: { $0.id == appID }) else {
             throw BoxImportError.damagedRecord
         }
-        return try BoxLaunchEnvironment.initialize(appID: appID, containerID: record.containerID, libraryRoot: root)
+        let active = try containerStore(record).load().activeID
+        return try BoxLaunchEnvironment.initialize(appID: appID, containerID: active, libraryRoot: root)
+    }
+
+    private func containerStore(_ record: BoxImportedApp) -> BoxContainerStore {
+        BoxContainerStore(appDirectory: root.appendingPathComponent(record.id.uuidString, isDirectory: true), record: record)
+    }
+
+    func containerPresentation(_ id: UUID) throws -> BoxContainerPresentation {
+        guard let record = try list().first(where: { $0.id == id }) else { throw BoxImportError.damagedRecord }
+        return try containerStore(record).presentation()
+    }
+
+    func performContainerAction(appID: UUID, action: BoxContainerAction, name: String? = nil,
+                                backup: URL? = nil) throws -> BoxContainerOperationResult {
+        guard let record = try list().first(where: { $0.id == appID }) else { throw BoxImportError.damagedRecord }
+        return try containerStore(record).perform(action, name: name, backup: backup)
     }
 
     private func ensureRoot() throws {

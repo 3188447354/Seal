@@ -2,7 +2,7 @@ import Foundation
 
 /// UI snapshots are provided by the container service. No default container
 /// or path is invented when the library has not yet been connected.
-struct BoxContainerRowModel: Identifiable, Equatable {
+struct BoxContainerRowModel: Identifiable, Equatable, Sendable {
     let id: UUID
     let name: String
     let relativePath: String
@@ -30,7 +30,7 @@ struct BoxContainerRowModel: Identifiable, Equatable {
     }
 }
 
-enum BoxContainerAction: Equatable {
+enum BoxContainerAction: Equatable, Sendable {
     case select(UUID)
     case createEmpty
     case clone(UUID)
@@ -41,7 +41,7 @@ enum BoxContainerAction: Equatable {
     case delete(UUID)
 }
 
-struct BoxContainerPresentation: Equatable {
+struct BoxContainerPresentation: Equatable, Sendable {
     let containers: [BoxContainerRowModel]
     let activeContainerID: UUID?
 

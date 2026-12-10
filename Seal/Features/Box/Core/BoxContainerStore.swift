@@ -1,0 +1,315 @@
+import Foundation
+import ZIPFoundation
+
+struct BoxContainerEntry: Codable, Equatable, Sendable {
+    let id: UUID
+    var name: String
+    let createdAt: Date
+}
+
+struct BoxContainerIndex: Codable, Equatable, Sendable {
+    var activeID: UUID
+    var entries: [BoxContainerEntry]
+}
+
+struct BoxContainerOperationResult: Sendable {
+    let presentation: BoxContainerPresentation
+    var backupURL: URL? = nil
+}
+
+enum BoxContainerError: LocalizedError {
+    case invalidIndex, invalidName, invalidOperation, unsafeData, invalidBackup, insufficientSpace
+    var errorDescription: String? {
+        switch self {
+        case .invalidIndex: "容器记录不完整，已停止操作并保留数据。"
+        case .invalidName: "请输入 1–64 个字符的有效容器名称。"
+        case .invalidOperation: "容器不存在、不是当前容器，或不能删除最后一个容器。"
+        case .unsafeData: "容器包含不支持的文件类型或不安全路径。"
+        case .invalidBackup: "备份无效、已损坏或与当前应用不匹配。"
+        case .insufficientSpace: "剩余存储空间不足。"
+        }
+    }
+}
+
+/// All operations are serialized by BoxImportLibrary. Index publication is atomic.
+/// No Guest is running in the current V2 implementation.
+struct BoxContainerStore: Sendable {
+    let appDirectory: URL
+    let record: BoxImportedApp
+    private let fm = FileManager.default
+    private var indexURL: URL { appDirectory.appendingPathComponent("ContainerIndex.json") }
+    private var base: URL { appDirectory.appendingPathComponent("Containers", isDirectory: true) }
+
+    private func checkedDirectory(_ url: URL) throws {
+        let v = try url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard v.isDirectory == true, v.isSymbolicLink == false else { throw BoxContainerError.unsafeData }
+    }
+
+    private func checkedFile(_ url: URL) throws {
+        let v = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard v.isRegularFile == true, v.isSymbolicLink == false else { throw BoxContainerError.unsafeData }
+    }
+
+    private func path(_ id: UUID) -> URL { base.appendingPathComponent(id.uuidString, isDirectory: true) }
+
+    func load() throws -> BoxContainerIndex {
+        try checkedDirectory(appDirectory)
+        try checkedDirectory(base)
+        let files = try fm.contentsOfDirectory(atPath: appDirectory.path)
+        let index: BoxContainerIndex
+        if files.contains(indexURL.lastPathComponent) {
+            try checkedFile(indexURL)
+            let size = try indexURL.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            guard size > 0, size <= 2 * 1024 * 1024 else { throw BoxContainerError.invalidIndex }
+            index = try JSONDecoder().decode(BoxContainerIndex.self, from: Data(contentsOf: indexURL))
+        } else {
+            index = BoxContainerIndex(activeID: record.containerID,
+                entries: [.init(id: record.containerID, name: "默认容器", createdAt: record.createdAt)])
+        }
+        guard !index.entries.isEmpty, index.entries.count <= 512,
+              Set(index.entries.map(\.id)).count == index.entries.count,
+              index.entries.contains(where: { $0.id == index.activeID }) else { throw BoxContainerError.invalidIndex }
+        for entry in index.entries {
+            guard try Self.normalizedName(entry.name) == entry.name else { throw BoxContainerError.invalidIndex }
+            try checkedDirectory(path(entry.id))
+        }
+        return index
+    }
+
+    private func save(_ index: BoxContainerIndex) throws {
+        try JSONEncoder().encode(index).write(to: indexURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    static func normalizedName(_ text: String) throws -> String {
+        let name = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name.count <= 64,
+              name.unicodeScalars.allSatisfy({ !CharacterSet.controlCharacters.contains($0) }) else {
+            throw BoxContainerError.invalidName
+        }
+        return name
+    }
+
+    private func walk(_ root: URL) throws -> [(String, URL, Bool, Int64)] {
+        try checkedDirectory(root)
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
+        guard let enumerator = fm.enumerator(at: root, includingPropertiesForKeys: keys) else {
+            throw BoxContainerError.unsafeData
+        }
+        var output: [(String, URL, Bool, Int64)] = []
+        let prefix = root.standardizedFileURL.path + "/"
+        for case let url as URL in enumerator {
+            try Task.checkCancellation()
+            let v = try url.resourceValues(forKeys: Set(keys))
+            guard v.isSymbolicLink == false, v.isDirectory == true || v.isRegularFile == true,
+                  url.standardizedFileURL.path.hasPrefix(prefix) else { throw BoxContainerError.unsafeData }
+            let relative = String(url.standardizedFileURL.path.dropFirst(prefix.count))
+            guard ArchivePathValidator.isSafe(relative), output.count < 200_000 else { throw BoxContainerError.unsafeData }
+            output.append((relative, url, v.isDirectory == true, Int64(v.fileSize ?? 0)))
+        }
+        return output
+    }
+
+    private func bytes(_ items: [(String, URL, Bool, Int64)]) throws -> Int64 {
+        var result: Int64 = 0
+        for item in items where !item.2 {
+            let (sum, overflow) = result.addingReportingOverflow(item.3)
+            guard !overflow, item.3 >= 0 else { throw BoxContainerError.unsafeData }
+            result = sum
+        }
+        return result
+    }
+
+    private func space(_ bytes: UInt64, at url: URL) throws {
+        let attributes = try fm.attributesOfFileSystem(forPath: url.path)
+        guard let free = attributes[.systemFreeSize] as? NSNumber,
+              free.uint64Value >= bytes else { throw BoxContainerError.insufficientSpace }
+    }
+
+    func presentation() throws -> BoxContainerPresentation {
+        let index = try load()
+        return BoxContainerPresentation(containers: index.entries.map { entry in
+            let items = try? walk(path(entry.id))
+            return BoxContainerRowModel(id: entry.id, name: entry.name,
+                relativePath: "BoxV2/Library/" + record.id.uuidString + "/Containers/" + entry.id.uuidString,
+                size: items.flatMap { try? bytes($0) },
+                cacheSize: items.flatMap { try? bytes($0.filter { $0.0.hasPrefix("Library/Caches/") }) },
+                createdAt: entry.createdAt, isRunning: false)
+        }, activeContainerID: index.activeID)
+    }
+
+    private func add(_ index: inout BoxContainerIndex, name: String, populate: (URL) throws -> Void) throws {
+        guard index.entries.count < 512 else { throw BoxContainerError.invalidOperation }
+        let entry = BoxContainerEntry(id: UUID(), name: try Self.normalizedName(name), createdAt: Date())
+        let pending = base.appendingPathComponent(".pending-" + entry.id.uuidString, isDirectory: true)
+        let final = path(entry.id)
+        try fm.createDirectory(at: pending, withIntermediateDirectories: false)
+        var published = false
+        defer {
+            try? fm.removeItem(at: pending)
+            if published { try? fm.removeItem(at: final) }
+        }
+        try CompleteFileProtector().protect(pending)
+        try populate(pending)
+        try Task.checkCancellation()
+        try fm.moveItem(at: pending, to: final)
+        published = true
+        index.entries.append(entry)
+        index.activeID = entry.id
+        try save(index)
+        published = false
+    }
+
+    func perform(_ action: BoxContainerAction, name: String? = nil, backup: URL? = nil) throws -> BoxContainerOperationResult {
+        var index = try load()
+        let current = index.activeID
+        func requireCurrent(_ id: UUID) throws {
+            guard id == current else { throw BoxContainerError.invalidOperation }
+        }
+        var exported: URL?
+        switch action {
+        case .select(let id):
+            guard index.entries.contains(where: { $0.id == id }) else { throw BoxContainerError.invalidOperation }
+            index.activeID = id
+            try save(index)
+        case .createEmpty:
+            try add(&index, name: name ?? "新容器") { _ in }
+        case .clone(let id):
+            try requireCurrent(id)
+            let source = path(id)
+            let items = try walk(source)
+            try space(UInt64(try bytes(items)), at: base)
+            try add(&index, name: name ?? "克隆容器") { target in
+                for child in try fm.contentsOfDirectory(at: source, includingPropertiesForKeys: nil) {
+                    try Task.checkCancellation()
+                    try fm.copyItem(at: child, to: target.appendingPathComponent(child.lastPathComponent))
+                }
+            }
+        case .rename(let id):
+            try requireCurrent(id)
+            guard let i = index.entries.firstIndex(where: { $0.id == id }), let name else { throw BoxContainerError.invalidName }
+            index.entries[i].name = try Self.normalizedName(name)
+            try save(index)
+        case .delete(let id):
+            try requireCurrent(id)
+            guard index.entries.count > 1 else { throw BoxContainerError.invalidOperation }
+            _ = try walk(path(id))
+            index.entries.removeAll { $0.id == id }
+            guard let replacement = index.entries.first else { throw BoxContainerError.invalidIndex }
+            index.activeID = replacement.id
+            // Publish valid survivors first; a cleanup failure can leave an
+            // unreferenced directory, never a catalog pointing to deleted data.
+            try save(index)
+            try fm.removeItem(at: path(id))
+        case .clearCache(let id):
+            try requireCurrent(id)
+            let library = path(id).appendingPathComponent("Library", isDirectory: true)
+            guard fm.fileExists(atPath: library.path) else { break }
+            try checkedDirectory(library)
+            let cache = library.appendingPathComponent("Caches", isDirectory: true)
+            guard fm.fileExists(atPath: cache.path) else { break }
+            _ = try walk(cache)
+            for child in try fm.contentsOfDirectory(at: cache, includingPropertiesForKeys: nil) {
+                try fm.removeItem(at: child)
+            }
+        case .exportBackup(let id):
+            try requireCurrent(id)
+            exported = try exportBackup(id)
+        case .importBackup:
+            guard let backup else { throw BoxContainerError.invalidBackup }
+            try add(&index, name: name ?? "恢复的容器") { target in
+                try importBackup(backup, into: target)
+            }
+        }
+        return BoxContainerOperationResult(presentation: try presentation(), backupURL: exported)
+    }
+
+    private struct BackupManifest: Codable {
+        let version: Int
+        let bundleIdentifier: String
+    }
+
+    /// Portable data only; no original IPA, signing materials or catalog.
+    private func exportBackup(_ id: UUID) throws -> URL {
+        let source = path(id)
+        let items = try walk(source)
+        let folder = fm.temporaryDirectory.appendingPathComponent("BoxBackup-" + UUID().uuidString, isDirectory: true)
+        try fm.createDirectory(at: folder, withIntermediateDirectories: false)
+        do {
+            try CompleteFileProtector().protect(folder)
+            try space(UInt64(try bytes(items)), at: folder)
+            let output = folder.appendingPathComponent("Box-Container.zip")
+            let archive = try Archive(url: output, accessMode: .create)
+            let metadata = try JSONEncoder().encode(BackupManifest(version: 1, bundleIdentifier: record.bundleIdentifier))
+            try archive.addEntry(with: "Manifest.json", type: .file, uncompressedSize: Int64(metadata.count), compressionMethod: .deflate) { position, size in
+                let start = Int(position)
+                return metadata.subdata(in: start..<(start + size))
+            }
+            for item in items {
+                try Task.checkCancellation()
+                try archive.addEntry(with: "Data/" + item.0, fileURL: item.1, compressionMethod: .deflate)
+            }
+            try CompleteFileProtector().protect(output)
+            return output
+        } catch {
+            try? fm.removeItem(at: folder)
+            throw error
+        }
+    }
+
+    private func importBackup(_ url: URL, into target: URL) throws {
+        let archive = try Archive(url: url, accessMode: .read, pathEncoding: .utf8)
+        var manifest: Entry?
+        var entries: [(Entry, String)] = []
+        var names = Set<String>()
+        var expanded: UInt64 = 0
+        for entry in archive {
+            try Task.checkCancellation()
+            let raw = entry.path(using: .utf8)
+            guard ArchivePathValidator.isSafe(raw), entry.type != .symlink else { throw BoxContainerError.invalidBackup }
+            if raw == "Manifest.json" {
+                guard manifest == nil, entry.type == .file, entry.uncompressedSize <= 65_536 else { throw BoxContainerError.invalidBackup }
+                manifest = entry
+                continue
+            }
+            guard raw.hasPrefix("Data/"), entries.count < 200_000 else { throw BoxContainerError.invalidBackup }
+            let relative = String(raw.dropFirst(5)).split(separator: "/").joined(separator: "/")
+            guard ArchivePathValidator.isSafe(relative), names.insert(relative.precomposedStringWithCanonicalMapping.lowercased()).inserted else {
+                throw BoxContainerError.invalidBackup
+            }
+            let (sum, overflow) = expanded.addingReportingOverflow(entry.uncompressedSize)
+            guard !overflow else { throw BoxContainerError.invalidBackup }
+            expanded = sum
+            entries.append((entry, relative))
+        }
+        guard let manifest else { throw BoxContainerError.invalidBackup }
+        var data = Data()
+        let crc = try archive.extract(manifest) { chunk in
+            guard data.count <= 65_536, chunk.count <= 65_536 - data.count else { throw BoxContainerError.invalidBackup }
+            data.append(chunk)
+        }
+        guard crc == manifest.checksum,
+              let metadata = try? JSONDecoder().decode(BackupManifest.self, from: data),
+              metadata.version == 1, metadata.bundleIdentifier == record.bundleIdentifier else {
+            throw BoxContainerError.invalidBackup
+        }
+        try space(expanded, at: target)
+        let prefix = target.standardizedFileURL.path + "/"
+        // Create directory entries before files; all data is in a fresh staging tree.
+        for (entry, relative) in entries.sorted(by: { a, b in
+            if (a.0.type == .directory) != (b.0.type == .directory) { return a.0.type == .directory }
+            return a.1.count < b.1.count
+        }) {
+            try Task.checkCancellation()
+            let destination = target.appendingPathComponent(relative).standardizedFileURL
+            guard destination.path.hasPrefix(prefix) else { throw BoxContainerError.invalidBackup }
+            if entry.type == .directory && fm.fileExists(atPath: destination.path) {
+                try checkedDirectory(destination)
+                guard try archive.extract(entry, consumer: { _ in }) == entry.checksum else { throw BoxContainerError.invalidBackup }
+            } else {
+                guard !fm.fileExists(atPath: destination.path),
+                      try archive.extract(entry, to: destination) == entry.checksum else { throw BoxContainerError.invalidBackup }
+            }
+        }
+        _ = try walk(target)
+    }
+}
