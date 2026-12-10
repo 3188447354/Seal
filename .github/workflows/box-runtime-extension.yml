@@ -128,7 +128,7 @@ jobs:
           test -d "$EXT"
           test -f "$EXT/SealBoxRuntime"
           /usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$EXT/Info.plist" | grep -Fx 'com.mjorb.seal.box-runtime'
-          find "$APP" -name '*.appext' -print
-          test -n "$(find "$APP" -name '*.appext' -print -quit)"
+          find "$APP" -name '*.appex' -print
+          test -n "$(find "$APP" -name '*.appex' -print -quit)"
           /usr/libexec/PlistBuddy -c 'Print' "$EXT/Info.plist"
           echo "Embedded extension compiled. This is NOT a signed IPA or Guest execution test."
