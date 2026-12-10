@@ -2,6 +2,8 @@
 
 ## 2026-12-10：全新 Box V2 当前状态（以下旧实现记录仅供历史查阅）
 
+增量：BoxRuntime 统一持有启动会话，管理准备、阻塞、取消和失败状态；首页接入可取消启动准备。尚未连接受系统授权的原生执行后端，未实现 Guest 实际启动、退出运行进程或原生 UIApplication 生命周期。没有将预检结果当作运行成功。新单测覆盖准备成功仍阻塞、取消与失败后重试，待 CI 验证。
+
 旧 Box 代码已在 7831d9a 清除。当前生产入口为 BoxLibraryHomeView，BoxImportLibrary 持久化原始 IPA；BoxGuestPrepare 复用流式安全解包和只读可执行文件检查；BoxSigning 仅检查 Seal 已安装签名身份、描述文件及有效期，尚非 Guest 签名器。本次新增 BoxBootstrap，统一准备流程及互斥检查，按已导入应用的默认容器初始化 Documents、Library/Preferences、Library/Application Support、Library/Caches、tmp，不修改进程全局环境，保留既有数据。界面明确显示尚未启动。当前没有普通 IPA 的原生运行器、独立 Guest 进程、远程 Scene 或真正的系统级隔离。插件暂缓，生产发布门不变。以上新代码待云端编译与测试；以下历史章节不得用作当前实现证据。
 
 

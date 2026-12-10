@@ -5,12 +5,15 @@ import UniformTypeIdentifiers
 /// No Apple ID, imported certificate, profile or signing-channel dependency.
 struct BoxLibraryHomeView: View {
     @State private var library = BoxImportLibrary.live()
-    @State private var bootstrap = BoxBootstrap()
+    @StateObject private var runtime = BoxRuntime()
+    @State private var launchTask: Task<Void, Never>?
     @State private var records: [BoxImportedApp] = []
     @State private var showingPicker = false
     @State private var progress: String?
     @State private var notice: String?
     @State private var isLoading = true
+
+    private var busy: Bool { progress != nil || launchTask != nil }
 
     var body: some View {
         BoxHomeView(
@@ -27,32 +30,27 @@ struct BoxLibraryHomeView: View {
                 )
             },
             onImport: {
-                guard !isLoading, progress == nil else { return }
+                guard !isLoading, !busy else { return }
                 showingPicker = true
             },
             onLaunch: { app in
-                guard !isLoading, progress == nil else { return }
-                progress = BoxBootstrapStage.preparingGuest.rawValue
-                Task {
-                    defer { progress = nil }
+                guard !isLoading, !busy else { return }
+                launchTask = Task {
+                    defer { launchTask = nil }
                     do {
                         guard let executable = Bundle.main.executableURL else {
                             throw BoxSigningError.hostIdentityUnavailable
                         }
-                        let store = library
-                        let hostBundle = Bundle.main.bundleURL
-                        let result = try await bootstrap.prepare(
-                            appID: app.id,
-                            guest: { try await store.preflightGuest($0) },
-                            host: { try await store.inspectHostSigning(bundleURL: hostBundle, executableURL: executable) },
-                            environment: { try await store.initializeLaunchEnvironment($0) },
-                            report: { progress = $0.rawValue }
-                        )
-                        notice = result.statusMessage
+                        try await runtime.launch(appID: app.id, library: library,
+                                                 hostBundle: Bundle.main.bundleURL,
+                                                 hostExecutable: executable)
+                    } catch is CancellationError {
+                        notice = "已取消启动准备，原始 IPA 和容器数据已保留。"
                     } catch { notice = message(for: error) }
                 }
             }
         )
+        .allowsHitTesting(!busy)
         .background {
             SealLocalFilePicker(
                 isPresented: showingPicker,
@@ -72,14 +70,19 @@ struct BoxLibraryHomeView: View {
             }
         }
         .overlay {
-            if let progress {
-                ProgressView(progress)
-                    .padding(24)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
-                    .accessibilityIdentifier("box-import-progress")
+            if let label = runtime.phase.progressTitle ?? progress ?? (launchTask != nil ? "正在处理启动请求" : nil) {
+                VStack(spacing: 16) {
+                    ProgressView(label)
+                        .accessibilityIdentifier(launchTask == nil ? "box-import-progress" : "box-launch-progress")
+                    if let launchTask {
+                        Button("取消") { launchTask.cancel() }
+                            .accessibilityIdentifier("box-launch-cancel")
+                    }
+                }
+                .padding(24)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
             }
         }
-        .allowsHitTesting(progress == nil)
         .task {
             defer { isLoading = false }
             do { records = try await library.list() }
