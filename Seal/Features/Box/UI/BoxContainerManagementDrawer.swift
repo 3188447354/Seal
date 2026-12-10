@@ -56,7 +56,8 @@ struct BoxContainerManagementDrawer: View {
                         value: current?.relativePath ?? "—",
                         monospaced: true,
                         reservesDisclosureSpace: true,
-                        allowsTextSelection: false
+                        allowsTextSelection: false,
+                        wrapsValue: true
                     )
                     .sealCopyableIdentifier(current?.relativePath ?? "")
                     .accessibilityIdentifier("box-container-path")

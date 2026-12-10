@@ -237,3 +237,7 @@ Box 背景与证书签导入修复 bb51e5a 的专项编译 48201181460 已通过
 ## 从零重构：Box 文件选择与真实 IPA 导入
 
 按用户要求 ID 签、证书签使用同一导入路径，不读取或依赖账号、证书、描述文件类型。生产 RootTabView 使用 BoxLibraryHomeView，复用签名页 SealLocalFilePicker 的系统复制模式、多选、IPA/ZIP/data 类型及 SealPickedFileCopy 清理；复用 AppFileStore.stage/cancel 和 IPAParserService（包括原有嵌套 ZIP、路径、元数据、加密警告检查），真实导入进度及错误反馈。独立 Application Support/Seal/BoxV2/Library 每应用 UUID 目录原子提交 Original.ipa、Record.json、默认容器目录；SHA-256 去重，重启读取真实记录，不修改正常待签名库或旧 Box 数据。导入仅保存原包及资料，解析器警告不代表兼容性或可运行保证；启动前仍必须完成实际架构、加密、签名及安全检查。容器操作与运行设置持久化、源/应用页导入入口和 Guest 启动仍未接入。未执行真机 ID 签/P12 证书签验收。插件暂停，IPA 打包暂停，main 不变。前一提交 CI 48307213265 尚排队，本次按用户明确要求继续提交，新的 Apple SDK 编译待验证。
+
+## 2026-12-10 真机反馈：容器路径完整显示
+
+用户要求容器路径不得缩略。共用 SealAppOperationSummaryRow 增加默认关闭的可选多行值模式，仅容器路径启用；原字号自然换行、行高随内容扩展，保持右对齐及长按复制完整路径，其余签名和 Box 摘要行保持原样。首页纯文字启动按钮已在前一提交移除播放图标。仅调整 UI，不修改实际路径、原包、签名或运行逻辑。此前 1.1.1.4 测试产物不含本次修正；待 CI 和真机验收。

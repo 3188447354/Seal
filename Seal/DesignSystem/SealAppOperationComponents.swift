@@ -45,6 +45,7 @@ struct SealAppOperationSummaryRow: View {
     var reservesDisclosureSpace = false
     var isDestructive = false
     var allowsTextSelection = true
+    var wrapsValue = false
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
@@ -56,9 +57,11 @@ struct SealAppOperationSummaryRow: View {
                 .sealBackgroundPrivacy(sensitive)
                 .font(.system(size: 13, weight: .regular, design: (monospaced || scaleToFit) ? .monospaced : .default))
                 .foregroundColor(Color.sealTextSecondary)
-                .lineLimit(1)
+                .lineLimit(wrapsValue ? nil : 1)
                 .truncationMode(.middle)
-                .minimumScaleFactor(scaleToFit ? 0.4 : 1.0)
+                .minimumScaleFactor(wrapsValue ? 1.0 : (scaleToFit ? 0.4 : 1.0))
+                .multilineTextAlignment(.trailing)
+                .fixedSize(horizontal: false, vertical: wrapsValue)
                 .modifier(SealOperationTextSelection(enabled: allowsTextSelection))
                 .frame(maxWidth: .infinity, alignment: .trailing)
             if showsDisclosure {
@@ -70,6 +73,7 @@ struct SealAppOperationSummaryRow: View {
                 Color.clear.frame(width: 12, height: 12).accessibilityHidden(true)
             }
         }
+        .padding(.vertical, wrapsValue ? 8 : 0)
         .frame(minHeight: 42)
         .contentShape(Rectangle())
     }
