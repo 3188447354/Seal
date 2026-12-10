@@ -133,6 +133,12 @@ actor BoxImportLibrary {
                                              expectedBundleID: record.bundleIdentifier).architectures
     }
 
+    /// Host signing metadata is checked on the library actor, not the UI thread.
+    /// No private material is transferred to the imported application.
+    func inspectHostSigning(bundleURL: URL, executableURL: URL) throws -> BoxHostSigningIdentity {
+        try BoxSigning().inspectInstalledHost(bundleURL: bundleURL, executableURL: executableURL)
+    }
+
     private func ensureRoot() throws {
         try files.createDirectory(at: root, withIntermediateDirectories: true)
         let values = try root.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])

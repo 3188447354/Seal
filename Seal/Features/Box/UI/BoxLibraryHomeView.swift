@@ -36,7 +36,14 @@ struct BoxLibraryHomeView: View {
                     defer { progress = nil }
                     do {
                         let architectures = try await library.preflightGuest(app.id)
-                        notice = "应用准备检查通过（" + architectures.joined(separator: "、") + "）。运行核心尚未接入，应用没有启动。"
+                        progress = "正在检查 Seal 签名身份"
+                        guard let executable = Bundle.main.executableURL else {
+                            throw BoxSigningError.hostIdentityUnavailable
+                        }
+                        let identity = try await library.inspectHostSigning(bundleURL: Bundle.main.bundleURL,
+                                                                            executableURL: executable)
+                        let kind = identity.usesDistributionCertificate ? "分发证书" : "开发证书"
+                        notice = "应用准备检查通过（" + architectures.joined(separator: "、") + "），Seal 签名身份检查通过（" + kind + "）。Guest 签名及运行服务尚未接入，应用没有启动。"
                     } catch { notice = message(for: error) }
                 }
             }
