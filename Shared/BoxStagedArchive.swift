@@ -23,7 +23,8 @@ final class BoxStagedArchive {
     deinit { try? FileManager.default.removeItem(at: root) }
 
     static func receive(_ source: FileHandle, manifest: BoxGuestArchiveManifest,
-                        parent: URL = FileManager.default.temporaryDirectory) throws -> BoxStagedArchive {
+                        parent: URL = FileManager.default.temporaryDirectory,
+                        cancelled: () -> Bool = { false }) throws -> BoxStagedArchive {
         try manifest.validate()
         let fd = source.fileDescriptor
         var info = stat()
@@ -39,11 +40,11 @@ final class BoxStagedArchive {
                                attributes: [.posixPermissions: 0o700])
         do {
             let ipa = root.appendingPathComponent("Original.ipa")
-            try copyVerified(source, to: ipa, manifest: manifest)
+            try copyVerified(source, to: ipa, manifest: manifest, cancelled: cancelled)
             let expanded = root.appendingPathComponent("Expanded", isDirectory: true)
             try fm.createDirectory(at: expanded, withIntermediateDirectories: false,
                                    attributes: [.posixPermissions: 0o700])
-            let prepared = try extract(ipa, to: expanded, bundleIdentifier: manifest.bundleIdentifier)
+            let prepared = try extract(ipa, to: expanded, bundleIdentifier: manifest.bundleIdentifier, cancelled: cancelled)
             try fm.removeItem(at: ipa)
             return BoxStagedArchive(root: root, bundleURL: prepared.0, executableURL: prepared.1)
         } catch {
@@ -53,7 +54,7 @@ final class BoxStagedArchive {
     }
 
     private static func copyVerified(_ source: FileHandle, to url: URL,
-                                     manifest: BoxGuestArchiveManifest) throws {
+                                     manifest: BoxGuestArchiveManifest, cancelled: () -> Bool) throws {
         let fm = FileManager.default
         let free = try fm.attributesOfFileSystem(forPath: url.deletingLastPathComponent().path)[.systemFreeSize] as? NSNumber
         guard (free?.uint64Value ?? 0) >= manifest.byteCount,
@@ -67,6 +68,7 @@ final class BoxStagedArchive {
         var hash = SHA256()
         while remaining > 0 {
             try Task.checkCancellation()
+            if cancelled() { throw CancellationError() }
             let length = Int(min(remaining, 1024 * 1024))
             guard let chunk = try source.read(upToCount: length), !chunk.isEmpty,
                   chunk.count <= length else { throw BoxLiveProcessError.archiveRejected }
@@ -81,7 +83,7 @@ final class BoxStagedArchive {
         try output.synchronize()
     }
 
-    private static func extract(_ ipa: URL, to root: URL, bundleIdentifier: String) throws -> (URL, URL) {
+    private static func extract(_ ipa: URL, to root: URL, bundleIdentifier: String, cancelled: () -> Bool) throws -> (URL, URL) {
         let archive = try Archive(url: ipa, accessMode: .read, pathEncoding: .utf8)
         let fm = FileManager.default
         let maximumExpanded: UInt64 = 8 * 1024 * 1024 * 1024
@@ -89,11 +91,14 @@ final class BoxStagedArchive {
         var names = Set<String>()
         var apps = Set<String>()
         var total: UInt64 = 0
+        var entryCount = 0
         for entry in archive {
+            entryCount += 1
             try Task.checkCancellation()
+            if cancelled() { throw CancellationError() }
             let raw = entry.path(using: .utf8)
             guard ArchivePathValidator.isSafe(raw), entry.type != .symlink,
-                  raw.utf8.count <= 4096, entries.count < 200_000 else {
+                  raw.utf8.count <= 4096, entryCount <= 200_000 else {
                 throw BoxLiveProcessError.archiveRejected
             }
             let components = raw.split(separator: "/")
@@ -119,6 +124,7 @@ final class BoxStagedArchive {
             return a.1.count < b.1.count
         }) {
             try Task.checkCancellation()
+            if cancelled() { throw CancellationError() }
             let destination = root.appendingPathComponent(relative).standardizedFileURL
             guard destination.path.hasPrefix(prefix) else { throw BoxLiveProcessError.archiveRejected }
             if entry.type == .directory {
@@ -130,12 +136,14 @@ final class BoxStagedArchive {
                 continue
             }
             try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-            guard fm.createFile(atPath: destination.path, contents: nil, attributes: [.posixPermissions: 0o600]),
+            guard !fm.fileExists(atPath: destination.path),
+                  fm.createFile(atPath: destination.path, contents: nil, attributes: [.posixPermissions: 0o600]),
                   !destination.hasDirectoryPath else { throw BoxLiveProcessError.archiveRejected }
             let output = try FileHandle(forWritingTo: destination)
             defer { try? output.close() }
             var written: UInt64 = 0
             let crc = try archive.extract(entry) { chunk in
+                if cancelled() { throw CancellationError() }
                 guard UInt64(chunk.count) <= entry.uncompressedSize - written else {
                     throw BoxLiveProcessError.archiveRejected
                 }

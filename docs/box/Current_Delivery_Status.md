@@ -2,6 +2,8 @@
 
 ## 2026-12-10：全新 Box V2 当前状态（以下旧实现记录仅供历史查阅）
 
+增量（暂缓 CI）：扩展端新增独立只读 BoxGuestImageInspector，检查 ARM64/ARM64e、fat 范围、LC_MAIN、可执行段、平台/最低版本、加密标记及依赖/runpath；将实际检查架构与宿主预检比对。不映射可执行内存、不调用入口，不执行普通 IPA；对未含明确 LC_MAIN/平台命令的旧格式暂不支持。修复归档全局条目上限、覆盖防护及断连时复制/解包取消检查。新增入口/加密/损坏范围测试，待统一 CI。生产安全门未修改。
+
 增量（暂缓 CI 的开发批次）：上一独立扩展 run 48500975691 已通过。新增 BoxGuestArchiveManifest、只读文件句柄 XPC、与当前容器绑定的真实原始 IPA 来源、扩展私有目录中的流式 SHA-256 校验和有限 ZIP 解包、请求关联/清理及状态回报；扩展不接受宿主路径、私钥、任意命令，拒绝符号链接、目录穿越和超限归档。新单元测试覆盖原始 IPA 保留、哈希及 Bundle ID 不匹配拒绝、临时目录释放。代码未编译验证，尚无真实 XPC 真机测试；不执行 Guest、未实现 JIT-Less 或远程 Scene。依用户要求开发提交暂缓 CI，不修改发布安全门。
 
 本轮 CI 修复：ba7d098 的独立扩展构建 run 48492146983/job 148965385057 实际 Xcode BUILD SUCCEEDED，日志确认 SealBoxRuntime.appex 已复制到 Seal.app/Extensions，且存在可执行文件并通过 CFBundleIdentifier 校验。最终 find 校验误使用 *.appext，导致退出码 1；将两处后缀恢复为 *.appex，保留原有目录、可执行文件、Bundle ID 及 plist 检查。Linux 本地执行对应文件检查片段的 bash -n 和四种文件系统夹具：Extensions 正常、PlugIns 正常、错误后缀拒绝、缺可执行文件拒绝，全部符合预期；不是 Apple SDK 或真机测试。标准 run 48492146872 的 compile-gate、signer-tests 通过，Swift/UI 回归与发布安全检查仍失败（保留检查，不改动）。独立扩展重新编译待新 CI；普通 IPA 实际加载和 JIT-Less、进程握手及 Scene 真机验收仍未完成。继续保持打包暂停。

@@ -19,6 +19,7 @@ struct BoxLiveProcessReply: Codable, Equatable, Sendable {
     let accepted: Bool
     let guestStarted: Bool
     var archivePrepared: Bool? = nil
+    var inspectedArchitectures: [String]? = nil
 }
 
 enum BoxLiveProcessError: LocalizedError, Equatable {

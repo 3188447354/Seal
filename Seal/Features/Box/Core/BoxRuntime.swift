@@ -96,8 +96,10 @@ final class BoxRuntime: ObservableObject {
                       reply.containerID == processRequest.containerID else {
                     throw BoxLiveProcessError.invalidReply
                 }
-                guard reply.archivePrepared == true else { throw BoxLiveProcessError.archiveRejected }
-                throw BoxRuntimeError.engineUnavailable("独立运行扩展已校验并解包 IPA（PID \(reply.processID)）。Guest 执行引擎尚未接入，应用没有启动。")
+                guard reply.archivePrepared == true,
+                      let architectures = reply.inspectedArchitectures,
+                      Set(architectures) == Set(processRequest.architectures) else { throw BoxLiveProcessError.archiveRejected }
+                throw BoxRuntimeError.engineUnavailable("独立运行扩展已校验 IPA、解包及主程序入口（PID \(reply.processID)）。Guest 执行引擎尚未接入，应用没有启动。")
             }
             throw BoxRuntimeError.engineUnavailable(result.statusMessage)
         } catch is CancellationError {

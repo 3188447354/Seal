@@ -67,10 +67,15 @@ final class BoxRuntimeEndpoint: NSObject, BoxLiveProcessRemote {
                   return true
               }) else { reply(Data()); return }
 
-        let prepared = try? BoxStagedArchive.receive(archive, manifest: decoded)
+        let prepared = try? BoxStagedArchive.receive(archive, manifest: decoded, cancelled: { [self] in
+            lock.withLock { closed }
+        })
+        let inspected = prepared.flatMap { try? BoxGuestImageInspector.inspect($0.executableURL) }
+        let names = inspected.map { Array(Set($0.map(\.architecture))).sorted() }
         let accepted = lock.withLock {
             staging = false
-            guard !closed, let prepared else { return false }
+            guard !closed, let prepared, let names, !names.isEmpty,
+                  Set(names) == Set(decoded.request.architectures) else { return false }
             staged = prepared
             return true
         }
@@ -78,7 +83,8 @@ final class BoxRuntimeEndpoint: NSObject, BoxLiveProcessRemote {
         let response = BoxLiveProcessReply(version: request.version, requestID: request.requestID,
             appID: request.appID, containerID: request.containerID,
             processID: ProcessInfo.processInfo.processIdentifier,
-            accepted: accepted, guestStarted: false, archivePrepared: accepted)
+            accepted: accepted, guestStarted: false, archivePrepared: accepted,
+            inspectedArchitectures: accepted ? names : nil)
         reply((try? JSONEncoder().encode(response)) ?? Data())
     }
 
