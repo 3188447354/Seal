@@ -101,6 +101,15 @@ struct SealApp: App {
     private static let pendingFirstLaunchKey = "firstRun.pendingAgreement"
 
     init() {
+        // Configure the native phone tab bar before SwiftUI creates it.
+        // Four 72pt items plus three 4pt gaps target a 300pt item group.
+        // UIKit remains responsible for the floating glass platter and safe area.
+        if #available(iOS 26.0, *), UIDevice.current.userInterfaceIdiom == .phone {
+            let tabBar = UITabBar.appearance()
+            tabBar.itemPositioning = .centered
+            tabBar.itemWidth = 72
+            tabBar.itemSpacing = 4
+        }
         let defaults = UserDefaults.standard
         let firstLaunch = defaults.bool(forKey: Self.pendingFirstLaunchKey)
             || (!AppContainer.hasExistingAppStore()

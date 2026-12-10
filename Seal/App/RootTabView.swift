@@ -686,8 +686,8 @@ struct RootTabView: View {
 
     @ViewBuilder
     private var mainTabs: some View {
-        // Let the OS size and position the native tab bar. Only the content
-        // pages own readable-width constraints, never the system chrome.
+        // The phone tab item group is centered through UIKit's public appearance
+        // settings in SealApp. Keep the system glass, safe area and scroll behavior.
         if #available(iOS 26.0, *) {
             rootTabContent
                 .tabViewStyle(.tabBarOnly)
