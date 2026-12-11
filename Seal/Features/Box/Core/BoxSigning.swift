@@ -1,5 +1,6 @@
 import Foundation
 import CodeSignKit
+import SealLCMetadata
 import CryptoKit
 @preconcurrency import AltSign
 
@@ -17,7 +18,7 @@ struct BoxHostSigningIdentity: Equatable, Sendable {
 enum BoxSigningError: LocalizedError, Equatable {
     case hostIdentityUnavailable, hostSignatureInvalid, hostProfileMismatch
     case hostProfileExpired, hostCertificateExpired
-    case localMaterialUnavailable, guestProfileUnavailable, unsupportedNestedTargets, guestSignatureInvalid
+    case localMaterialUnavailable, guestProfileUnavailable, unsupportedNestedTargets, guestSignatureInvalid, guestConversionUnsupported
 
     var errorDescription: String? {
         switch self {
@@ -29,6 +30,7 @@ enum BoxSigningError: LocalizedError, Equatable {
         case .localMaterialUnavailable: "本机没有与 Seal 签名证书一致的私钥。"
         case .guestProfileUnavailable: "没有授权此应用 Bundle ID 和当前设备的有效描述文件。"
         case .unsupportedNestedTargets: "当前 Box 签名链暂不支持带独立扩展或子应用的 IPA。"
+        case .guestConversionUnsupported: "当前 Guest 的 Mach-O 布局不支持原生转换。"
         case .guestSignatureInvalid: "Guest 重签后的签名或身份验证失败。"
         }
     }
@@ -85,8 +87,8 @@ struct BoxSigning: Sendable {
         try await localMaterial(host, vault: vault, now: now) != nil
     }
 
-    /// Standard signing for a provisioned app, not a Mach-O executable-to-library
-    /// transformation. No host entitlements are copied to the Guest.
+    /// Transform a private, provisioned Guest copy using the upstream Mach-O
+    /// conversion and then sign it. No host entitlements are copied to the Guest.
     func signAuthorizedGuest(_ guest: BoxPreparedGuest, host: BoxHostSigningIdentity,
                              hostProfileData: Data, vault: KeychainVault,
                              now: Date = Date()) async throws {
@@ -123,6 +125,14 @@ struct BoxSigning: Sendable {
         }.sorted { a, b in a.1 == b.1 ? a.2 > b.2 : a.1 > b.1 }.first
         guard let selected else { throw BoxSigningError.guestProfileUnavailable }
         try Task.checkCancellation()
+        guard SealLCConvertGuestExecutable(guest.executableURL) else {
+            throw BoxSigningError.guestConversionUnsupported
+        }
+        let converted = try BoxGuestImageInspector.inspect(guest.executableURL, convertedExecutable: true)
+        guard Set(converted.map(\.architecture)) == Set(guest.architectures) else {
+            throw BoxSigningError.guestConversionUnsupported
+        }
+        try Task.checkCancellation()
         try await SideSignAppSigner.signAppBundle(at: guest.bundleURL,
             certificateData: material.certificate, privateKeyData: material.privateKey,
             teamID: host.teamIdentifier, teamName: host.teamIdentifier, isFreeTeam: false,
@@ -134,7 +144,7 @@ struct BoxSigning: Sendable {
         // Reuse the upstream checkCodeSignature kernel calls after the real
         // re-sign, in addition to verifying the bundle's signature and identity.
         do {
-            _ = try BoxGuestImageInspector.inspect(guest.executableURL, verifySystemSignature: true)
+            _ = try BoxGuestImageInspector.inspect(guest.executableURL, verifySystemSignature: true, convertedExecutable: true)
         } catch {
             throw BoxSigningError.guestSignatureInvalid
         }

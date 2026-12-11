@@ -15,3 +15,8 @@ work and provide corresponding source.
 `upstream/LiveContainer/LiveContainer/LCMachOUtils.m` (snapshot f5f62432ea01332bf56550873800e4260f9fd465).
 The caller supplies bounds-checked LC_CODE_SIGNATURE ranges; unsupported
 platforms fail closed. No changes to verification state or process identity.
+
+`SealLCExecutableConversion.m` uses the upstream `rnd32`, `insertDylibCommand`,
+`replaceDylinkerWithIDDylibCommand` and the initial `LCPatchExecSlice` conversion
+logic. Bounds checks are Seal adaptations. No TweakLoader injection or system
+validation overrides; only the temporary authorized signing workspace is modified.

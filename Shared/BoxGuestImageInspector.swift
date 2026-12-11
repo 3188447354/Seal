@@ -19,7 +19,7 @@ enum BoxGuestImageInspector {
     }
 
     static func inspect(_ url: URL, library: Bool = false,
-                        verifySystemSignature: Bool = false) throws -> [BoxGuestImageInfo] {
+                        verifySystemSignature: Bool = false, convertedExecutable: Bool = false) throws -> [BoxGuestImageInfo] {
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
         let size = try file.seekToEnd()
@@ -67,7 +67,7 @@ enum BoxGuestImageInspector {
             let header = try read(range.offset, 32)
             guard value(header, 0, 4) == 0xfeedfacf,
                   value(header, 4, 4) == 0x0100000c,
-                  value(header, 12, 4) == (library ? 6 : 2) else { throw BoxLiveProcessError.archiveRejected }
+                  value(header, 12, 4) == (library || convertedExecutable ? 6 : 2) else { throw BoxLiveProcessError.archiveRejected }
             let subtype = value(header, 8, 4)
             let architecture: String
             switch subtype {
@@ -135,7 +135,7 @@ enum BoxGuestImageInspector {
                     if type == 0x80000018 { weakDependencies.append(path) }
                     else { strongDependencies.insert(path) }
                 case 0xd: // LC_ID_DYLIB
-                    guard library, length >= 24, installName == nil else { throw BoxLiveProcessError.archiveRejected }
+                    guard (library || convertedExecutable), length >= 24, installName == nil else { throw BoxLiveProcessError.archiveRejected }
                     installName = try string(command, minimum: 24)
                 case 0x8000001c:
                     guard length >= 12 else { throw BoxLiveProcessError.archiveRejected }
@@ -152,7 +152,8 @@ enum BoxGuestImageInspector {
             if library {
                 guard installName != nil, entry == nil else { throw BoxLiveProcessError.archiveRejected }
             } else {
-                guard let entry,
+                guard !convertedExecutable || installName != nil,
+                      let entry,
                       executableRanges.contains(where: { entry >= $0.offset && entry - $0.offset < $0.size }) else {
                     throw BoxLiveProcessError.archiveRejected
                 }

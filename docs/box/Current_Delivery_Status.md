@@ -2,6 +2,8 @@
 
 ## 2026-12-10：全新 Box V2 当前状态（以下旧实现记录仅供历史查阅）
 
+增量：实际复用上游 LCPatchExecSlice 的主程序类型、标志、PAGEZERO 转换及 LC_ID_DYLIB 两个辅助方法，接入已有授权 profile 的临时 Guest 副本重签链。仅支持满足原始布局与空间条件的未加密 ARM64/ARM64e；不注入插件、不采用上游验证绕过，转换后继续由现有签名器及系统校验，扩展识别转换后的主映像和原 LC_MAIN。原始 IPA 与数据不改动。未编译及真机验证；尚未调用 Guest 入口，未完成 LCBootstrap 和原生 UI。CI/打包暂停。
+
 增量：直接复用 LiveContainer LCMachOUtils.m 的 checkCodeSignature 中 F_ADDFILESIGS_RETURN / F_CHECK_LV 系统签名验证调用，接到已授权的 SideSign 重签后及扩展端实际接收文件。沿用已有解析器校验 LC_CODE_SIGNATURE 范围，不修改系统验证策略；无签名、拒绝或平台不支持均停止交付。新增无签名拒绝测试，未运行 iOS 编译或真机验证；并未实现原生 Guest 加载，也不等同完整上游 JIT-Less。CI/打包暂停。
 
 增量：暂停新建/克隆/备份等外围开发。默认运行链路接入既有 SideSignAppSigner 的真实标准重签调用：本机同宿主证书私钥、已有目标 Bundle ID 和设备授权 profile、临时工作区、签后资源与身份校验、重新归档、只读 XPC 传输及清理。未申请 App ID、未修改主程序类型或系统校验、未传出私钥。当前保守拒绝嵌套 app/appex/xpc，无目标授权 profile 时明确失败；并非 LiveContainer 无需每 Guest profile 的 JIT-less 转换链，仍不运行普通 IPA。仅试验性独立扩展启动路径调用，单元测试新增 profile 匹配，尚未编译/真机测试。CI 和打包继续暂停。
