@@ -71,7 +71,7 @@ struct BoxSceneHost: UIViewControllerRepresentable {
         let coordinator = context.coordinator
         controller.delegate = coordinator
         guard Self.isTrusted(identity) else {
-            coordinator.report(.failed(BoxSceneError.invalidScene.localizedDescription))
+            coordinator.terminate(.failed(BoxSceneError.invalidScene.localizedDescription), controller: controller)
             return controller
         }
         coordinator.report(.connecting)
@@ -82,18 +82,14 @@ struct BoxSceneHost: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: EXHostViewController, context: Context) {
         // Each mount belongs to one request. Never silently retarget a live scene.
         guard context.coordinator.session == session, Self.isTrusted(identity) else {
-            context.coordinator.stop()
-            controller.configuration = nil
-            context.coordinator.report(.failed(BoxSceneError.invalidScene.localizedDescription))
+            context.coordinator.terminate(.failed(BoxSceneError.invalidScene.localizedDescription), controller: controller)
             return
         }
     }
 
     static func dismantleUIViewController(_ controller: EXHostViewController, coordinator: Coordinator) {
         controller.delegate = nil
-        coordinator.stop()
-        controller.configuration = nil
-        coordinator.report(.disconnected)
+        coordinator.terminate(.disconnected, controller: controller)
     }
 
     private static func isTrusted(_ identity: AppExtensionIdentity) -> Bool {
@@ -106,6 +102,7 @@ struct BoxSceneHost: UIViewControllerRepresentable {
         private let onPhase: @MainActor (BoxScenePhase) -> Void
         private var channel: NSXPCConnection?
         private var generation: UUID?
+        private var terminated = false
 
         init(session: BoxSceneSession, onPhase: @escaping @MainActor (BoxScenePhase) -> Void) {
             self.session = session
@@ -117,7 +114,8 @@ struct BoxSceneHost: UIViewControllerRepresentable {
         }
 
         func hostViewControllerDidActivate(_ viewController: EXHostViewController) {
-            stop()
+            guard !terminated else { return }
+            stopChannel()
             do {
                 let connection = try viewController.makeXPCConnection()
                 do {
@@ -128,34 +126,46 @@ struct BoxSceneHost: UIViewControllerRepresentable {
                 }
                 let token = UUID()
                 generation = token
-                connection.invalidationHandler = { [weak self] in
-                    Task { @MainActor in self?.disconnected(token) }
+                connection.invalidationHandler = { [weak self, weak viewController] in
+                    Task { @MainActor in
+                        guard let viewController else { return }
+                        self?.disconnected(token, controller: viewController)
+                    }
                 }
-                connection.interruptionHandler = { [weak self] in
-                    Task { @MainActor in self?.disconnected(token) }
+                connection.interruptionHandler = { [weak self, weak viewController] in
+                    Task { @MainActor in
+                        guard let viewController else { return }
+                        self?.disconnected(token, controller: viewController)
+                    }
                 }
                 channel = connection
                 connection.resume()
                 report(.active)
             } catch {
-                stop()
-                viewController.configuration = nil
-                report(.failed(error.localizedDescription))
+                terminate(.failed(error.localizedDescription), controller: viewController)
             }
         }
 
         func hostViewControllerWillDeactivate(_ viewController: EXHostViewController, error: (any Error)?) {
-            stop()
-            report(error.map { .failed($0.localizedDescription) } ?? .disconnected)
+            terminate(error.map { .failed($0.localizedDescription) } ?? .disconnected, controller: viewController)
         }
 
-        private func disconnected(_ token: UUID) {
+        private func disconnected(_ token: UUID, controller: EXHostViewController) {
             guard generation == token else { return }
-            stop()
-            report(.disconnected)
+            terminate(.disconnected, controller: controller)
         }
 
-        func stop() {
+        /// A lost authenticated process ends this mount permanently. Clear the
+        /// remote scene as well as its channel, before accepting any new mount.
+        func terminate(_ phase: BoxScenePhase, controller: EXHostViewController) {
+            guard !terminated else { return }
+            terminated = true
+            stopChannel()
+            controller.configuration = nil
+            report(phase)
+        }
+
+        private func stopChannel() {
             generation = nil
             channel?.invalidationHandler = nil
             channel?.interruptionHandler = nil

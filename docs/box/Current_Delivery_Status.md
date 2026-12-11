@@ -2,6 +2,8 @@
 
 ## 2026-12-10：全新 Box V2 当前状态（以下旧实现记录仅供历史查阅）
 
+2026-12-11：修复现有 BoxSceneHost 生命周期：已认证远程 XPC 断开或失效时同步清除 EXHostViewController configuration、释放连接，终止当前 mount；防止终止后的迟到激活回调或重复断开报告恢复该界面。保留原有身份/PID 验证，不启用普通 Guest 执行、未接入生产远程 Scene。Apple SDK 编译与真机生命周期测试待验证，CI/打包继续暂停。
+
 2026-12-11：收紧已有授权重签的身份校验：从选定描述文件解析唯一完整 App ID（保留合法旧账号 App ID 前缀），拒绝畸形或不匹配的授权标识，签后同时核对 profile 标识和完整已签名 App ID，不再只匹配 Bundle ID 后缀。新增正反例 XCTest，尚未执行 Apple SDK 编译。此为现有签名链修复，不实现 Guest 加载、入口执行或 Scene；CI/打包继续暂停。
 
 增量：实际复用上游 LCPatchExecSlice 的主程序类型、标志、PAGEZERO 转换及 LC_ID_DYLIB 两个辅助方法，接入已有授权 profile 的临时 Guest 副本重签链。仅支持满足原始布局与空间条件的未加密 ARM64/ARM64e；不注入插件、不采用上游验证绕过，转换后继续由现有签名器及系统校验，扩展识别转换后的主映像和原 LC_MAIN。原始 IPA 与数据不改动。未编译及真机验证；尚未调用 Guest 入口，未完成 LCBootstrap 和原生 UI。CI/打包暂停。
