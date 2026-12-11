@@ -60,6 +60,22 @@ final class BoxSigningTests: XCTestCase {
         }
     }
 
+    func testExactGuestApplicationIdentifierPreservesProfilePrefix() {
+        let guest = "com.example.guest"
+        func resolved(_ appID: String?, _ pattern: String?, _ bundle: String = "com.example.guest") -> String? {
+            BoxSigning.exactGuestApplicationIdentifier(profileApplicationID: appID,
+                profileBundleID: pattern, guestBundleID: bundle)
+        }
+        XCTAssertEqual(resolved("LEGACYPREFIX." + guest, guest), "LEGACYPREFIX." + guest)
+        XCTAssertEqual(resolved("LEGACYPREFIX.com.example.*", "com.example.*"), "LEGACYPREFIX." + guest)
+        XCTAssertNil(resolved("OTHER.EXTRA." + guest, guest))
+        XCTAssertNil(resolved("." + guest, guest))
+        XCTAssertNil(resolved("PREFIX.com.other.*", "com.other.*"))
+        XCTAssertNil(resolved("PREFIX.com.*.guest", "com.*.guest"))
+        XCTAssertNil(resolved("PREFIX.com.example.*", "com.example.*", "com.example."))
+        XCTAssertNil(resolved("PREFIX.com.example.*", "com.example.*", "com.example.*"))
+    }
+
     func testExpiredOrIncompleteHostRejected() {
         XCTAssertThrowsError(try BoxSigning.validate(target(profileOffset: -1), now: now)) {
             XCTAssertEqual($0 as? BoxSigningError, .hostProfileExpired)

@@ -124,6 +124,12 @@ struct BoxSigning: Sendable {
             return (data, rank, expiry)
         }.sorted { a, b in a.1 == b.1 ? a.2 > b.2 : a.1 > b.1 }.first
         guard let selected else { throw BoxSigningError.guestProfileUnavailable }
+        let selectedProfile = try reader.details(from: selected.0)
+        guard let expectedApplicationID = Self.exactGuestApplicationIdentifier(
+            profileApplicationID: selectedProfile.applicationIdentifier,
+            profileBundleID: selectedProfile.bundleIdentifier,
+            guestBundleID: guest.bundleIdentifier
+        ) else { throw BoxSigningError.guestProfileUnavailable }
         try Task.checkCancellation()
         guard SealLCConvertGuestExecutable(guest.executableURL) else {
             throw BoxSigningError.guestConversionUnsupported
@@ -154,11 +160,29 @@ struct BoxSigning: Sendable {
               identity.bundleIdentifier == guest.bundleIdentifier,
               identity.teamIdentifier == host.teamIdentifier,
               identity.signerCertificateSHA256.lowercased() == host.certificateSHA256.lowercased(),
-              let signedID = identity.signedAccessIdentity?.applicationIdentifier,
-              !signedID.contains("*"), signedID.hasSuffix("." + guest.bundleIdentifier),
+              identity.applicationIdentifier == selectedProfile.applicationIdentifier,
+              identity.signedAccessIdentity?.applicationIdentifier == expectedApplicationID,
               try Data(contentsOf: guest.bundleURL.appendingPathComponent("embedded.mobileprovision")) == selected.0 else {
             throw BoxSigningError.guestSignatureInvalid
         }
+    }
+
+    /// Preserve the selected profile's App ID prefix, including legacy prefixes.
+    static func exactGuestApplicationIdentifier(profileApplicationID: String?,
+                                                profileBundleID: String?,
+                                                guestBundleID: String) -> String? {
+        guard let appID = profileApplicationID, let pattern = profileBundleID,
+              !pattern.isEmpty, !guestBundleID.isEmpty, !guestBundleID.contains("*"),
+              let separator = appID.firstIndex(of: "."), separator != appID.startIndex,
+              !appID[..<separator].contains("*"),
+              appID[appID.index(after: separator)...] == pattern else { return nil }
+        if pattern.hasSuffix(".*"), pattern.filter({ $0 == "*" }).count == 1 {
+            let prefix = String(pattern.dropLast())
+            guard guestBundleID.hasPrefix(prefix), guestBundleID.count > prefix.count else { return nil }
+        } else if pattern != "*" {
+            guard !pattern.contains("*"), pattern == guestBundleID else { return nil }
+        }
+        return String(appID[...separator]) + guestBundleID
     }
 
     /// Require an exact or supported wildcard application authorization,
@@ -173,8 +197,8 @@ struct BoxSigning: Sendable {
               let expiry = candidate.expirationDate, expiry > now,
               candidate.creationDate.map({ $0 <= now }) != false,
               let pattern = candidate.bundleIdentifier,
-              let appID = candidate.applicationIdentifier,
-              appID.hasSuffix("." + pattern),
+              Self.exactGuestApplicationIdentifier(profileApplicationID: candidate.applicationIdentifier,
+                  profileBundleID: pattern, guestBundleID: guestBundleID) != nil,
               candidate.developerCertificates.contains(where: {
                   $0.sha256Fingerprint.lowercased() == host.certificateSHA256.lowercased()
               }),
