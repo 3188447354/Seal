@@ -10,3 +10,8 @@ integration are modifications by Seal. Product-facing names belong to Seal;
 original LC method names and licensing remain intact. No patching or loading
 code is included. Distributors must comply with the license for the combined
 work and provide corresponding source.
+
+`SealLCCodeSignature.m` adapts the `checkCodeSignature` kernel calls from
+`upstream/LiveContainer/LiveContainer/LCMachOUtils.m` (snapshot f5f62432ea01332bf56550873800e4260f9fd465).
+The caller supplies bounds-checked LC_CODE_SIGNATURE ranges; unsupported
+platforms fail closed. No changes to verification state or process identity.

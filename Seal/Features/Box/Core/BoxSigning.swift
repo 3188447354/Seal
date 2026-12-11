@@ -131,6 +131,13 @@ struct BoxSigning: Sendable {
             useExplicitTargetProfiles: true)
         try Task.checkCancellation()
 
+        // Reuse the upstream checkCodeSignature kernel calls after the real
+        // re-sign, in addition to verifying the bundle's signature and identity.
+        do {
+            _ = try BoxGuestImageInspector.inspect(guest.executableURL, verifySystemSignature: true)
+        } catch {
+            throw BoxSigningError.guestSignatureInvalid
+        }
         let verified = SignatureVerifier.verify(url: guest.bundleURL, deep: true, strict: true)
         let identity = try AppBundleSigningIdentityReader().readMainTarget(bundleURL: guest.bundleURL)
         guard verified.isValid, identity.status == .complete,

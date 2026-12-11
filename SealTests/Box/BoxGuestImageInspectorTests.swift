@@ -39,6 +39,13 @@ final class BoxGuestImageInspectorTests: XCTestCase {
         }
     }
 
+    func testUnsignedImageCannotPassSystemSignatureValidation() throws {
+        try withImage { url in
+            XCTAssertNoThrow(try BoxGuestImageInspector.inspect(url))
+            XCTAssertThrowsError(try BoxGuestImageInspector.inspect(url, verifySystemSignature: true))
+        }
+    }
+
     func testRejectsEncryptedOrInvalidEntry() throws {
         try withImage(encrypted: true) { XCTAssertThrowsError(try BoxGuestImageInspector.inspect($0)) }
         try withImage(badEntry: true) { XCTAssertThrowsError(try BoxGuestImageInspector.inspect($0)) }

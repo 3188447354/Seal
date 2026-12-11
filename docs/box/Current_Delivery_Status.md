@@ -2,6 +2,8 @@
 
 ## 2026-12-10：全新 Box V2 当前状态（以下旧实现记录仅供历史查阅）
 
+增量：直接复用 LiveContainer LCMachOUtils.m 的 checkCodeSignature 中 F_ADDFILESIGS_RETURN / F_CHECK_LV 系统签名验证调用，接到已授权的 SideSign 重签后及扩展端实际接收文件。沿用已有解析器校验 LC_CODE_SIGNATURE 范围，不修改系统验证策略；无签名、拒绝或平台不支持均停止交付。新增无签名拒绝测试，未运行 iOS 编译或真机验证；并未实现原生 Guest 加载，也不等同完整上游 JIT-Less。CI/打包暂停。
+
 增量：暂停新建/克隆/备份等外围开发。默认运行链路接入既有 SideSignAppSigner 的真实标准重签调用：本机同宿主证书私钥、已有目标 Bundle ID 和设备授权 profile、临时工作区、签后资源与身份校验、重新归档、只读 XPC 传输及清理。未申请 App ID、未修改主程序类型或系统校验、未传出私钥。当前保守拒绝嵌套 app/appex/xpc，无目标授权 profile 时明确失败；并非 LiveContainer 无需每 Guest profile 的 JIT-less 转换链，仍不运行普通 IPA。仅试验性独立扩展启动路径调用，单元测试新增 profile 匹配，尚未编译/真机测试。CI 和打包继续暂停。
 
 增量：复用上游 LCContainer.swift 的 makeLCContainerInfoPlist 字段构造，新增 BoxLCContainerMetadata；沿用 Seal 原有 UUID/JSON 索引和目录，默认容器及新建、改名、克隆、备份恢复同步派生 LCContainerInfo.plist。克隆和 ZIP 不继承旧元数据，keychainGroupId 固定 -1（未授权），不启用 App Group 或 IDFV 模拟。保留上游版权和 AGPL-3.0，尚未接入运行时 hooks，新增单测待验证；CI 与打包暂缓。

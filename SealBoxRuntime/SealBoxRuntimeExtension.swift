@@ -70,7 +70,7 @@ final class BoxRuntimeEndpoint: NSObject, BoxLiveProcessRemote {
         let prepared = try? BoxStagedArchive.receive(archive, manifest: decoded, cancelled: { [self] in
             lock.withLock { closed }
         })
-        let inspected = prepared.flatMap { try? BoxGuestImageInspector.inspect($0.executableURL) }
+        let inspected = prepared.flatMap { try? BoxGuestImageInspector.inspect($0.executableURL, verifySystemSignature: true) }
         let names = inspected.map { Array(Set($0.map(\.architecture))).sorted() }
         let graph: [BoxGuestDependencySummary]? = prepared.flatMap { archive in
             inspected.flatMap { images in

@@ -1,4 +1,5 @@
 import Foundation
+import SealLCMetadata
 
 /// Read-only executable inspection in the isolated runtime process.
 /// Does not modify code signatures, map executable pages or invoke entry points.
@@ -17,7 +18,8 @@ enum BoxGuestImageInspector {
         let size: UInt64
     }
 
-    static func inspect(_ url: URL, library: Bool = false) throws -> [BoxGuestImageInfo] {
+    static func inspect(_ url: URL, library: Bool = false,
+                        verifySystemSignature: Bool = false) throws -> [BoxGuestImageInfo] {
         let file = try FileHandle(forReadingFrom: url)
         defer { try? file.close() }
         let size = try file.seekToEnd()
@@ -87,6 +89,7 @@ enum BoxGuestImageInspector {
             var installName: String?
             var runpaths: [String] = []
             var minimumOS: UInt32?
+            var signature: Range?
             for _ in 0..<count {
                 guard pos <= commands.count - 8 else { throw BoxLiveProcessError.archiveRejected }
                 let type = value(commands, pos, 4)
@@ -116,6 +119,13 @@ enum BoxGuestImageInspector {
                     minimumOS = UInt32(value(command, 8, 4))
                 case 0x24, 0x2f, 0x30: // macOS, tvOS, watchOS
                     throw BoxLiveProcessError.archiveRejected
+                case 0x1d: // LC_CODE_SIGNATURE
+                    guard length >= 16, signature == nil else { throw BoxLiveProcessError.archiveRejected }
+                    let offset = value(command, 8, 4)
+                    let size = value(command, 12, 4)
+                    guard offset >= UInt64(32 + bytes), offset <= range.size,
+                          size > 0, size <= range.size - offset else { throw BoxLiveProcessError.archiveRejected }
+                    signature = .init(offset: offset, size: size)
                 case 0x21, 0x2c: // LC_ENCRYPTION_INFO[_64]
                     guard length >= 20, value(command, 16, 4) == 0 else { throw BoxLiveProcessError.archiveRejected }
                 case 0xc, 0x80000018, 0x8000001f, 0x20, 0x80000023:
@@ -144,6 +154,13 @@ enum BoxGuestImageInspector {
             } else {
                 guard let entry,
                       executableRanges.contains(where: { entry >= $0.offset && entry - $0.offset < $0.size }) else {
+                    throw BoxLiveProcessError.archiveRejected
+                }
+            }
+            if verifySystemSignature {
+                guard let signature,
+                      SealLCCheckCodeSignature(file.fileDescriptor, range.offset, range.size,
+                                               signature.offset, signature.size) == 1 else {
                     throw BoxLiveProcessError.archiveRejected
                 }
             }
