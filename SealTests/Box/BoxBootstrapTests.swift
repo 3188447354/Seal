@@ -22,11 +22,36 @@ final class BoxBootstrapTests: XCTestCase {
             try Data([42]).write(to: document)
             _ = try BoxLaunchEnvironment.initialize(appID: app, containerID: container, libraryRoot: root)
             XCTAssertEqual(try Data(contentsOf: document), Data([42]))
-            for path in ["Documents", "Library/Preferences", "Library/Application Support", "Library/Caches", "tmp"] {
+            for path in ["Documents", "Library/Preferences", "Library/Application Support",
+                         "Library/Caches", "Library/Cookies", "SystemData", "tmp"] {
                 var isDirectory = ObjCBool(false)
                 XCTAssertTrue(FileManager.default.fileExists(atPath: directory.appendingPathComponent(path).path, isDirectory: &isDirectory))
                 XCTAssertTrue(isDirectory.boolValue)
             }
+        }
+    }
+
+    func testPreservesCookiesAndSystemDataOnRepeatedInitialization() throws {
+        try withContainer { root, app, container, directory in
+            _ = try BoxLaunchEnvironment.initialize(appID: app, containerID: container, libraryRoot: root)
+            for path in ["Library/Cookies/keep", "SystemData/keep"] {
+                try Data([42]).write(to: directory.appendingPathComponent(path))
+            }
+            _ = try BoxLaunchEnvironment.initialize(appID: app, containerID: container, libraryRoot: root)
+            for path in ["Library/Cookies/keep", "SystemData/keep"] {
+                XCTAssertEqual(try Data(contentsOf: directory.appendingPathComponent(path)), Data([42]))
+            }
+        }
+    }
+
+    func testRejectsSymlinkedSystemDataWithoutTouchingTarget() throws {
+        try withContainer { root, app, container, directory in
+            let outside = root.appendingPathComponent("Outside")
+            try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: false)
+            try FileManager.default.createSymbolicLink(at: directory.appendingPathComponent("SystemData"),
+                                                       withDestinationURL: outside)
+            XCTAssertThrowsError(try BoxLaunchEnvironment.initialize(appID: app, containerID: container, libraryRoot: root))
+            XCTAssertTrue(try FileManager.default.contentsOfDirectory(atPath: outside.path).isEmpty)
         }
     }
 

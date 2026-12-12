@@ -2,6 +2,8 @@
 
 ## 2026-12-10：全新 Box V2 当前状态（以下旧实现记录仅供历史查阅）
 
+2026-12-12：对照固定上游 LCBootstrap.m 的 dirList，默认容器实际初始化增加 Library/Cookies 与 SystemData，保留现有目录、数据和文件保护策略，不迁移或删除数据。新增重复初始化保留数据与拒绝符号链接测试，尚未执行 Apple SDK 编译。仅为原生环境目录布局对齐，不改变进程 HOME、系统 Bundle 身份、系统沙盒或 Guest 加载行为；CI/IPA 打包暂停。
+
 2026-12-12：完善现有授权重签交付校验，记录 Seal 主程序实际签名的钥匙串访问组（包括默认 App ID），签后读取 Guest 实际访问组，拒绝共享宿主访问组、通配符或未知宿主访问身份，不把 profile 授权模板视为实际访问组。新增 XCTest，未运行 Apple SDK 编译或真机测试。仅为签名链凭据隔离保障，不代表运行时隔离或 Guest 启动完成。CI/打包暂停。
 
 2026-12-11：修复现有 BoxSceneHost 生命周期：已认证远程 XPC 断开或失效时同步清除 EXHostViewController configuration、释放连接，终止当前 mount；防止终止后的迟到激活回调或重复断开报告恢复该界面。保留原有身份/PID 验证，不启用普通 Guest 执行、未接入生产远程 Scene。Apple SDK 编译与真机生命周期测试待验证，CI/打包继续暂停。

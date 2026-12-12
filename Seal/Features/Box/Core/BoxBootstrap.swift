@@ -55,10 +55,13 @@ struct BoxLaunchEnvironment: Equatable, Sendable {
         try checkedDirectory(root)
         let library = root.appendingPathComponent("Library", isDirectory: true)
         try checkedDirectory(library, create: true)
-        for name in ["Preferences", "Application Support", "Caches"] {
+        // Match the ordinary data-directory layout in the pinned upstream
+        // LiveContainer/LCBootstrap.m (dirList), without its runtime hooks.
+        // Keep the original Seal directories and all existing contents.
+        for name in ["Preferences", "Application Support", "Caches", "Cookies"] {
             try checkedDirectory(library.appendingPathComponent(name, isDirectory: true), create: true)
         }
-        for name in ["Documents", "tmp"] {
+        for name in ["Documents", "tmp", "SystemData"] {
             try checkedDirectory(root.appendingPathComponent(name, isDirectory: true), create: true)
         }
         return Self(appID: appID, containerID: containerID, root: root)
