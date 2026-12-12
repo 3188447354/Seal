@@ -13,6 +13,7 @@ struct BoxHostSigningIdentity: Equatable, Sendable {
     let usesDistributionCertificate: Bool
     var certificateSerialNumber: String? = nil
     var matchingLocalCertificate: Bool? = nil
+    var protectedKeychainGroups: Set<String> = []
 }
 
 enum BoxSigningError: LocalizedError, Equatable {
@@ -161,10 +162,24 @@ struct BoxSigning: Sendable {
               identity.teamIdentifier == host.teamIdentifier,
               identity.signerCertificateSHA256.lowercased() == host.certificateSHA256.lowercased(),
               identity.applicationIdentifier == selectedProfile.applicationIdentifier,
-              identity.signedAccessIdentity?.applicationIdentifier == expectedApplicationID,
+              let access = identity.signedAccessIdentity,
+              access.applicationIdentifier == expectedApplicationID,
+              Self.hasDisjointKeychainAccess(hostGroups: host.protectedKeychainGroups,
+                  guestApplicationID: access.applicationIdentifier, guestGroups: access.keychainAccessGroups),
               try Data(contentsOf: guest.bundleURL.appendingPathComponent("embedded.mobileprovision")) == selected.0 else {
             throw BoxSigningError.guestSignatureInvalid
         }
+    }
+
+    /// The effective signed access groups, not the profile's allowed templates,
+    /// determine which keychain items an application may access.
+    static func hasDisjointKeychainAccess(hostGroups: Set<String>,
+                                          guestApplicationID: String,
+                                          guestGroups: [String]?) -> Bool {
+        let groups = Set((guestGroups ?? []) + [guestApplicationID])
+        let concrete: (String) -> Bool = { !$0.isEmpty && !$0.contains("*") }
+        return !hostGroups.isEmpty && hostGroups.allSatisfy(concrete)
+            && groups.allSatisfy(concrete) && hostGroups.isDisjoint(with: groups)
     }
 
     /// Preserve the selected profile's App ID prefix, including legacy prefixes.
@@ -239,9 +254,10 @@ struct BoxSigning: Sendable {
               }),
               let certificateExpiry = target.signerCertificateExpirationDate,
               let distribution = target.signerUsesDistributionCertificate,
-              let signedAppID = target.signedAccessIdentity?.applicationIdentifier else {
+              let access = target.signedAccessIdentity else {
             throw BoxSigningError.hostIdentityUnavailable
         }
+        let signedAppID = access.applicationIdentifier
         guard target.profileExpirationDate > now else { throw BoxSigningError.hostProfileExpired }
         guard certificateExpiry > now else { throw BoxSigningError.hostCertificateExpired }
         // Match the actual signed application identifier to the profile, not
@@ -264,6 +280,7 @@ struct BoxSigning: Sendable {
                                       certificateSHA256: target.signerCertificateSHA256.lowercased(),
                                       expiresAt: min(target.profileExpirationDate, certificateExpiry),
                                       usesDistributionCertificate: distribution,
-                                      certificateSerialNumber: target.signerSerialNumber)
+                                      certificateSerialNumber: target.signerSerialNumber,
+                                      protectedKeychainGroups: Set((access.keychainAccessGroups ?? []) + [signedAppID]))
     }
 }

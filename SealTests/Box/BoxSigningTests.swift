@@ -27,6 +27,7 @@ final class BoxSigningTests: XCTestCase {
             XCTAssertEqual(result.expiresAt, now.addingTimeInterval(3600))
             XCTAssertEqual(result.certificateSerialNumber, "1234")
             XCTAssertNil(result.matchingLocalCertificate)
+            XCTAssertEqual(result.protectedKeychainGroups, ["TEAM123456.com.example.seal"])
         }
     }
 
@@ -74,6 +75,23 @@ final class BoxSigningTests: XCTestCase {
         XCTAssertNil(resolved("PREFIX.com.*.guest", "com.*.guest"))
         XCTAssertNil(resolved("PREFIX.com.example.*", "com.example.*", "com.example."))
         XCTAssertNil(resolved("PREFIX.com.example.*", "com.example.*", "com.example.*"))
+    }
+
+    func testGuestCannotShareHostKeychainAccess() {
+        let host: Set<String> = ["TEAM123456.com.example.seal", "TEAM123456.shared"]
+        let guest = "TEAM123456.com.example.guest"
+        XCTAssertTrue(BoxSigning.hasDisjointKeychainAccess(hostGroups: host,
+            guestApplicationID: guest, guestGroups: nil))
+        XCTAssertFalse(BoxSigning.hasDisjointKeychainAccess(hostGroups: host,
+            guestApplicationID: guest, guestGroups: ["TEAM123456.shared"]))
+        XCTAssertFalse(BoxSigning.hasDisjointKeychainAccess(hostGroups: host,
+            guestApplicationID: "TEAM123456.com.example.seal", guestGroups: nil))
+        XCTAssertFalse(BoxSigning.hasDisjointKeychainAccess(hostGroups: host,
+            guestApplicationID: guest, guestGroups: ["TEAM123456.*"]))
+        XCTAssertFalse(BoxSigning.hasDisjointKeychainAccess(hostGroups: [],
+            guestApplicationID: guest, guestGroups: nil))
+        XCTAssertFalse(BoxSigning.hasDisjointKeychainAccess(hostGroups: ["TEAM123456.*"],
+            guestApplicationID: guest, guestGroups: nil))
     }
 
     func testExpiredOrIncompleteHostRejected() {
