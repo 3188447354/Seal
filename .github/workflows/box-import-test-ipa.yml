@@ -158,3 +158,5 @@ jobs:
             build/box-import-test/*.ipa.sha256
             build/Seal-Info.plist
           retention-days: 14
+
+# Rebuild after synchronous directory enumeration compile fix.
