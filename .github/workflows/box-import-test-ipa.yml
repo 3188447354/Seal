@@ -1,4 +1,4 @@
-name: Seal Box authorized import UI test IPA
+name: Seal Box authorized test IPA (2026-12-13)
 
 on:
   push:
