@@ -6,9 +6,16 @@ final class DrawerHeightTests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing-empty", "--ui-testing-agreement-accepted"]
         app.launch()
-        let settings = app.buttons["root-tab-settings"]
-        XCTAssertTrue(settings.waitForExistence(timeout: 15))
+        // Native TabView exposes its localized tab title on recent iOS versions.
+        let identifiedSettings = app.buttons["root-tab-settings"]
+        let settings = identifiedSettings.waitForExistence(timeout: 2)
+            ? identifiedSettings : app.tabBars.buttons["我的"]
+        guard settings.waitForExistence(timeout: 15) else {
+            XCTFail("无法找到我的 Tab")
+            return
+        }
         settings.tap()
+        XCTAssertTrue(app.navigationBars["我的"].waitForExistence(timeout: 5))
         let appearance = app.staticTexts["外观与主题"].firstMatch
         XCTAssertTrue(appearance.waitForExistence(timeout: 5))
         for _ in 0..<3 where !appearance.isHittable { app.swipeUp() }
