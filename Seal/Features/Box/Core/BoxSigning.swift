@@ -96,24 +96,7 @@ struct BoxSigning: Sendable {
         guard let material = try await localMaterial(host, vault: vault, now: now) else {
             throw BoxSigningError.localMaterialUnavailable
         }
-        let fm = FileManager.default
-        let keys: [URLResourceKey] = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
-        var scanError: Error?
-        guard let enumerator = fm.enumerator(at: guest.bundleURL, includingPropertiesForKeys: keys,
-            options: [], errorHandler: { _, error in scanError = error; return false }) else {
-            throw BoxSigningError.guestSignatureInvalid
-        }
-        for case let url as URL in enumerator {
-            try Task.checkCancellation()
-            let values = try url.resourceValues(forKeys: Set(keys))
-            guard values.isSymbolicLink == false, values.isDirectory == true || values.isRegularFile == true else {
-                throw BoxSigningError.guestSignatureInvalid
-            }
-            if values.isDirectory == true, ["app", "appex", "xpc"].contains(url.pathExtension.lowercased()) {
-                throw BoxSigningError.unsupportedNestedTargets
-            }
-        }
-        if let scanError { throw scanError }
+        try Self.validateGuestTree(guest.bundleURL)
 
         let reader = ProvisioningProfileReader()
         let installedProfile = try reader.details(from: hostProfileData)
@@ -169,6 +152,27 @@ struct BoxSigning: Sendable {
               try Data(contentsOf: guest.bundleURL.appendingPathComponent("embedded.mobileprovision")) == selected.0 else {
             throw BoxSigningError.guestSignatureInvalid
         }
+    }
+
+    private static func validateGuestTree(_ bundleURL: URL) throws {
+        let fm = FileManager.default
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
+        var scanError: Error?
+        guard let enumerator = fm.enumerator(at: bundleURL, includingPropertiesForKeys: keys,
+            options: [], errorHandler: { _, error in scanError = error; return false }) else {
+            throw BoxSigningError.guestSignatureInvalid
+        }
+        for case let url as URL in enumerator {
+            try Task.checkCancellation()
+            let values = try url.resourceValues(forKeys: Set(keys))
+            guard values.isSymbolicLink == false, values.isDirectory == true || values.isRegularFile == true else {
+                throw BoxSigningError.guestSignatureInvalid
+            }
+            if values.isDirectory == true, ["app", "appex", "xpc"].contains(url.pathExtension.lowercased()) {
+                throw BoxSigningError.unsupportedNestedTargets
+            }
+        }
+        if let scanError { throw scanError }
     }
 
     /// The effective signed access groups, not the profile's allowed templates,
