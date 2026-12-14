@@ -171,7 +171,7 @@ struct BoxSigning: Sendable {
         do {
             _ = try BoxGuestImageInspector.inspect(guest.executableURL,
                                                    verifySystemSignature: true, convertedExecutable: true)
-            let parser = try MachOParser(url: guest.executableURL)
+            let parser = try CodeSignKit.MachOParser(url: guest.executableURL)
             guard parser.bundleIdentifier() == hostBundleIdentifier,
                   parser.teamID() == host.teamIdentifier,
                   Self.hasEmptyEntitlements(parser) else {
@@ -187,7 +187,7 @@ struct BoxSigning: Sendable {
         return flags
     }
 
-    private static func hasEmptyEntitlements(_ parser: MachOParser) -> Bool {
+    private static func hasEmptyEntitlements(_ parser: CodeSignKit.MachOParser) -> Bool {
         guard let entitlements = try? parser.entitlements() else { return true }
         let trimmed = entitlements.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return true }
