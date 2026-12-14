@@ -63,10 +63,12 @@ final class BoxGuestPipelineTests: XCTestCase {
         try FileManager.default.createDirectory(at: guest, withIntermediateDirectories: true)
 
         let library = BoxImportLibrary(root: root)
-        XCTAssertEqual(try await library.list().map(\.id), [record.id])
+        let listed = try await library.list()
+        XCTAssertEqual(listed.map(\.id), [record.id])
         try await library.deleteApp(record.id)
         XCTAssertFalse(FileManager.default.fileExists(atPath: app.path))
-        XCTAssertTrue(try await library.list().isEmpty)
+        let afterDelete = try await library.list()
+        XCTAssertTrue(afterDelete.isEmpty)
         // Deleting again is a damaged-record error, not a silent success.
         do {
             try await library.deleteApp(record.id)

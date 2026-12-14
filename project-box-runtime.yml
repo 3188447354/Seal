@@ -40,3 +40,8 @@ targets:
         SKIP_INSTALL: YES
         ENABLE_DEBUG_DYLIB: NO
         INFOPLIST_KEY_CFBundleDisplayName: Seal Box Runtime
+        # Swift 6.2.4 frontend crashes in ClosureLifetimeFixup on
+        # SealBoxRuntimeExtension.prepareArchive under -O (CI 2026-12-14).
+        # This is a compile-only experimental target slated for replacement
+        # by the phase-2 LiveProcess design; build it unoptimized.
+        SWIFT_OPTIMIZATION_LEVEL: "-Onone"
