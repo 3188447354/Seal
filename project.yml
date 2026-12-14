@@ -440,6 +440,13 @@ targets:
         CLANG_ENABLE_OBJC_ARC: YES
         TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_FILE: NO
+        # 私有类分类（FBSSceneParameters/DOCConfiguration）产生硬类引用，
+        # 链接期符号不在公开 SDK 里；与上游 LiveContainer 一致用 -U 放行，
+        # 运行时由系统框架提供。LSApplicationWorkspace 同理。
+        OTHER_LDFLAGS:
+          - "-Wl,-U,_OBJC_CLASS_$_FBSSceneParameters"
+          - "-Wl,-U,_OBJC_CLASS_$_LSApplicationWorkspace"
+          - "-Wl,-U,_OBJC_CLASS_$_DOCConfiguration"
   SealTests:
     type: bundle.unit-test
     platform: iOS
