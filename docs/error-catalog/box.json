@@ -1,0 +1,216 @@
+{
+  "entries": [
+    {
+      "code": "SEAL-BOX-501",
+      "kind": "failure",
+      "confidence": "conditional",
+      "summary": "Box 启动准备时，本机没有与 Seal 本体签名证书一致的证书及私钥，无法用宿主证书重签客应用。",
+      "notEvidenceOf": [
+        "不能据此认定客 IPA 损坏。",
+        "不能据此认定 Seal 本体签名无效。"
+      ],
+      "actions": [
+        {
+          "title": "先在 Seal 里登录或导入与 Seal 本体相同的证书"
+        },
+        {
+          "title": "确认证书未过期后重试启动"
+        }
+      ],
+      "source": [
+        "Seal/Features/Box/Core/BoxSigning.swift:signGuestBundle"
+      ]
+    },
+    {
+      "code": "SEAL-BOX-502",
+      "kind": "failure",
+      "confidence": "conditional",
+      "summary": "客应用主程序不是受支持的未加密 iOS 真机可执行文件，或 Mach-O 布局不支持转换，无法在 Box 中启动。",
+      "notEvidenceOf": [
+        "不能据此认定 Apple ID 或签名证书有问题。",
+        "不能据此认定容器数据损坏。"
+      ],
+      "actions": [
+        {
+          "title": "确认 IPA 未加密且为 iOS 真机包"
+        },
+        {
+          "title": "从原来源重新获取 IPA 后重新导入"
+        }
+      ],
+      "source": [
+        "Seal/Features/Box/Core/BoxSigning.swift:signGuestBundle",
+        "Seal/Features/Box/Core/BoxGuestPrepare.swift:inspectExecutable"
+      ]
+    },
+    {
+      "code": "SEAL-BOX-503",
+      "kind": "failure",
+      "confidence": "conditional",
+      "summary": "客应用已准备完成，但系统未接受重新拉起 Seal 进入客应用的启动请求，应用没有启动。",
+      "notEvidenceOf": [
+        "不能据此认定客应用签名失败。",
+        "不能据此认定容器数据丢失。"
+      ],
+      "actions": [
+        {
+          "title": "重试启动"
+        },
+        {
+          "title": "仍失败时重启 Seal 后再试"
+        }
+      ],
+      "source": [
+        "Seal/Features/Box/Core/BoxRuntime.swift:attempt"
+      ]
+    },
+    {
+      "code": "SEAL-BOX-504",
+      "kind": "failure",
+      "confidence": "conditional",
+      "summary": "客应用重签后内核签名校验或签名身份（宿主标识、团队、空 entitlements）验证失败，未启动。",
+      "notEvidenceOf": [
+        "不能据此认定原始 IPA 已被修改。",
+        "不能据此认定容器数据损坏。"
+      ],
+      "actions": [
+        {
+          "title": "重试启动"
+        },
+        {
+          "title": "仍失败时删除后重新导入该应用"
+        }
+      ],
+      "source": [
+        "Seal/Features/Box/Core/BoxSigning.swift:signGuestBundle"
+      ]
+    },
+    {
+      "code": "SEAL-BOX-505",
+      "kind": "failure",
+      "confidence": "conditional",
+      "summary": "无法确认当前 Seal 本体的签名身份，Box 无法确定客应用应使用的宿主身份。",
+      "notEvidenceOf": [
+        "不能据此认定客 IPA 有问题。"
+      ],
+      "actions": [
+        {
+          "title": "检查 Seal 的安装签名"
+        },
+        {
+          "title": "必要时重新签名安装 Seal 后再启动应用"
+        }
+      ],
+      "source": [
+        "Seal/Features/Box/Core/BoxSigning.swift:inspectInstalledHost"
+      ]
+    },
+    {
+      "code": "SEAL-BOX-506",
+      "kind": "failure",
+      "confidence": "conditional",
+      "summary": "Seal 主程序的签名完整性检查未通过，Box 停止启动客应用。",
+      "notEvidenceOf": [
+        "不能据此认定客 IPA 有问题。"
+      ],
+      "actions": [
+        {
+          "title": "重新签名安装 Seal 后再启动应用"
+        }
+      ],
+      "source": [
+        "Seal/Features/Box/Core/BoxSigning.swift:inspectInstalledHost"
+      ]
+    },
+    {
+      "code": "SEAL-BOX-507",
+      "kind": "failure",
+      "confidence": "conditional",
+      "summary": "Seal 的已签名应用标识与描述文件授权不一致，Box 停止启动客应用。",
+      "notEvidenceOf": [
+        "不能据此认定客 IPA 有问题。"
+      ],
+      "actions": [
+        {
+          "title": "重新签名安装 Seal 后再启动应用"
+        }
+      ],
+      "source": [
+        "Seal/Features/Box/Core/BoxSigning.swift:validate"
+      ]
+    },
+    {
+      "code": "SEAL-BOX-508",
+      "kind": "failure",
+      "confidence": "conditional",
+      "summary": "Seal 的描述文件已过期，Box 停止启动客应用。",
+      "notEvidenceOf": [
+        "不能据此认定客应用或容器数据损坏。"
+      ],
+      "actions": [
+        {
+          "title": "先续签 Seal 本体，再启动应用"
+        }
+      ],
+      "source": [
+        "Seal/Features/Box/Core/BoxSigning.swift:validate"
+      ]
+    },
+    {
+      "code": "SEAL-BOX-509",
+      "kind": "failure",
+      "confidence": "conditional",
+      "summary": "Seal 的签名证书已过期，Box 停止启动客应用。",
+      "notEvidenceOf": [
+        "不能据此认定客应用或容器数据损坏。"
+      ],
+      "actions": [
+        {
+          "title": "先续签 Seal 本体，再启动应用"
+        }
+      ],
+      "source": [
+        "Seal/Features/Box/Core/BoxSigning.swift:validate"
+      ]
+    },
+    {
+      "code": "SEAL-BOX-510",
+      "kind": "failure",
+      "confidence": "conditional",
+      "summary": "Box 客应用准备失败：IPA 中未找到唯一主应用、应用信息无效、Bundle ID 与导入记录不一致，或已有应用正在准备启动。",
+      "notEvidenceOf": [
+        "不能据此认定签名证书或描述文件有问题。"
+      ],
+      "actions": [
+        {
+          "title": "确认 IPA 完整，必要时重新导入"
+        },
+        {
+          "title": "已有启动准备进行中时等它完成后再试"
+        }
+      ],
+      "source": [
+        "Seal/Features/Box/Core/BoxGuestPrepare.swift:prepare",
+        "Seal/Features/Box/Core/BoxRuntime.swift:attempt"
+      ]
+    },
+    {
+      "code": "SEAL-BOX-511",
+      "kind": "failure",
+      "confidence": "conditional",
+      "summary": "该应用的容器过多，1…127 的钥匙串隔离组已占满，活动容器分不到隔离组；为避免客应用落入 Seal 自身凭据的 bare 组，启动被明确拒绝。",
+      "notEvidenceOf": [
+        "不能据此认定容器数据损坏。",
+        "不能据此认定客 IPA 有问题。"
+      ],
+      "actions": [
+        {
+          "title": "删掉不用的容器后再试"
+        }
+      ],
+      "source": [
+        "Seal/Features/Box/Core/BoxContainerStore.swift:synchronizeLCMetadata"
+      ]
+    }
+  ]
+}

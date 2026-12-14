@@ -5,6 +5,9 @@ struct BoxContainerEntry: Codable, Equatable, Sendable {
     let id: UUID
     var name: String
     let createdAt: Date
+    /// Assigned keychain group suffix (1...127); nil in records written
+    /// before allocation existed, filled in by synchronizeLCMetadata.
+    var keychainGroupId: Int? = nil
 }
 
 struct BoxContainerIndex: Codable, Equatable, Sendable {
@@ -19,8 +22,19 @@ struct BoxContainerOperationResult: Sendable {
 
 enum BoxContainerError: LocalizedError {
     case invalidIndex, invalidName, invalidOperation, unsafeData, invalidBackup, insufficientSpace
+    case keychainGroupUnavailable
+
+    var code: String? {
+        switch self {
+        case .keychainGroupUnavailable: "SEAL-BOX-511"
+        default: nil
+        }
+    }
+
     var errorDescription: String? {
         switch self {
+        case .keychainGroupUnavailable:
+            return "容器过多，已没有可用的钥匙串隔离组，无法启动。请删掉不用的容器后再试。（SEAL-BOX-511）"
         case .invalidIndex: "容器记录不完整，已停止操作并保留数据。"
         case .invalidName: "请输入 1–64 个字符的有效容器名称。"
         case .invalidOperation: "容器不存在、不是当前容器，或不能删除最后一个容器。"
@@ -80,13 +94,95 @@ struct BoxContainerStore {
         try JSONEncoder().encode(index).write(to: indexURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 
+    /// Keychain group suffixes the host entitlements declare for Guests:
+    /// 1...127. Suffix 0 is not declared, and the bare group
+    /// (com.mjorb.seal.box.shared, written as -1) is Seal's own credential
+    /// group, so a Guest container must never be assigned 0 or -1.
+    static let keychainGroupRange = 1...127
+
+    /// Assign a group to every entry that lacks a valid, unique one
+    /// (missing, -1, 0, out of range, or duplicated within this app).
+    /// The starting point is hashed from the container UUID so different
+    /// apps spread across the range instead of all landing on the same
+    /// group, then probes forward avoiding groups used by this app.
+    /// Deterministic: the same index always allocates the same groups,
+    /// which keeps recovery and tests reproducible. Entries that cannot
+    /// be assigned (range exhausted) keep nil; callers on the launch path
+    /// must treat that as an error, never as the bare group.
+    /// Returns whether any entry changed.
+    @discardableResult
+    static func assignKeychainGroups(to entries: inout [BoxContainerEntry]) -> Bool {
+        var used = Set<Int>()
+        var changed = false
+        // First pass: keep the first holder of each valid group.
+        for index in entries.indices {
+            guard let group = entries[index].keychainGroupId,
+                  keychainGroupRange.contains(group), !used.contains(group) else { continue }
+            used.insert(group)
+        }
+        for index in entries.indices {
+            if let group = entries[index].keychainGroupId,
+               keychainGroupRange.contains(group),
+               entries.firstIndex(where: { $0.keychainGroupId == group }) == index {
+                continue
+            }
+            var assigned: Int?
+            let start = keychainGroupRange.lowerBound
+                + Int(Self.groupSeed(entries[index].id) % UInt64(keychainGroupRange.count))
+            for offset in 0..<keychainGroupRange.count {
+                let candidate = keychainGroupRange.lowerBound
+                    + (start - keychainGroupRange.lowerBound + offset) % keychainGroupRange.count
+                if !used.contains(candidate) { assigned = candidate; break }
+            }
+            if entries[index].keychainGroupId != assigned {
+                entries[index].keychainGroupId = assigned
+                changed = true
+            }
+            if let assigned { used.insert(assigned) }
+        }
+        return changed
+    }
+
+    private static func groupSeed(_ id: UUID) -> UInt64 {
+        // FNV-1a over the UUID bytes; stable across launches and devices.
+        let bytes = id.uuid
+        let raw: [UInt8] = [bytes.0, bytes.1, bytes.2, bytes.3, bytes.4, bytes.5, bytes.6, bytes.7,
+                            bytes.8, bytes.9, bytes.10, bytes.11, bytes.12, bytes.13, bytes.14, bytes.15]
+        return raw.reduce(UInt64(0xcbf29ce484222325)) { ($0 ^ UInt64($1)) &* 0x100000001b3 }
+    }
+
     /// Rebuild the LC metadata from authoritative records, including after
     /// interruption between an index commit and its derived metadata write.
-    func synchronizeLCMetadata(_ index: BoxContainerIndex) throws {
-        for entry in index.entries {
-            try BoxLCContainerMetadata.write(directory: path(entry.id), name: entry.name,
-                                             appIdentifier: record.bundleIdentifier)
+    /// Missing/invalid keychain groups are allocated and persisted first.
+    /// When `activeContainerID` is given (launch path), that container must
+    /// end up with a group in 1...127: if none is available this throws
+    /// SEAL-BOX-511 and never writes -1/0 into the active container's
+    /// plist, so a Guest can never fall back to Seal's own bare group.
+    func synchronizeLCMetadata(_ index: BoxContainerIndex,
+                               activeContainerID: UUID? = nil) throws {
+        var updated = index
+        if Self.assignKeychainGroups(to: &updated.entries) {
+            try save(updated)
         }
+        var activeUnassigned = false
+        for entry in updated.entries {
+            if let group = entry.keychainGroupId, Self.keychainGroupRange.contains(group) {
+                try BoxLCContainerMetadata.write(directory: path(entry.id), name: entry.name,
+                                                 appIdentifier: record.bundleIdentifier,
+                                                 keychainGroupId: group)
+            } else if entry.id == updated.activeID {
+                // Never write -1/0 into the active container's plist, even
+                // on non-launch paths; only the launch path throws for it.
+                activeUnassigned = entry.id == activeContainerID
+            } else {
+                // Non-active containers may carry the -1 unassigned sentinel;
+                // they are allocated before any launch that activates them.
+                try BoxLCContainerMetadata.write(directory: path(entry.id), name: entry.name,
+                                                 appIdentifier: record.bundleIdentifier,
+                                                 keychainGroupId: -1)
+            }
+        }
+        if activeUnassigned { throw BoxContainerError.keychainGroupUnavailable }
     }
 
     static func normalizedName(_ text: String) throws -> String {
@@ -152,7 +248,17 @@ struct BoxContainerStore {
 
     private func add(_ index: inout BoxContainerIndex, name: String, populate: (URL) throws -> Void) throws {
         guard index.entries.count < 512 else { throw BoxContainerError.invalidOperation }
-        let entry = BoxContainerEntry(id: UUID(), name: try Self.normalizedName(name), createdAt: Date())
+        var entry = BoxContainerEntry(id: UUID(), name: try Self.normalizedName(name), createdAt: Date())
+        // Allocate the keychain group up front (new, cloned and restored
+        // containers alike) so the metadata written below already carries
+        // it and the persisted entry matches. No group left: fail clearly
+        // instead of ever using Seal's bare group.
+        var probe = index.entries + [entry]
+        Self.assignKeychainGroups(to: &probe)
+        guard let group = probe.last?.keychainGroupId else {
+            throw BoxContainerError.keychainGroupUnavailable
+        }
+        entry.keychainGroupId = group
         let pending = base.appendingPathComponent(".pending-" + entry.id.uuidString, isDirectory: true)
         let final = path(entry.id)
         try fm.createDirectory(at: pending, withIntermediateDirectories: false)
@@ -164,7 +270,8 @@ struct BoxContainerStore {
         try CompleteFileProtector().protect(pending)
         try populate(pending)
         try BoxLCContainerMetadata.write(directory: pending, name: entry.name,
-                                         appIdentifier: record.bundleIdentifier)
+                                         appIdentifier: record.bundleIdentifier,
+                                         keychainGroupId: group)
         try Task.checkCancellation()
         try fm.moveItem(at: pending, to: final)
         published = true

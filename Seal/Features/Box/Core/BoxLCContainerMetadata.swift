@@ -26,15 +26,18 @@ enum BoxLCContainerMetadata {
         return try PropertyListSerialization.data(fromPropertyList: infoDict, format: .binary, options: 0)
     }
 
-    static func write(directory: URL, name: String, appIdentifier: String) throws {
+    static func write(directory: URL, name: String, appIdentifier: String,
+                      keychainGroupId: Int) throws {
         let values = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
         guard values.isDirectory == true, values.isSymbolicLink == false else {
             throw BoxContainerError.unsafeData
         }
         let url = directory.appendingPathComponent(filename)
         // The catalog is authoritative. Never trust privilege fields from a
-        // restored archive. -1 means that no authorized group has been assigned.
-        let data = try makeLCContainerInfoPlist(name: name, appIdentifier: appIdentifier)
+        // restored archive. The group id comes from the container index
+        // allocation; -1 means no group could be assigned (base group).
+        let data = try makeLCContainerInfoPlist(name: name, appIdentifier: appIdentifier,
+                                                keychainGroupId: keychainGroupId)
         if try FileManager.default.contentsOfDirectory(atPath: directory.path).contains(filename) {
             let existing = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
             guard existing.isRegularFile == true, existing.isSymbolicLink == false,

@@ -20,7 +20,8 @@ FAT_HEADERS = {
     b"\xbe\xba\xfe\xca": ("<", False),
     b"\xbf\xba\xfe\xca": ("<", True),
 }
-REQUIRED = {"Seal", "PlugIns/SealTunnel.appex/SealTunnel", "PlugIns/SealLiveActivity.appex/SealLiveActivity"}
+REQUIRED = {"Seal", "PlugIns/SealTunnel.appex/SealTunnel", "PlugIns/SealLiveActivity.appex/SealLiveActivity",
+            "Frameworks/TweakLoader.dylib"}
 APP_PREFIX = "Payload/Seal.app/"
 SOURCE_PATH = re.compile(rb"(?:/Users/|/home/|/private/var/folders/)[^\x00\r\n]{1,512}?\.(?:swift|cpp|mm|rs|m|c|h)\x00")
 

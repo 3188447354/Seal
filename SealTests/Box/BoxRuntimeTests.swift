@@ -4,46 +4,53 @@ import XCTest
 
 final class BoxRuntimeTests: XCTestCase {
     @MainActor
-    func testPreparedGuestIsBlockedNotRunning() async {
+    func testPreparedGuestLaunchAcceptedIsRunning() async throws {
         let runtime = BoxRuntime()
         let appID = UUID()
-        let result = BoxBootstrapResult(
-            architectures: ["arm64"],
-            hostIdentity: BoxHostSigningIdentity(teamIdentifier: "TEAM123456",
-                certificateSHA256: String(repeating: "a", count: 64),
-                expiresAt: Date.distantFuture, usesDistributionCertificate: false),
-            environment: BoxLaunchEnvironment(appID: appID, containerID: UUID(),
-                                              root: URL(fileURLWithPath: "/fixture"))
-        )
+        let ticket = BoxLaunchTicket(appID: appID, containerID: UUID())
+        try await runtime.attempt(appID: appID, prepare: {
+            XCTAssertEqual(runtime.phase, .preparing(appID, .preparingGuest))
+            return ticket
+        }, launch: { launched in
+            XCTAssertEqual(launched, ticket)
+            XCTAssertEqual(runtime.phase, .preparing(appID, .launchingGuest))
+            return true
+        })
+        XCTAssertEqual(runtime.phase, .running(appID))
+    }
+
+    @MainActor
+    func testLaunchRefusedFailsWithLaunchRequestFailed() async {
+        let runtime = BoxRuntime()
+        let appID = UUID()
         do {
-            try await runtime.attempt(appID: appID) { report in
-                report(.initializingContainer)
-                XCTAssertEqual(runtime.phase, .preparing(appID, .initializingContainer))
-                return result
-            }
-            XCTFail("A successful preflight must not be reported as a launch")
+            try await runtime.attempt(appID: appID, prepare: {
+                BoxLaunchTicket(appID: appID, containerID: UUID())
+            }, launch: { _ in false })
+            XCTFail("A refused launch request must not be reported as running")
         } catch {
-            XCTAssertEqual(error as? BoxRuntimeError, .engineUnavailable(result.statusMessage))
-            XCTAssertEqual(runtime.phase, .blocked(appID, result.statusMessage))
+            XCTAssertEqual(error as? BoxRuntimeError, .launchRequestFailed)
+            XCTAssertEqual((error as? BoxRuntimeError)?.code, "SEAL-BOX-503")
+            XCTAssertEqual(runtime.phase,
+                           .failed(appID, BoxRuntimeError.launchRequestFailed.localizedDescription))
         }
     }
 
     @MainActor
-    func testCancelledAttemptIsNotRunningAndCanRetry() async {
+    func testCancelledAttemptIsNotRunningAndCanRetry() async throws {
         let runtime = BoxRuntime()
         let appID = UUID()
         do {
-            try await runtime.attempt(appID: appID) { _ in throw CancellationError() }
+            try await runtime.attempt(appID: appID, prepare: { throw CancellationError() },
+                                      launch: { _ in true })
             XCTFail("Expected cancellation")
         } catch is CancellationError {
             XCTAssertEqual(runtime.phase, .cancelled(appID))
         } catch { XCTFail("Unexpected error: " + error.localizedDescription) }
 
-        do {
-            try await runtime.attempt(appID: appID) { _ in throw BoxBootstrapError.unsafeContainer }
-            XCTFail("Expected invalid container")
-        } catch {
-            XCTAssertEqual(runtime.phase, .failed(appID, BoxBootstrapError.unsafeContainer.localizedDescription))
-        }
+        try await runtime.attempt(appID: appID, prepare: {
+            BoxLaunchTicket(appID: appID, containerID: UUID())
+        }, launch: { _ in true })
+        XCTAssertEqual(runtime.phase, .running(appID))
     }
 }

@@ -55,6 +55,14 @@ for library in libCoreADI.so libstoreservicescore.so; do
     exit 1
   fi
 done
+# Box 一期客运行时注入库（2026-12-14）：`TweakLoader.dylib` 必须随包嵌入
+# `Seal.app/Frameworks/`，客应用靠它注入运行时钩子；缺了 Box 整体起不来，
+# 而且这种缺失不编译失败、只在真机点开客应用时才暴露 ⇒ 在这里正面要求存在。
+# ⚠️ 这不放宽下面对实验性 BoxProbe framework 的拒绝：放行的只有这一条确切路径。
+if ! grep -Fxq "Payload/Seal.app/Frameworks/TweakLoader.dylib" <<<"$entries"; then
+  echo "::error::Required TweakLoader library is missing from IPA: Frameworks/TweakLoader.dylib" >&2
+  exit 1
+fi
 # 嵌入式扩展：**白名单**，不是「一律不许」。
 #
 # Seal 必须包含配对码 Live Activity 与企业版专用的 SealTunnel Packet Tunnel。
@@ -158,4 +166,4 @@ mkdir -p "$repo_root/build"
 unzip -p "$ipa" Payload/Seal.app/Info.plist > "$repo_root/build/Seal-Info.plist"
 plutil -lint "$repo_root/build/Seal-Info.plist"
 
-echo "Unsigned IPA verification passed (SealLiveActivity and SealTunnel only)."
+echo "Unsigned IPA verification passed (SealLiveActivity, SealTunnel, TweakLoader.dylib only)."

@@ -47,6 +47,24 @@ struct BoxLibraryHomeView: View {
                     } catch { notice = message(for: error) }
                 }
             },
+            onAppAction: { app, action in
+                guard !isLoading, !busy else { return }
+                switch action {
+                case .remove:
+                    containerWork = true
+                    Task {
+                        defer { containerWork = false }
+                        do {
+                            try await library.deleteApp(app.id)
+                            records.removeAll { $0.id == app.id }
+                            containerSnapshots[app.id] = nil
+                            await refreshLibrary()
+                        } catch { notice = message(for: error) }
+                    }
+                default:
+                    notice = "「\(action.rawValue)」尚未接入，未修改应用数据。"
+                }
+            },
             onContainerAction: { app, action, name, backup in
                 guard !busy else { throw BoxBootstrapError.busy }
                 containerWork = true
@@ -98,13 +116,7 @@ struct BoxLibraryHomeView: View {
         }
         .task {
             defer { isLoading = false }
-            do {
-                records = try await library.list()
-                for record in records {
-                    containerSnapshots[record.id] = try await library.containerPresentation(record.id)
-                }
-            }
-            catch { notice = message(for: error) }
+            await refreshLibrary()
         }
         .alert("Box", isPresented: Binding(
             get: { notice != nil },
@@ -114,6 +126,18 @@ struct BoxLibraryHomeView: View {
         } message: {
             Text(notice ?? "")
         }
+    }
+
+    @MainActor
+    private func refreshLibrary() async {
+        do {
+            records = try await library.list()
+            var snapshots: [UUID: BoxContainerPresentation] = [:]
+            for record in records {
+                snapshots[record.id] = try await library.containerPresentation(record.id)
+            }
+            containerSnapshots = snapshots
+        } catch { notice = message(for: error) }
     }
 
     @MainActor

@@ -3251,11 +3251,29 @@ actor SigningCoordinator {
             certificateSerial: identity.serial, team: identity.team, signedAt: signatureTime,
             installedProfile: profileBindings[prepared.mappedMainBundleID]
         )
+        // 导入证书签 Seal 本体时同样合并 Box 客组：运行组保序在前，
+        // 无运行身份的独立 Seal 包以自身签名 App ID 组在前；客组只追加
+        // 所选主描述文件实际授权的部分，避免整表被签名器拒绝。
+        let mainAppKeychainAccessGroups: [String]? = {
+            guard signsSealBundle else { return nil }
+            let baseGroups = runningSealKeychainGroups ?? [
+                profileBindings[mainID].flatMap {
+                    expectedApplicationID($0, bundleID: mainID)
+                } ?? "\(identity.team).\(mainID)"
+            ]
+            return SealKeychainAccessGroupPolicy.mergedGroups(
+                runningGroups: baseGroups,
+                teamIdentifier: identity.team,
+                authorizedRules: Self.appGroupRules(
+                    in: profileBindings[mainID]?.entitlements["keychain-access-groups"]
+                )
+            )
+        }()
         try await SideSignAppSigner.signAppBundle(
             at: prepared.appURL, removeAppClipAssociation: prepared.removedAppClip,
             certificateData: identity.certificate, privateKeyData: identity.privateKey,
             teamID: identity.team, teamName: identity.name, isFreeTeam: false,
-            mainBundleID: prepared.mappedMainBundleID, mainAppKeychainAccessGroups: runningSealKeychainGroups,
+            mainBundleID: prepared.mappedMainBundleID, mainAppKeychainAccessGroups: mainAppKeychainAccessGroups,
             mainAppIncreasedMemoryLimit: memoryLimit,
             profiles: material, useExplicitTargetProfiles: true,
             additionalAppGroupsByTarget: additionalWidgetGroups,

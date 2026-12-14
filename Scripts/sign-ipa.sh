@@ -41,9 +41,57 @@ BUNDLE_ID=$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:application-identifi
 TEAM_ID=$(/usr/libexec/PlistBuddy -c 'Print :TeamIdentifier:0' "$MAIN_PLIST")
 echo "[sign] main bundle=$BUNDLE_ID team=$TEAM_ID"
 
-# 3. 提取主 app entitlements
+# 3. 提取主 app entitlements，并把 Box 客组并入钥匙串组。
+# 企业链没有 Seal 自签链的运行组保留逻辑，因此这里以描述文件为准：
+# 已声明的具体组保序在前（首组可能是现有凭据默认组，不能移动），
+# 只追加描述文件规则实际授权的 Box 组。描述文件没有 keychain 键或
+# 没有授权客组时不虚构权限；通配模板不原样签入二进制。
 MAIN_ENT="$WORK/main-entitlements.plist"
-/usr/libexec/PlistBuddy -x -c 'Print :Entitlements' "$MAIN_PLIST" > "$MAIN_ENT"
+python3 - "$MAIN_PLIST" "$MAIN_ENT" "$TEAM_ID" <<'PYTHON'
+import plistlib, sys
+
+profile_path, output_path, team_id = sys.argv[1:]
+with open(profile_path, "rb") as source:
+    profile = plistlib.load(source)
+entitlements = dict(profile.get("Entitlements") or {})
+application_id = entitlements.get("application-identifier")
+rules = entitlements.get("keychain-access-groups")
+
+def authorized(group):
+    if not isinstance(rules, list):
+        return False
+    for rule in rules:
+        if not isinstance(rule, str):
+            continue
+        if "*" not in rule and rule == group:
+            return True
+        if rule.endswith("*") and group.startswith(rule[:-1]):
+            return True
+    return False
+
+if isinstance(rules, list):
+    groups = []
+    seen = set()
+    for group in rules:
+        if isinstance(group, str) and "*" not in group and group not in seen:
+            groups.append(group)
+            seen.add(group)
+    if not groups and isinstance(application_id, str) and authorized(application_id):
+        groups.append(application_id)
+        seen.add(application_id)
+    bare = f"{team_id}.com.mjorb.seal.box.shared"
+    for group in [bare] + [f"{bare}.{index}" for index in range(1, 128)]:
+        if authorized(group) and group not in seen:
+            groups.append(group)
+            seen.add(group)
+    if groups:
+        entitlements["keychain-access-groups"] = groups
+    else:
+        entitlements.pop("keychain-access-groups", None)
+
+with open(output_path, "wb") as output:
+    plistlib.dump(entitlements, output, fmt=plistlib.FMT_XML, sort_keys=False)
+PYTHON
 
 # 4. 修改主 app bundle ID
 echo "[sign] setting main CFBundleIdentifier=$BUNDLE_ID..."

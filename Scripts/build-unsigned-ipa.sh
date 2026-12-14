@@ -146,16 +146,54 @@ PYTHON
 # SideStore and other signers read capability requests from the Mach-O. Seed the
 # shared group using only a local ad-hoc signature on each executable. The actual
 # install still needs signing identities and profiles that authorize the group.
+#
+# The main app additionally seeds its 128 Box keychain groups. They are derived
+# from Seal.entitlements on every package build so the declaration and seed
+# cannot drift. `$(AppIdentifierPrefix)` must not be seeded literally: signers
+# replace the segment before the first dot with the signing team, so use a
+# placeholder team segment. Seal's own group is seeded first; Box groups must
+# never become Seal's default credential group on a fresh install.
+main_seed_entitlements="$work_dir/SealSeed.entitlements"
+python3 - "$repo_root/Seal/Resources/Seal.entitlements" "$main_seed_entitlements" <<'PYTHON'
+import plistlib, sys
+
+source_path, output_path = sys.argv[1:]
+with open(source_path, "rb") as source:
+    entitlements = plistlib.load(source)
+
+placeholder_team = "SEALTEAM00"
+prefix = "$(AppIdentifierPrefix)"
+declared = entitlements.get("keychain-access-groups")
+if not isinstance(declared, list) or len(declared) != 128:
+    raise SystemExit("Seal.entitlements must declare exactly 128 Box keychain groups")
+if any(not isinstance(group, str) or not group.startswith(prefix) for group in declared):
+    raise SystemExit("Box keychain groups must use $(AppIdentifierPrefix)")
+
+seeded = [f"{placeholder_team}.com.mjorb.seal"]
+seeded.extend(
+    f"{placeholder_team}.{group[len(prefix):]}"
+    for group in declared
+)
+if len(set(seeded)) != 129:
+    raise SystemExit("Seeded Seal keychain groups must be unique")
+entitlements["keychain-access-groups"] = seeded
+
+with open(output_path, "wb") as output:
+    plistlib.dump(entitlements, output, fmt=plistlib.FMT_XML, sort_keys=False)
+PYTHON
 widget_entitlements="$repo_root/SealLiveActivity/SealWidgets.entitlements"
-for binary in Seal PlugIns/SealLiveActivity.appex/SealLiveActivity; do
-  packaged_binary="$work_dir/package/Payload/Seal.app/$binary"
-  entitlement_binary="$work_dir/$(basename "$binary")"
+seed_entitlements() {
+  local binary="$1"
+  local requested_entitlements="$2"
+  local packaged_binary="$work_dir/package/Payload/Seal.app/$binary"
+  local entitlement_binary="$work_dir/$(basename "$binary")"
   cp -p "$packaged_binary" "$entitlement_binary"
-  requested_entitlements="$widget_entitlements"
   /usr/bin/codesign --force --sign - --timestamp=none --generate-entitlement-der \
     --entitlements "$requested_entitlements" "$entitlement_binary"
   mv "$entitlement_binary" "$packaged_binary"
-done
+}
+seed_entitlements "Seal" "$main_seed_entitlements"
+seed_entitlements "PlugIns/SealLiveActivity.appex/SealLiveActivity" "$widget_entitlements"
 # Xcode treats .so as Mach-O binaries and skips them in resources; package the
 # local Anisette libraries explicitly so every build uses the same identity source.
 anisette_dst="$work_dir/package/Payload/Seal.app/Anisette"

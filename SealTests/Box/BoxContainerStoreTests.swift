@@ -20,7 +20,8 @@ final class BoxContainerStoreTests: XCTestCase {
         let originalMetadata = original.appendingPathComponent(BoxLCContainerMetadata.filename)
         let initial = try XCTUnwrap(PropertyListSerialization.propertyList(from: Data(contentsOf: originalMetadata), format: nil) as? [String: Any])
         XCTAssertEqual(initial["appIdentifier"] as? String, record.bundleIdentifier)
-        XCTAssertEqual(initial["keychainGroupId"] as? Int, -1)
+        let initialGroup = try XCTUnwrap(initial["keychainGroupId"] as? Int)
+        XCTAssertTrue((1...127).contains(initialGroup))
         XCTAssertThrowsError(try store.perform(.delete(record.containerID)))
         let cloned = try store.perform(.clone(record.containerID), name: "Copy").presentation
         let cloneID = try XCTUnwrap(cloned.activeContainerID)
@@ -31,7 +32,9 @@ final class BoxContainerStoreTests: XCTestCase {
         let cloneMetadata = base.appendingPathComponent(cloneID.uuidString).appendingPathComponent(BoxLCContainerMetadata.filename)
         let renamed = try XCTUnwrap(PropertyListSerialization.propertyList(from: Data(contentsOf: cloneMetadata), format: nil) as? [String: Any])
         XCTAssertEqual(renamed["name"] as? String, "Renamed")
-        XCTAssertEqual(renamed["keychainGroupId"] as? Int, -1)
+        let cloneGroup = try XCTUnwrap(renamed["keychainGroupId"] as? Int)
+        XCTAssertTrue((1...127).contains(cloneGroup))
+        XCTAssertNotEqual(cloneGroup, initialGroup)
         let exported = try XCTUnwrap(store.perform(.exportBackup(cloneID)).backupURL)
         defer { try? FileManager.default.removeItem(at: exported.deletingLastPathComponent()) }
         let restored = try store.perform(.importBackup, backup: exported).presentation
@@ -40,10 +43,64 @@ final class BoxContainerStoreTests: XCTestCase {
         let restoredMetadata = base.appendingPathComponent(restoredID.uuidString).appendingPathComponent(BoxLCContainerMetadata.filename)
         let restoredInfo = try XCTUnwrap(PropertyListSerialization.propertyList(from: Data(contentsOf: restoredMetadata), format: nil) as? [String: Any])
         XCTAssertEqual(restoredInfo["name"] as? String, "恢复的容器")
-        XCTAssertEqual(restoredInfo["keychainGroupId"] as? Int, -1)
+        let restoredGroup = try XCTUnwrap(restoredInfo["keychainGroupId"] as? Int)
+        XCTAssertTrue((1...127).contains(restoredGroup))
+        XCTAssertFalse([initialGroup, cloneGroup].contains(restoredGroup))
         _ = try store.perform(.select(record.containerID))
         _ = try store.perform(.delete(record.containerID))
         XCTAssertEqual(try store.load().entries.count, 2)
         XCTAssertFalse(FileManager.default.fileExists(atPath: original.path))
+    }
+
+    func testKeychainGroupAllocationStaysInRangeAndRepairsLegacyValues() {
+        var entries = (0..<40).map { index in
+            BoxContainerEntry(id: UUID(), name: "C\(index)", createdAt: Date(),
+                              keychainGroupId: [nil, -1, 0, 128, 7][index % 5])
+        }
+        BoxContainerStore.assignKeychainGroups(to: &entries)
+        let groups = entries.compactMap(\.keychainGroupId)
+        XCTAssertEqual(groups.count, entries.count)
+        XCTAssertTrue(groups.allSatisfy { (1...127).contains($0) })
+        XCTAssertEqual(Set(groups).count, groups.count)
+        // Allocation is stable: a second pass changes nothing.
+        var again = entries
+        XCTAssertFalse(BoxContainerStore.assignKeychainGroups(to: &again))
+        XCTAssertEqual(again, entries)
+    }
+
+    func testExhaustedKeychainGroupsFailLaunchSynchronizeWith511() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let record = BoxImportedApp(id: UUID(), name: "Fixture", version: "1", bundleIdentifier: "com.example.fixture",
+            size: 1, iconData: nil, sha256: "", createdAt: Date(), containerID: UUID(), warnings: [])
+        let app = root.appendingPathComponent(record.id.uuidString)
+        let base = app.appendingPathComponent("Containers")
+        var entries = (1...127).map { group in
+            BoxContainerEntry(id: UUID(), name: "C\(group)", createdAt: Date(), keychainGroupId: group)
+        }
+        let active = BoxContainerEntry(id: record.containerID, name: "Active", createdAt: Date(),
+                                       keychainGroupId: -1)
+        entries.append(active)
+        for entry in entries {
+            try FileManager.default.createDirectory(
+                at: base.appendingPathComponent(entry.id.uuidString), withIntermediateDirectories: true)
+        }
+        let store = BoxContainerStore(appDirectory: app, record: record)
+        let index = BoxContainerIndex(activeID: active.id, entries: entries)
+        XCTAssertThrowsError(try store.synchronizeLCMetadata(index, activeContainerID: active.id)) {
+            guard case BoxContainerError.keychainGroupUnavailable = $0 else {
+                return XCTFail("Unexpected error: \($0)")
+            }
+            XCTAssertEqual(($0 as? BoxContainerError)?.code, "SEAL-BOX-511")
+        }
+        // The active container must never be left pointing at Seal's bare
+        // group (-1) or the undeclared suffix 0.
+        let activeMetadata = base.appendingPathComponent(active.id.uuidString)
+            .appendingPathComponent(BoxLCContainerMetadata.filename)
+        if FileManager.default.fileExists(atPath: activeMetadata.path) {
+            let info = try XCTUnwrap(PropertyListSerialization.propertyList(
+                from: Data(contentsOf: activeMetadata), format: nil) as? [String: Any])
+            XCTAssertFalse([-1, 0].contains(info["keychainGroupId"] as? Int ?? -1))
+        }
     }
 }

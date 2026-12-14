@@ -10,13 +10,23 @@ struct BoxPreparedGuest: Sendable {
 
 enum BoxGuestPrepareError: LocalizedError {
     case missingApp, invalidMetadata, identityMismatch, unsupportedExecutable
-    var errorDescription: String? {
+
+    var code: String {
         switch self {
-        case .missingApp: "IPA 中未找到唯一的主应用。"
-        case .invalidMetadata: "Guest 应用信息或主程序路径无效。"
-        case .identityMismatch: "Guest 的 Bundle ID 与导入记录不一致。"
-        case .unsupportedExecutable: "主程序不是受支持的未加密 iOS 真机可执行文件，或二进制已损坏。"
+        case .unsupportedExecutable: "SEAL-BOX-502"
+        case .missingApp, .invalidMetadata, .identityMismatch: "SEAL-BOX-510"
         }
+    }
+
+    var errorDescription: String? {
+        let message: String
+        switch self {
+        case .missingApp: message = "IPA 中未找到唯一的主应用。请确认 IPA 完整，必要时重新导入。"
+        case .invalidMetadata: message = "应用信息或主程序路径无效。请确认 IPA 完整，必要时重新导入。"
+        case .identityMismatch: message = "应用的 Bundle ID 与导入记录不一致。请删除后重新导入该应用。"
+        case .unsupportedExecutable: message = "主程序不是受支持的未加密 iOS 真机可执行文件，或二进制已损坏，无法在 Box 中启动。"
+        }
+        return message + "（" + code + "）"
     }
 }
 

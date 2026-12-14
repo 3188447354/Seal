@@ -2,6 +2,7 @@ import Foundation
 import CodeSignKit
 import SealLCMetadata
 import CryptoKit
+import SideSign
 @preconcurrency import AltSign
 
 /// Public signing metadata only. Never contains a certificate private key,
@@ -19,26 +20,50 @@ struct BoxHostSigningIdentity: Equatable, Sendable {
 enum BoxSigningError: LocalizedError, Equatable {
     case hostIdentityUnavailable, hostSignatureInvalid, hostProfileMismatch
     case hostProfileExpired, hostCertificateExpired
-    case localMaterialUnavailable, guestProfileUnavailable, unsupportedNestedTargets, guestSignatureInvalid, guestConversionUnsupported
+    case localMaterialUnavailable, guestSignatureInvalid, guestConversionUnsupported
+
+    var code: String {
+        switch self {
+        case .localMaterialUnavailable: "SEAL-BOX-501"
+        case .guestConversionUnsupported: "SEAL-BOX-502"
+        case .guestSignatureInvalid: "SEAL-BOX-504"
+        case .hostIdentityUnavailable: "SEAL-BOX-505"
+        case .hostSignatureInvalid: "SEAL-BOX-506"
+        case .hostProfileMismatch: "SEAL-BOX-507"
+        case .hostProfileExpired: "SEAL-BOX-508"
+        case .hostCertificateExpired: "SEAL-BOX-509"
+        }
+    }
 
     var errorDescription: String? {
+        let message: String
         switch self {
-        case .hostIdentityUnavailable: "无法确认当前 Seal 的签名身份。请检查 Seal 的安装签名。"
-        case .hostSignatureInvalid: "Seal 主程序的签名完整性检查未通过。"
-        case .hostProfileMismatch: "Seal 的已签名应用标识与描述文件授权不一致。"
-        case .hostProfileExpired: "Seal 的描述文件已过期。"
-        case .hostCertificateExpired: "Seal 的签名证书已过期。"
-        case .localMaterialUnavailable: "本机没有与 Seal 签名证书一致的私钥。"
-        case .guestProfileUnavailable: "没有授权此应用 Bundle ID 和当前设备的有效描述文件。"
-        case .unsupportedNestedTargets: "当前 Box 签名链暂不支持带独立扩展或子应用的 IPA。"
-        case .guestConversionUnsupported: "当前 Guest 的 Mach-O 布局不支持原生转换。"
-        case .guestSignatureInvalid: "Guest 重签后的签名或身份验证失败。"
+        case .hostIdentityUnavailable:
+            message = "无法确认当前 Seal 的签名身份。请检查 Seal 的安装签名，必要时重新签名安装 Seal 后再启动应用。"
+        case .hostSignatureInvalid:
+            message = "Seal 主程序的签名完整性检查未通过。请重新签名安装 Seal 后再启动应用。"
+        case .hostProfileMismatch:
+            message = "Seal 的已签名应用标识与描述文件授权不一致。请重新签名安装 Seal 后再启动应用。"
+        case .hostProfileExpired:
+            message = "Seal 的描述文件已过期。请先续签 Seal 本体，再启动应用。"
+        case .hostCertificateExpired:
+            message = "Seal 的签名证书已过期。请先续签 Seal 本体，再启动应用。"
+        case .localMaterialUnavailable:
+            message = "本机没有与 Seal 本体相同的签名证书及私钥。请先在 Seal 里登录或导入与 Seal 本体相同的证书，再重试启动。"
+        case .guestConversionUnsupported:
+            message = "当前应用的 Mach-O 布局不支持转换，无法在 Box 中启动。请确认 IPA 未加密且为 iOS 真机包。"
+        case .guestSignatureInvalid:
+            message = "应用重签后的签名或身份验证失败，未启动。请重试；仍失败时重新导入该应用。"
         }
+        return message + "（" + code + "）"
     }
 }
 
-/// Determines the installed host's actual signing identity. This is not an
-/// execution grant or a Guest signer; the OS must still authorize any executable.
+/// Determines the installed host's actual signing identity and re-signs a
+/// prepared Guest bundle with the host's own certificate (LiveContainer
+/// model). The Guest is signed as the host bundle identifier with no
+/// entitlements and no provisioning profile; the OS still authorizes the
+/// host process that eventually loads it.
 struct BoxSigning: Sendable {
     func inspectInstalledHost(bundleURL: URL, executableURL: URL, now: Date = Date()) throws -> BoxHostSigningIdentity {
         try Task.checkCancellation()
@@ -52,7 +77,7 @@ struct BoxSigning: Sendable {
     }
 
     /// The certificate and key remain in the signing host. The caller only
-    /// publishes the resulting signed archive, never this material.
+    /// publishes the resulting signed bundle, never this material.
     private struct Material: Sendable {
         let certificate: Data
         let privateKey: Data
@@ -88,147 +113,150 @@ struct BoxSigning: Sendable {
         try await localMaterial(host, vault: vault, now: now) != nil
     }
 
-    /// Transform a private, provisioned Guest copy using the upstream Mach-O
-    /// conversion and then sign it. No host entitlements are copied to the Guest.
-    func signAuthorizedGuest(_ guest: BoxPreparedGuest, host: BoxHostSigningIdentity,
-                             hostProfileData: Data, vault: KeychainVault,
-                             now: Date = Date()) async throws {
+    /// Convert and re-sign a prepared Guest bundle in place, following the
+    /// LiveContainer model: the main executable becomes MH_DYLIB with a
+    /// TweakLoader load command, nested appex/xpc executables are converted
+    /// without injection, every Mach-O gets the ARM64e fixup, and the whole
+    /// bundle is signed with the host certificate under the host bundle
+    /// identifier and empty entitlements.
+    ///
+    /// `prepareBundleContents` runs after conversion (so the conversion
+    /// flags are known) and before signing, letting the caller write files
+    /// such as LCAppInfo.plist that the signature's CodeResources must seal.
+    /// Returns the main executable's conversion flags.
+    @discardableResult
+    func signGuestBundle(_ guest: BoxPreparedGuest, host: BoxHostSigningIdentity,
+                         hostBundleIdentifier: String, vault: KeychainVault,
+                         now: Date = Date(),
+                         prepareBundleContents: @Sendable (Int32) throws -> Void = { _ in }) async throws -> Int32 {
         guard let material = try await localMaterial(host, vault: vault, now: now) else {
             throw BoxSigningError.localMaterialUnavailable
         }
-        try Self.validateGuestTree(guest.bundleURL)
-
-        let reader = ProvisioningProfileReader()
-        let installedProfile = try reader.details(from: hostProfileData)
-        let selected = ([hostProfileData] + material.profiles).compactMap { data -> (Data, Int, Date)? in
-            guard let profile = try? reader.details(from: data),
-                  let rank = Self.authorizedProfileRank(profile, hostProfile: installedProfile,
-                    host: host, guestBundleID: guest.bundleIdentifier, now: now),
-                  let expiry = profile.expirationDate else { return nil }
-            return (data, rank, expiry)
-        }.sorted { a, b in a.1 == b.1 ? a.2 > b.2 : a.1 > b.1 }.first
-        guard let selected else { throw BoxSigningError.guestProfileUnavailable }
-        let selectedProfile = try reader.details(from: selected.0)
-        guard let expectedApplicationID = Self.exactGuestApplicationIdentifier(
-            profileApplicationID: selectedProfile.applicationIdentifier,
-            profileBundleID: selectedProfile.bundleIdentifier,
-            guestBundleID: guest.bundleIdentifier
-        ) else { throw BoxSigningError.guestProfileUnavailable }
         try Task.checkCancellation()
-        guard SealLCConvertGuestExecutable(guest.executableURL) else {
-            throw BoxSigningError.guestConversionUnsupported
-        }
+        let flags = SealLCConvertGuestExecutableWithInjection(guest.executableURL, true)
+        guard flags >= 0 else { throw BoxSigningError.guestConversionUnsupported }
         let converted = try BoxGuestImageInspector.inspect(guest.executableURL, convertedExecutable: true)
         guard Set(converted.map(\.architecture)) == Set(guest.architectures) else {
             throw BoxSigningError.guestConversionUnsupported
         }
         try Task.checkCancellation()
-        try await SideSignAppSigner.signAppBundle(at: guest.bundleURL,
-            certificateData: material.certificate, privateKeyData: material.privateKey,
-            teamID: host.teamIdentifier, teamName: host.teamIdentifier, isFreeTeam: false,
-            mainBundleID: guest.bundleIdentifier,
-            profiles: [.init(bundleID: guest.bundleIdentifier, data: selected.0)],
-            useExplicitTargetProfiles: true)
+        Self.convertNestedExecutables(in: guest.bundleURL)
+        try Task.checkCancellation()
+        Self.fixupMachOFiles(in: guest.bundleURL)
+        try Task.checkCancellation()
+        // LCAppInfo.plist (or any caller file) must exist before signing so
+        // CodeResources seals its final contents, with flags already known.
+        try prepareBundleContents(flags)
         try Task.checkCancellation()
 
-        // Reuse the upstream checkCodeSignature kernel calls after the real
-        // re-sign, in addition to verifying the bundle's signature and identity.
+        guard let certificate = X509Certificate(data: material.certificate) else {
+            throw BoxSigningError.localMaterialUnavailable
+        }
+        let keyData: Data
         do {
-            _ = try BoxGuestImageInspector.inspect(guest.executableURL, verifySystemSignature: true, convertedExecutable: true)
+            keyData = try KeyStore(certificate: certificate, privateKey: material.privateKey).exportP12()
+            try CodeSigner.sign(appPath: guest.bundleURL.path, keyData: keyData,
+                                teamID: host.teamIdentifier,
+                                identifierOverride: hostBundleIdentifier,
+                                entitlementProvider: { _ in "" }, progress: {})
+        } catch is CancellationError {
+            throw CancellationError()
         } catch {
             throw BoxSigningError.guestSignatureInvalid
         }
-        let verified = SignatureVerifier.verify(url: guest.bundleURL, deep: true, strict: true)
-        let identity = try AppBundleSigningIdentityReader().readMainTarget(bundleURL: guest.bundleURL)
-        guard verified.isValid, identity.status == .complete,
-              identity.bundleIdentifier == guest.bundleIdentifier,
-              identity.teamIdentifier == host.teamIdentifier,
-              identity.signerCertificateSHA256.lowercased() == host.certificateSHA256.lowercased(),
-              identity.applicationIdentifier == selectedProfile.applicationIdentifier,
-              let access = identity.signedAccessIdentity,
-              access.applicationIdentifier == expectedApplicationID,
-              Self.hasDisjointKeychainAccess(hostGroups: host.protectedKeychainGroups,
-                  guestApplicationID: access.applicationIdentifier, guestGroups: access.keychainAccessGroups),
-              try Data(contentsOf: guest.bundleURL.appendingPathComponent("embedded.mobileprovision")) == selected.0 else {
-            throw BoxSigningError.guestSignatureInvalid
-        }
-    }
+        try Task.checkCancellation()
 
-    private static func validateGuestTree(_ bundleURL: URL) throws {
-        let fm = FileManager.default
-        let keys: [URLResourceKey] = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
-        var scanError: Error?
-        guard let enumerator = fm.enumerator(at: bundleURL, includingPropertiesForKeys: keys,
-            options: [], errorHandler: { _, error in scanError = error; return false }) else {
-            throw BoxSigningError.guestSignatureInvalid
-        }
-        for case let url as URL in enumerator {
-            try Task.checkCancellation()
-            let values = try url.resourceValues(forKeys: Set(keys))
-            guard values.isSymbolicLink == false, values.isDirectory == true || values.isRegularFile == true else {
+        // Kernel signature check plus the signed identity: the Guest main
+        // executable must carry the host identifier and team, no entitlements.
+        do {
+            _ = try BoxGuestImageInspector.inspect(guest.executableURL,
+                                                   verifySystemSignature: true, convertedExecutable: true)
+            let parser = try MachOParser(url: guest.executableURL)
+            guard parser.bundleIdentifier() == hostBundleIdentifier,
+                  parser.teamID() == host.teamIdentifier,
+                  Self.hasEmptyEntitlements(parser) else {
                 throw BoxSigningError.guestSignatureInvalid
             }
-            if values.isDirectory == true, ["app", "appex", "xpc"].contains(url.pathExtension.lowercased()) {
-                throw BoxSigningError.unsupportedNestedTargets
-            }
+        } catch let error as BoxSigningError {
+            throw error
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            throw BoxSigningError.guestSignatureInvalid
         }
-        if let scanError { throw scanError }
+        return flags
     }
 
-    /// The effective signed access groups, not the profile's allowed templates,
-    /// determine which keychain items an application may access.
-    static func hasDisjointKeychainAccess(hostGroups: Set<String>,
-                                          guestApplicationID: String,
-                                          guestGroups: [String]?) -> Bool {
-        let groups = Set((guestGroups ?? []) + [guestApplicationID])
-        let concrete: (String) -> Bool = { !$0.isEmpty && !$0.contains("*") }
-        return !hostGroups.isEmpty && hostGroups.allSatisfy(concrete)
-            && groups.allSatisfy(concrete) && hostGroups.isDisjoint(with: groups)
+    private static func hasEmptyEntitlements(_ parser: MachOParser) -> Bool {
+        guard let entitlements = try? parser.entitlements() else { return true }
+        let trimmed = entitlements.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return true }
+        // An entitlements blob holding an empty dictionary grants nothing.
+        guard let data = trimmed.data(using: .utf8),
+              let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
+              let dictionary = plist as? [String: Any] else { return false }
+        return dictionary.isEmpty
     }
 
-    /// Preserve the selected profile's App ID prefix, including legacy prefixes.
-    static func exactGuestApplicationIdentifier(profileApplicationID: String?,
-                                                profileBundleID: String?,
-                                                guestBundleID: String) -> String? {
-        guard let appID = profileApplicationID, let pattern = profileBundleID,
-              !pattern.isEmpty, !guestBundleID.isEmpty, !guestBundleID.contains("*"),
-              let separator = appID.firstIndex(of: "."), separator != appID.startIndex,
-              !appID[..<separator].contains("*"),
-              appID[appID.index(after: separator)...] == pattern else { return nil }
-        if pattern.hasSuffix(".*"), pattern.filter({ $0 == "*" }).count == 1 {
-            let prefix = String(pattern.dropLast())
-            guard guestBundleID.hasPrefix(prefix), guestBundleID.count > prefix.count else { return nil }
-        } else if pattern != "*" {
-            guard !pattern.contains("*"), pattern == guestBundleID else { return nil }
+    /// Convert appex/xpc main executables without TweakLoader injection.
+    /// Phase 1 does not run Guest extensions, so a nested bundle that cannot
+    /// be converted is skipped instead of failing the whole preparation; it
+    /// simply will not load.
+    private static func convertNestedExecutables(in bundleURL: URL) {
+        let fm = FileManager.default
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
+        guard let enumerator = fm.enumerator(at: bundleURL, includingPropertiesForKeys: keys,
+                                             options: [], errorHandler: { _, _ in true }) else { return }
+        for case let url as URL in enumerator {
+            if Task.isCancelled { return }
+            guard ["appex", "xpc"].contains(url.pathExtension.lowercased()),
+                  let values = try? url.resourceValues(forKeys: Set(keys)),
+                  values.isDirectory == true, values.isSymbolicLink == false,
+                  let executable = nestedExecutable(in: url) else { continue }
+            _ = SealLCConvertGuestExecutableWithInjection(executable, false)
         }
-        return String(appID[...separator]) + guestBundleID
     }
 
-    /// Require an exact or supported wildcard application authorization,
-    /// the same signer, and conservative coverage of the installed profile's
-    /// device set. With no known current-device binding we do not guess.
-    static func authorizedProfileRank(_ candidate: ProvisioningProfileReader.Details,
-                                      hostProfile: ProvisioningProfileReader.Details,
-                                      host: BoxHostSigningIdentity, guestBundleID: String,
-                                      now: Date) -> Int? {
-        guard host.expiresAt > now, candidate.teamIdentifier == host.teamIdentifier,
-              hostProfile.teamIdentifier == host.teamIdentifier,
-              let expiry = candidate.expirationDate, expiry > now,
-              candidate.creationDate.map({ $0 <= now }) != false,
-              let pattern = candidate.bundleIdentifier,
-              Self.exactGuestApplicationIdentifier(profileApplicationID: candidate.applicationIdentifier,
-                  profileBundleID: pattern, guestBundleID: guestBundleID) != nil,
-              candidate.developerCertificates.contains(where: {
-                  $0.sha256Fingerprint.lowercased() == host.certificateSHA256.lowercased()
-              }),
-              let rank = ImportedSigningCertificate.profileMatchSpecificity(pattern, bundleID: guestBundleID),
-              pattern.filter({ $0 == "*" }).count <= 1,
-              !guestBundleID.contains("*") else { return nil }
-        if candidate.provisionsAllDevices { return rank }
-        let installedDevices = Set(hostProfile.deviceIdentifiers)
-        guard !hostProfile.provisionsAllDevices, !installedDevices.isEmpty,
-              installedDevices.isSubset(of: Set(candidate.deviceIdentifiers)) else { return nil }
-        return rank
+    private static func nestedExecutable(in bundleURL: URL) -> URL? {
+        let infoURL = bundleURL.appendingPathComponent("Info.plist")
+        guard let values = try? infoURL.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]),
+              values.isRegularFile == true, values.isSymbolicLink == false,
+              let size = values.fileSize, size > 0, size <= 1024 * 1024,
+              let info = try? PropertyListSerialization.propertyList(
+                from: Data(contentsOf: infoURL), options: [], format: nil) as? [String: Any],
+              let name = info["CFBundleExecutable"] as? String,
+              !name.isEmpty, !name.contains("/"), name != ".", name != ".." else { return nil }
+        let executable = bundleURL.appendingPathComponent(name)
+        guard let executableValues = try? executable.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+              executableValues.isRegularFile == true, executableValues.isSymbolicLink == false else { return nil }
+        return executable
+    }
+
+    /// Best-effort ARM64e slice fixup for every Mach-O file in the bundle.
+    /// Only the 4-byte magic is read to classify a file; large binaries are
+    /// never loaded whole.
+    private static func fixupMachOFiles(in bundleURL: URL) {
+        let fm = FileManager.default
+        let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey]
+        guard let enumerator = fm.enumerator(at: bundleURL, includingPropertiesForKeys: keys,
+                                             options: [], errorHandler: { _, _ in true }) else { return }
+        // MH_MAGIC_64 / MH_CIGAM_64 and FAT_MAGIC / FAT_CIGAM (+64-bit fat),
+        // as stored byte order.
+        let magics: Set<[UInt8]> = [
+            [0xcf, 0xfa, 0xed, 0xfe], [0xfe, 0xed, 0xfa, 0xcf],
+            [0xca, 0xfe, 0xba, 0xbe], [0xbe, 0xba, 0xfe, 0xca],
+            [0xca, 0xfe, 0xba, 0xbf], [0xbf, 0xba, 0xfe, 0xca]
+        ]
+        for case let url as URL in enumerator {
+            if Task.isCancelled { return }
+            guard let values = try? url.resourceValues(forKeys: Set(keys)),
+                  values.isRegularFile == true, values.isSymbolicLink == false,
+                  let handle = try? FileHandle(forReadingFrom: url) else { continue }
+            let head = try? handle.read(upToCount: 4)
+            try? handle.close()
+            guard let head, head.count == 4, magics.contains([UInt8](head)) else { continue }
+            _ = SealLCFixupARM64eSlice(url)
+        }
     }
 
     static func matchesCertificate(_ certificate: Data, host: BoxHostSigningIdentity, now: Date) -> Bool {

@@ -3886,6 +3886,14 @@ def violations(load=read):
     check('source Scripts/lib/xcode-build.sh' in ios_workflow
           and 'seal_xcodebuild_release "$PWD"' in ios_workflow,
           "CI: Release compile gate must call the shared Xcode build helper")
+    check('main_seed_entitlements="$work_dir/SealSeed.entitlements"' in ipa_build_script
+          and 'seed_entitlements "Seal" "$main_seed_entitlements"' in ipa_build_script
+          and 'seed_entitlements "PlugIns/SealLiveActivity.appex/SealLiveActivity" "$widget_entitlements"' in ipa_build_script
+          and "SealKeychainAccessGroupPolicy.mergedGroups(" in load(
+              "Seal/Infrastructure/Signing/ApplePortalSigningService.swift")
+          and "SealKeychainAccessGroupPolicy.mergedGroups(" in load(
+              "Seal/Core/Signing/SigningCoordinator.swift"),
+          "Box keychain: main app must seed Box groups and both Seal signing paths must merge them after running groups")
     check("SEAL_BUILD_NUMBER=" in ios_fast
           and "bash Scripts/verify-ipa.sh\n" in ios_fast
           and "build/Seal 更新包/Seal-*.ipa" in ios_fast
@@ -4834,8 +4842,8 @@ def violations(load=read):
     #    `< 17.4 ⇒ Lockdown` 分流，老版本 Seal（≤ 1.3.7）的用户还能继续用。
     #    谁想删它，必须先改这条断言 —— 这是刻意的摩擦。
     #
-    # 部署目标共 11 个声明位置，分散在三处 ⇒ 历史上漏改一处就是 CI 红：
-    #   `project.yml` 7 处（`options.deploymentTarget.iOS` + 6 个 target）
+    # 部署目标共 12 个声明位置，分散在三处 ⇒ 历史上漏改一处就是 CI 红：
+    #   `project.yml` 8 处（`options.deploymentTarget.iOS` + 7 个 target）
     #   `Config/Base.xcconfig` 1 处（项目级默认，会被 target 级覆盖，但两处必须一致）
     #   三份 workflow 各 1 处硬编码断言（`ios.yml` / `ios-fast.yml` / `ios-release.yml`）
     # 这些改动都不编译失败、也不跑挂单测 ⇒ 只能静态钉住。
@@ -4853,12 +4861,14 @@ def violations(load=read):
     #    其余几处掩盖（R67 / R68 都实测漏网过）。
     #    ⚠️ 计数必须与实际 target 数一致：`options.deploymentTarget.iOS` + 每个 target 一处。
     #    2026-11-10 新增 SealTunnel Packet Tunnel 扩展，target 部署目标同步增加一处。
+    #    2026-12-14 新增 TweakLoader 动态库 target（Box 一期客运行时注入库，产物嵌入
+    #    `Seal.app/Frameworks/TweakLoader.dylib`），target 部署目标同步增加一处。
     #    **新增/移除 target 时这里必须同步**，否则正是这条守卫想拦的「漏改一处」。
-    check(r69_project.count('deploymentTarget: "17.4"') == 6
+    check(r69_project.count('deploymentTarget: "17.4"') == 7
           and 'iOS: "17.4"' in r69_project
           and 'deploymentTarget: "17.0"' not in r69_project
           and 'iOS: "17.0"' not in r69_project,
-          "R69①: `project.yml` 的 7 处部署目标必须全是 17.4 —— 6 个 target 的 "
+          "R69①: `project.yml` 的 8 处部署目标必须全是 17.4 —— 7 个 target 的 "
           "`deploymentTarget` 加 `options.deploymentTarget.iOS`；漏一处系统就仍允许装 17.0–17.3.1")
     # ② 项目级 xcconfig 也写着部署目标，必须同步。
     check(r69_base.count("IPHONEOS_DEPLOYMENT_TARGET = 17.4") == 1
@@ -9969,7 +9979,7 @@ def main():
          "        guard selectable.isEmpty == false else { return .noSelectableAccount }\n",
          "R68③b: 「记录账号是否存在」的判定必须排在"),
         # ── R69：最低支持 = iOS 17.4（禁止 16.0–17.3.1，2026-09-24 用户指令）──
-        # ① 某个 target 落回 17.0 ⇒ 计数从 5 变 4 ✓ 报红（覆盖「漏改一处」这个真实退化）。
+        # ① 某个 target 落回 17.0 ⇒ 计数从 7 变 6 ✓ 报红（覆盖「漏改一处」这个真实退化）。
         #    ⚠️ `replace(..., 1)` 只改**第一处**，所以断言必须用计数才抓得到。
         #    ⚠️ 期望文案必须与上面 `check(...)` 的原文一致 —— 变异检查是按**字符串**匹配
         #    报错信息的（2026-10-16 改这两个字符串时漏同步过一次，CI 报
@@ -9977,7 +9987,7 @@ def main():
         ("project.yml",
          '    deploymentTarget: "17.4"',
          '    deploymentTarget: "17.0"',
-         "R69①: `project.yml` 的 7 处部署目标必须全是 17.4"),
+         "R69①: `project.yml` 的 8 处部署目标必须全是 17.4"),
         # ② 项目级 xcconfig 落回 17.0 ⇒ 与 project.yml 不一致 ✓ 报红。
         ("Config/Base.xcconfig",
          "IPHONEOS_DEPLOYMENT_TARGET = 17.4",

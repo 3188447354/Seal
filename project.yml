@@ -4,8 +4,8 @@ options:
   developmentLanguage: zh-Hans
   # ⚠️ 最低支持 = iOS 17.4（2026-09-24 用户指令：「16.0-17.3.1 禁止使用」）。
   #    17.4 是 Apple 引入 `CoreDeviceProxy`（远程配对）的那一版 ⇒ 这是**唯一**一条
-  #    不依赖电脑配对的安装链路。部署目标在本文件的 7 个声明位置必须同步：
-  #    根配置 + 6 个 target；另有 `Config/Base.xcconfig` 与三份 workflow 断言
+  #    不依赖电脑配对的安装链路。部署目标在本文件的 8 个声明位置必须同步：
+  #    根配置 + 7 个 target；另有 `Config/Base.xcconfig` 与三份 workflow 断言
   #    需要同步（R69 检查全部位置）。
   #    ⚠️ 漏改 workflow 断言 ⇒ `build-package` 直接红；守卫 R69 已钉住一致性。
   #    ⚠️ 配对助手的「< 17.4 ⇒ Lockdown」分流**刻意保留**（Lockdown 代码不删）。
@@ -57,6 +57,10 @@ targets:
       - path: Seal
         excludes:
           - "Resources/Anisette/*.so"
+          # TweakLoader 是独立 dylib target（见下方 TweakLoader）的源码，
+          # 必须从主 App 排除：它靠注入客进程运行，编进宿主二进制既会与
+          # dylib 重复定义符号，也会让钩子 constructor 在 Seal 本体里跑。
+          - "Features/Box/TweakLoader/**"
       # 与 Live Activity 扩展共享的属性定义。放在 `Shared/` 而不是 `Seal/` 下，
       # 是为了将来启用扩展时两个 target 都能引用同一个文件、且扩展不必用 `../` 跨出仓库根。
       - path: Shared
@@ -113,6 +117,15 @@ targets:
         embed: true
       - target: SealTunnel
         embed: true
+      # Box 客内钩子库：只嵌入 Frameworks/、不链接主二进制（link: false）。
+      # 它由客准备阶段注入的加载命令在客进程里加载，宿主本体从不调用它；
+      # 链接进来只会让它的 constructor 在 Seal UI 进程里白跑一遍。
+      # codeSign: true 与上游 Embed Frameworks 的 CodeSignOnCopy 一致，
+      # 保证嵌入副本带签名、重签链能整包处理。
+      - target: TweakLoader
+        embed: true
+        codeSign: true
+        link: false
     info:
       path: Seal/Resources/Info.plist
       properties:
@@ -215,6 +228,19 @@ targets:
         # Xcode 16+ Debug 构建默认把代码拆进 <Name>.debug.dylib（预览调试用）。
         # 侧载分发场景第三方签名工具常漏签根目录 dylib → 白图标+秒闪退。关闭之。
         ENABLE_DEBUG_DYLIB: NO
+        # Box 运行时（Seal/Features/Box/Runtime 的 ObjC/C 源码）按 ARC 写
+        # （上游 LiveContainer 即 ARC），工程此前无 ObjC 源码、未显式设置；
+        # 不开 ARC 这批源码会大面积报错，故显式打开。
+        CLANG_ENABLE_OBJC_ARC: YES
+        # 宿主 Swift 侧调 BoxLaunchGuestApp / BoxConsumeLaunchError 的桥。
+        SWIFT_OBJC_BRIDGING_HEADER: Seal/App/Seal-Bridging-Header.h
+        # BoxReturnToHost 只被客内 TweakLoader 用 dlsym(RTLD_DEFAULT, ...) 找，
+        # 主二进制里没有任何静态引用，dead-strip 会把它当死代码裁掉，
+        # 客内「回 Seal」随之失效。-u 强制保留该符号。
+        OTHER_LDFLAGS:
+          - $(inherited)
+          - -u
+          - _BoxReturnToHost
       configs:
         Debug:
           # 本地 Xcode Run 更新当前 Team 对应的安装身份；Release 保持规范 ID，
@@ -376,6 +402,44 @@ targets:
           - $(PROJECT_DIR)/Vendor/DeviceSupport/libimobiledevice/src
           - $(PROJECT_DIR)/Vendor/DeviceSupport/libusbmuxd/include
           - $(PROJECT_DIR)/Vendor/DeviceSupport/libimobiledevice-glue/include
+  # Box 客内钩子库（LiveContainer 的 TweakLoader 适配版）。必须是独立
+  # 动态库：客准备阶段把加载命令注入客主程序，客进程启动时由 dyld 加载它，
+  # constructor 里装钩子；它不链接主 App（回宿主靠 dlsym 找 BoxReturnToHost），
+  # 产物由 Seal target 嵌入 Frameworks/TweakLoader.dylib。
+  TweakLoader:
+    type: library.dynamic
+    platform: iOS
+    deploymentTarget: "17.4"
+    sources:
+      - path: Seal/Features/Box/TweakLoader
+    dependencies:
+      # 只列源码真用到的系统框架：LAContext（LocalAuthentication）、
+      # UNUserNotificationCenter（UserNotifications）、UTType
+      # （UniformTypeIdentifiers）、SecTask*（Security，私有声明在
+      # BoxTweakFoundationPrivate.h，符号在 Security 框架里）。
+      # CommonCrypto/MachO/ObjectiveC/Darwin 是模块、随 libSystem 解析，
+      # 不需要也不应该显式链接；BackgroundTasks 是运行时 dlopen 的，
+      # 刻意不链接（低版本系统上没有该框架，链接了会加载失败）。
+      - framework: Foundation
+      - framework: UIKit
+      - framework: Security
+      - framework: LocalAuthentication
+      - framework: UserNotifications
+      - framework: UniformTypeIdentifiers
+    settings:
+      base:
+        PRODUCT_NAME: TweakLoader
+        # 产物必须是 TweakLoader.dylib（客注入路径与软链都按这个名字找），
+        # 不能带动态库默认的 lib 前缀。
+        EXECUTABLE_PREFIX: ""
+        # install name 用 @rpath 形式（与上游 LiveContainer 一致），
+        # 不把构建机绝对路径烧进 dylib；客侧按 @loader_path 相对路径加载。
+        DYLIB_INSTALL_NAME_BASE: "@rpath"
+        SKIP_INSTALL: YES
+        # 源码按 ARC 写（上游即 ARC），与主 App 同步显式打开。
+        CLANG_ENABLE_OBJC_ARC: YES
+        TARGETED_DEVICE_FAMILY: "1,2"
+        GENERATE_INFOPLIST_FILE: NO
   SealTests:
     type: bundle.unit-test
     platform: iOS

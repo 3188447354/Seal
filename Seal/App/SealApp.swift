@@ -90,7 +90,9 @@ final class SealIncomingURLQueue: ObservableObject {
     }
 }
 
-@main
+// 不再用 @main：进程入口已移到 Seal/App/main.m，先由 Box 运行时分流
+// （进客 / 回宿主），回宿主时才经文件末尾的 SealSwiftMain 调到这里。
+// 这样客进程不会先把 SwiftUI 生命周期与 init 副作用跑一遍再伪造身份。
 @MainActor
 struct SealApp: App {
     @UIApplicationDelegateAdaptor(SealAppDelegate.self) private var appDelegate
@@ -204,4 +206,17 @@ struct SealApp: App {
             }
         }
     }
+}
+
+/// main.m 分流回宿主后调用的 Swift 入口（C 符号 `SealSwiftMain`）。
+/// argc/argv 不用转发：SwiftUI 的 `App.main()` 内部自己从
+/// `CommandLine` 取参数调 UIApplicationMain，与原来 @main 时一致。
+/// main() 在主线程执行，`assumeIsolated` 只是把这一事实告诉编译器，
+/// 不做任何线程跳转。
+@_cdecl("SealSwiftMain")
+func SealSwiftMain(_ argc: Int32, _ argv: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>) -> Int32 {
+    MainActor.assumeIsolated {
+        SealApp.main()
+    }
+    return 0
 }

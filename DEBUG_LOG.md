@@ -1,3 +1,7 @@
+# 2026-12-14｜Box 128 钥匙串组签入 Seal 本体
+
+现象：宿主 entitlements 已声明 128 个 Box 客组，但打包种子只写 widgets 组，Seal 自签/导入证书续签又整表保留运行组，客组签不进真机包。根因：签名器以二进制现有 entitlements 为请求，且运行组保留逻辑覆盖新声明。修复：打包时从 `Seal.entitlements` 可重复生成主 App 种子（Seal 自身组在前、128 客组在后、占位 team 段）；Apple ID 与导入证书两条 Seal 签名路径共用纯函数合并，运行组保序在前，只追加描述文件实际授权的客组；企业 `sign-ipa.sh` 同样保留 profile 具体组顺序后追加授权客组。涉及 `SealKeychainAccessGroupPolicy` 及单测、两条签名路径、打包/企业签名脚本与守卫断言。验证：脚本语法及内嵌 Python 夹具本地通过；Swift 未编译、守卫未本地执行、profile 是否授权客组待真机读签名 entitlements 确认。
+
 # 2026-12-07｜Box 分支标准发行回归检查修复
 
 run 47801307852：swift-regression 因旧 Draft 传入新版 InstalledAppDraft 入口无法编译；build-package 因 R137 仍查找已改名 markPaired() 终止。修复测试输入类型与安全检查的真实配对状态（凭据已保存、返回验证，不冒称连接已成功），保留 alert 和活动生命周期断言。没有放宽正式发行门。待新 CI 验证。

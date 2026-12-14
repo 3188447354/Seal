@@ -4136,7 +4136,8 @@ actor ApplePortalSigningService {
         }
         // 更新 Seal 时沿用运行包的默认钥匙串组。描述文件中的 Team.* 是
         // 授权模板，不能直接作为更新包的默认组，否则旧账号凭据不可见。
-        let mainAppKeychainAccessGroups: [String]? = {
+        // Box 客组只能在运行组之后追加，合并在主描述文件解析后完成。
+        let runningSealKeychainGroups: [String]? = {
             guard preserveRunningSealKeychainGroup,
                   Bundle.main.bundleIdentifier == mainBundleID,
                   let executableURL = Bundle.main.executableURL,
@@ -4164,6 +4165,29 @@ actor ApplePortalSigningService {
                 return nil
             }
             return authDetails
+        }()
+        // 签 Seal 本体时，运行组（或无运行身份时的 Seal 自身 App ID 组）
+        // 必须排在 Box 客组之前。只追加主描述文件实际授权的客组；未授权时
+        // 保持原有运行组行为，不让客组把整表拖入签名器拒绝分支。
+        let mainAppKeychainAccessGroups: [String]? = {
+            guard preserveRunningSealKeychainGroup else { return nil }
+            let baseGroups = runningSealKeychainGroups
+                ?? ["\(team.identifier).\(mainBundleID)"]
+            let authorizedRules: [String] = {
+                guard case .array(let values)? =
+                        mainAuthDetailsForGroups?.entitlements["keychain-access-groups"] else {
+                    return []
+                }
+                return values.compactMap {
+                    guard case .string(let rule) = $0 else { return nil }
+                    return rule
+                }
+            }()
+            return SealKeychainAccessGroupPolicy.mergedGroups(
+                runningGroups: baseGroups,
+                teamIdentifier: team.identifier,
+                authorizedRules: authorizedRules
+            )
         }()
         if let mainAuthData,
            let authDetails = mainAuthDetailsForGroups {

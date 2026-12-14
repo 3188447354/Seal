@@ -4,8 +4,8 @@ enum BoxBootstrapStage: String, Sendable {
     case preparingGuest = "正在检查应用"
     case inspectingHost = "正在检查 Seal 签名身份"
     case initializingContainer = "正在初始化数据目录"
-    case transferringGuest = "正在向独立运行扩展传输应用"
     case signingGuest = "正在签名并校验应用"
+    case launchingGuest = "正在启动应用"
 }
 
 enum BoxBootstrapError: LocalizedError, Equatable {
@@ -68,8 +68,8 @@ struct BoxLaunchEnvironment: Equatable, Sendable {
     }
 }
 
-/// Only a preparation result. There is intentionally no running state until
-/// an authorized runtime provides an actual launch acknowledgement.
+/// A preparation-check result. The classic-mode launch itself is requested
+/// through BoxLaunchGuestApp; this value only describes the checks.
 struct BoxBootstrapResult: Sendable {
     let architectures: [String]
     let hostIdentity: BoxHostSigningIdentity
@@ -83,10 +83,13 @@ struct BoxBootstrapResult: Sendable {
         case false?: material = "未找到与 Seal 本体相同的本机签名证书及私钥。"
         case nil: material = "尚未检查本机签名材料。"
         }
-        return "应用准备检查通过（" + architectures.joined(separator: "、") + "），Seal 签名身份检查通过（" + kind + "），数据目录已初始化。" + material + "Guest 签名与运行服务尚未接入，应用没有启动。"
+        return "应用准备检查通过（" + architectures.joined(separator: "、") + "），Seal 签名身份检查通过（" + kind + "），数据目录已初始化。" + material
     }
 }
 
+/// Preparation-check coordinator retained for the checks above; the launch
+/// path itself goes through BoxImportLibrary.prepareGuestForLaunch and
+/// BoxRuntime, which report the same stages.
 actor BoxBootstrap {
     typealias Prepare = @Sendable (UUID) async throws -> [String]
     typealias Inspect = @Sendable () async throws -> BoxHostSigningIdentity

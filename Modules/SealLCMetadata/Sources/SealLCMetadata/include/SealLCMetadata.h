@@ -6,4 +6,11 @@ FOUNDATION_EXPORT int SealLCCheckCodeSignature(int fd, uint64_t sliceOffset, uin
                                               uint64_t signatureOffset, uint64_t signatureSize);
 /// Convert only an unencrypted staged ARM64 executable; the output must be re-signed.
 FOUNDATION_EXPORT BOOL SealLCConvertGuestExecutable(NSURL *url);
+#define SealLCGuestConversionNoSpaceForTweakLoader (1 << 0)
+#define SealLCGuestConversionSegCountMismatch (1 << 1)
+#define SealLCGuestConversionMisalignedLinkedit (1 << 2)
+/// Convert + optionally inject TweakLoader. Returns flag bits >= 0, or -1 on failure.
+FOUNDATION_EXPORT int SealLCConvertGuestExecutableWithInjection(NSURL *url, BOOL injectTweakLoader);
+/// arm64e slice cpusubtype |= CPU_SUBTYPE_LIB64 (fat header synced). Best effort, YES if file parsed.
+FOUNDATION_EXPORT BOOL SealLCFixupARM64eSlice(NSURL *url);
 NS_ASSUME_NONNULL_END
