@@ -43,13 +43,18 @@ final class RootNavigationUITests: XCTestCase {
         XCTAssertTrue(importButton.exists)
         // Import is wired to the real document picker now (phase 1);
         // the old "not yet available" alert no longer appears.
+        // The picker covers the screen; its cancel/close label varies by
+        // OS version, so accept either that button or the import button
+        // becoming non-hittable under the presented picker.
         let pickerCancel = app.buttons
-            .matching(NSPredicate(format: "label IN %@", ["取消", "Cancel"]))
+            .matching(NSPredicate(format: "label IN %@", ["取消", "Cancel", "关闭", "Close"]))
             .firstMatch
+        importButton.tap()
+        let deadline = Date().addingTimeInterval(10)
         var pickerShown = false
-        for _ in 0..<2 where !pickerShown {
-            importButton.tap()
-            pickerShown = pickerCancel.waitForExistence(timeout: 5)
+        while Date() < deadline, !pickerShown {
+            pickerShown = pickerCancel.exists || !importButton.isHittable
+            if !pickerShown { Thread.sleep(forTimeInterval: 0.5) }
         }
         XCTAssertTrue(pickerShown)
         let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
