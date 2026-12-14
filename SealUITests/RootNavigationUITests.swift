@@ -41,8 +41,17 @@ final class RootNavigationUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["暂无容器应用"].exists)
         let importButton = app.buttons["box-import-toolbar-button"]
         XCTAssertTrue(importButton.exists)
-        importButton.tap()
-        XCTAssertTrue(app.alerts["导入应用"].waitForExistence(timeout: 5))
+        // Import is wired to the real document picker now (phase 1);
+        // the old "not yet available" alert no longer appears.
+        let pickerCancel = app.buttons
+            .matching(NSPredicate(format: "label IN %@", ["取消", "Cancel"]))
+            .firstMatch
+        var pickerShown = false
+        for _ in 0..<2 where !pickerShown {
+            importButton.tap()
+            pickerShown = pickerCancel.waitForExistence(timeout: 5)
+        }
+        XCTAssertTrue(pickerShown)
         let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
         attachment.name = "Box UI - empty library"
         attachment.lifetime = .keepAlways
