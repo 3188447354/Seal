@@ -219,7 +219,7 @@ void BoxRelaunchHostWithURL(NSURL *url) {
         // referencing the extern (a non-lazy data binding could fail the
         // whole dylib load). Upstream only referenced it from host code.
         NSString *payloadKey = nil;
-        NSString **payloadKeyPtr = (NSString **)dlsym(RTLD_DEFAULT, "FBSOpenApplicationOptionKeyPayloadURL");
+        NSString *const *payloadKeyPtr = (NSString *const *)dlsym(RTLD_DEFAULT, "FBSOpenApplicationOptionKeyPayloadURL");
         if (payloadKeyPtr) payloadKey = *payloadKeyPtr;
         if (url && payloadKey) {
             configuration.frontBoardOptions = @{payloadKey: url};
