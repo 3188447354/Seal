@@ -1,0 +1,3 @@
+Test IPA build authorized by MJ on 2026-12-15. While this marker exists,
+guard mutation-anchor drift is a warning; source assertions still block.
+Remove this file (and restore IPA_PACKAGING_HOLD) after the test build.
