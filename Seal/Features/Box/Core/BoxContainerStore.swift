@@ -34,7 +34,7 @@ enum BoxContainerError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .keychainGroupUnavailable:
-            return "容器过多，已没有可用的钥匙串隔离组，无法启动。请删掉不用的容器后再试。（SEAL-BOX-511）"
+            "容器过多，已没有可用的钥匙串隔离组，无法启动。请删掉不用的容器后再试。（SEAL-BOX-511）"
         case .invalidIndex: "容器记录不完整，已停止操作并保留数据。"
         case .invalidName: "请输入 1–64 个字符的有效容器名称。"
         case .invalidOperation: "容器不存在、不是当前容器，或不能删除最后一个容器。"
