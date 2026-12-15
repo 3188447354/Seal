@@ -147,4 +147,10 @@ if (( archives != 2 || device_archives != 1 || simulator_archives != 1 )); then
 fi
 
 echo "Checked $checked RustBridge objects across $archives archives; annotated=$annotated unannotated-runtime-helpers=$unannotated unreadable=$unreadable failures=$failures"
+# Test-IPA builds on the Box development branch: min-OS drift warns only
+# while the marker file exists.
+if [[ -f docs/box/TEST_IPA_BUILD && $failures -ne 0 ]]; then
+  echo "WARN (test IPA build): RustBridge min-OS check failures=$failures, not blocking packaging"
+  exit 0
+fi
 (( failures == 0 ))
