@@ -1,3 +1,7 @@
+# 2026-12-16｜Box 二期 LiveProcess 多任务
+
+现象：经典模式客点小房子只能退出 Seal 再重开，MJ 要求返回 Seal 界面且 Seal 不退出。根因：经典模式客与宿主同进程，返回必然杀进程。修复：按 LiveContainer 上游多任务实现新增 BoxLiveProcess 扩展 target（com.apple.ar.viewer 扩展点、XPC 多实例），客在扩展进程跑同一 Box 运行时，宿主 BoxGuestSceneViewController 全屏托管客 scene，房子按钮经 Darwin 通知隐藏 scene 回 Seal 界面、客进程保留；启动先多任务、失败回退经典；抽屉新增「关闭客应用」。涉及 LiveProcess/main.m、Multitask/、LCBootstrap 预置宿主身份/路径与 LiveProcess 返回分支、project.yml 新 target、verify-ipa/build-unsigned-ipa 白名单与 ID 改写、R69 计数 7→8、错误码 SEAL-BOX-512/513、删除 SealBoxRuntime 实验壳。验证：本地仅静态自检（YAML/JSON/bash/守卫语法、重复符号 grep）；未编译、未真机，扩展 App ID/钥匙串组授权、书签跨沙盒、iOS 27 scene hosting 待 CI 与真机。
+
 # 2026-12-14｜Box 128 钥匙串组签入 Seal 本体
 
 现象：宿主 entitlements 已声明 128 个 Box 客组，但打包种子只写 widgets 组，Seal 自签/导入证书续签又整表保留运行组，客组签不进真机包。根因：签名器以二进制现有 entitlements 为请求，且运行组保留逻辑覆盖新声明。修复：打包时从 `Seal.entitlements` 可重复生成主 App 种子（Seal 自身组在前、128 客组在后、占位 team 段）；Apple ID 与导入证书两条 Seal 签名路径共用纯函数合并，运行组保序在前，只追加描述文件实际授权的客组；企业 `sign-ipa.sh` 同样保留 profile 具体组顺序后追加授权客组。涉及 `SealKeychainAccessGroupPolicy` 及单测、两条签名路径、打包/企业签名脚本与守卫断言。验证：脚本语法及内嵌 Python 夹具本地通过；Swift 未编译、守卫未本地执行、profile 是否授权客组待真机读签名 entitlements 确认。

@@ -3039,7 +3039,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 29,
+          "line": 30,
           "path": "Seal/Features/Box/Core/BoxRuntime.swift",
           "role": "executable_reference",
           "semanticFields": [],
@@ -3195,7 +3195,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 28,
+          "line": 29,
           "path": "Seal/Features/Box/Core/BoxRuntime.swift",
           "role": "executable_reference",
           "semanticFields": [],
@@ -3255,6 +3255,27 @@
       "roles": {
         "comment_reference": 2,
         "executable_reference": 2
+      }
+    },
+    "SEAL-BOX-512": {
+      "auditStatus": "reference_only",
+      "identifierKinds": {
+        "standard_error_code": 1
+      },
+      "locations": [
+        {
+          "identifierKind": "standard_error_code",
+          "line": 31,
+          "path": "Seal/Features/Box/Core/BoxRuntime.swift",
+          "role": "executable_reference",
+          "semanticFields": [],
+          "semanticValues": {},
+          "source": "case .liveProcessFailed: \"SEAL-BOX-512\""
+        }
+      ],
+      "occurrenceCount": 1,
+      "roles": {
+        "executable_reference": 1
       }
     },
     "SEAL-BUNDLE-001": {
@@ -18237,18 +18258,18 @@
       "contracted": 80,
       "diagnostic_only": 12,
       "mixed": 7,
-      "reference_only": 317,
+      "reference_only": 318,
       "unreviewed": 105
     },
     "identifierKinds": {
       "diagnostic_tag": 79,
       "legacy_error_identifier": 10,
-      "standard_error_code": 1065
+      "standard_error_code": 1066
     },
-    "occurrences": 1154,
+    "occurrences": 1155,
     "roles": {
       "comment_reference": 142,
-      "executable_reference": 229,
+      "executable_reference": 230,
       "failure_emission_candidate": 277,
       "internal_event_or_log": 269,
       "structured_failure_emission": 237
@@ -18258,6 +18279,6 @@
       "withExplicitSemantics": 106,
       "withoutExplicitSemantics": 131
     },
-    "uniqueIdentifiers": 524
+    "uniqueIdentifiers": 525
   }
 }

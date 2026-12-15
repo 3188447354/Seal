@@ -80,10 +80,12 @@ allowed_exact=(
   "Payload/Seal.app/PlugIns/"
   "Payload/Seal.app/PlugIns/SealLiveActivity.appex/"
   "Payload/Seal.app/PlugIns/SealTunnel.appex/"
+  "Payload/Seal.app/PlugIns/BoxLiveProcess.appex/"
 )
 allowed_prefixes=(
   "Payload/Seal.app/PlugIns/SealLiveActivity.appex/"
   "Payload/Seal.app/PlugIns/SealTunnel.appex/"
+  "Payload/Seal.app/PlugIns/BoxLiveProcess.appex/"
 )
 if grep -q '^Payload/Seal\.app/PlugIns/' <<<"$entries"; then
   while IFS= read -r entry; do
@@ -105,7 +107,7 @@ if grep -q '^Payload/Seal\.app/PlugIns/' <<<"$entries"; then
       exit 1
     fi
   done < <(grep '^Payload/Seal\.app/PlugIns/' <<<"$entries")
-  for extension in SealLiveActivity SealTunnel; do
+  for extension in SealLiveActivity SealTunnel BoxLiveProcess; do
     extension_path="Payload/Seal.app/PlugIns/${extension}.appex"
     extension_prefix="${extension_path}/"
     if ! grep -q "^${extension_prefix}" <<<"$entries"; then
@@ -140,6 +142,7 @@ if grep -q '^Payload/Seal\.app/PlugIns/' <<<"$entries"; then
     fi
     expected_point="com.apple.widgetkit-extension"
     [[ "$extension" == "SealTunnel" ]] && expected_point="com.apple.networkextension.packet-tunnel"
+    [[ "$extension" == "BoxLiveProcess" ]] && expected_point="com.apple.ar.viewer"
     if [[ "$extension_point" != "$expected_point" ]]; then
       echo "${extension}.appex has an invalid NSExtensionPointIdentifier: $extension_point" >&2
       exit 1

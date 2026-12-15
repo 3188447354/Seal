@@ -6,3 +6,4 @@
 // 回宿主的 BoxReturnToHost 只给客内 TweakLoader 用 dlsym 找，都不经 Swift，
 // 但声明同在一个头里，Swift 侧看见也无害——不另拆头文件制造第二份声明。
 #import "BoxRuntimeBootstrap.h"
+#import "BoxGuestSceneViewController.h"

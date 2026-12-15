@@ -9,6 +9,7 @@ enum BoxAppDrawerAction: String, CaseIterable, Identifiable {
     case containers = "容器管理"
     case runtime = "运行设置"
     case plugins = "插件"
+    case closeGuest = "关闭客应用"
     case remove = "移除应用"
 
     var id: String { rawValue }

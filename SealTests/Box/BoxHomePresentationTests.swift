@@ -30,6 +30,6 @@ final class BoxHomePresentationTests: XCTestCase {
         app.usesCustomIcon = true
         XCTAssertEqual(app.iconStatusTitle, "已自定义")
         XCTAssertEqual(BoxAppDrawerAction.allCases.map(\.rawValue),
-                       ["App 名称", "App 图标", "容器管理", "运行设置", "插件", "移除应用"])
+                       ["App 名称", "App 图标", "容器管理", "运行设置", "插件", "关闭客应用", "移除应用"])
     }
 }

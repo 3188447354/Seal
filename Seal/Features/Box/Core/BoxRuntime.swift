@@ -22,11 +22,13 @@ enum BoxRuntimePhase: Equatable, Sendable {
 enum BoxRuntimeError: LocalizedError, Equatable {
     case busy
     case launchRequestFailed
+    case liveProcessFailed
 
     var code: String {
         switch self {
         case .busy: "SEAL-BOX-510"
         case .launchRequestFailed: "SEAL-BOX-503"
+        case .liveProcessFailed: "SEAL-BOX-512"
         }
     }
 
@@ -35,6 +37,7 @@ enum BoxRuntimeError: LocalizedError, Equatable {
         switch self {
         case .busy: message = "已有应用正在准备启动，请等它完成后再试。"
         case .launchRequestFailed: message = "启动请求未被系统接受，应用没有启动。请重试；仍失败时重启 Seal 后再试。"
+        case .liveProcessFailed: message = "多任务客进程启动失败，已回退经典模式。"
         }
         return message + "（" + code + "）"
     }
@@ -59,7 +62,18 @@ final class BoxRuntime: ObservableObject {
                 self?.phase = .preparing(appID, stage)
             }
         }, launch: { ticket in
-            BoxLaunchGuestApp(ticket.appID.uuidString, ticket.containerID.uuidString, nil)
+            // Phase 2 multitask first: guest runs in the LiveProcess
+            // extension, Seal stays alive. Classic mode is the fallback
+            // when the extension cannot start.
+            Task { @MainActor in
+                let started = await BoxMultitaskManager.shared.launch(
+                    appID: ticket.appID, containerID: ticket.containerID)
+                if !started {
+                    _ = BoxLaunchGuestApp(ticket.appID.uuidString,
+                                          ticket.containerID.uuidString, nil)
+                }
+            }
+            return true
         })
     }
 

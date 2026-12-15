@@ -373,6 +373,13 @@ static NSString *invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     setenv("LC_GLOBAL_TWEAKS_FOLDER", tweakFolder.UTF8String, 1);
     NSString *tweakLoaderPath = [tweakFolder stringByAppendingPathComponent:@"TweakLoader.dylib"];
     NSString *tweakLoaderTarget = [boxHostBundle.bundlePath stringByAppendingPathComponent:@"Frameworks/TweakLoader.dylib"];
+    if (![fm fileExistsAtPath:tweakLoaderTarget]) {
+        // LiveProcess extension lives in Seal.app/PlugIns/BoxLiveProcess.appex;
+        // TweakLoader.dylib is embedded in the host app's Frameworks.
+        NSString *hostAppPath = [[boxHostBundle.bundlePath
+            stringByDeletingLastPathComponent] stringByDeletingLastPathComponent];
+        tweakLoaderTarget = [hostAppPath stringByAppendingPathComponent:@"Frameworks/TweakLoader.dylib"];
+    }
     NSString *existingTarget = [fm destinationOfSymbolicLinkAtPath:tweakLoaderPath error:nil];
     if (![existingTarget isEqualToString:tweakLoaderTarget]) {
         remove(tweakLoaderPath.UTF8String);
@@ -549,13 +556,21 @@ static void exceptionHandler(NSException *exception) {
 
 int BoxBootstrapMain(int argc, char *argv[]) {
     boxHostBundle = NSBundle.mainBundle;
-    boxHostBundleIdValue = [boxHostBundle.bundleIdentifier copy];
+    // LiveProcess extension: host identity/home arrive via environment
+    // (main bundle here is the extension, home is the extension sandbox).
+    const char *presetHostBundleID = getenv("BOX_HOST_BUNDLE_ID");
+    boxHostBundleIdValue = presetHostBundleID
+        ? [@(presetHostBundleID) copy]
+        : [boxHostBundle.bundleIdentifier copy];
     boxHostBundlePathValue = [boxHostBundle.bundlePath copy];
     boxHostDefaults = NSUserDefaults.standardUserDefaults;
 
-    // Capture the real host home before any guest faking.
-    NSString *hostHome = NSHomeDirectory();
-    setenv("BOX_HOST_HOME", hostHome.fileSystemRepresentation, 1);
+    // Capture the real host home before any guest faking. Respect a preset
+    // BOX_HOST_HOME from the LiveProcess entry point.
+    if (!getenv("BOX_HOST_HOME")) {
+        NSString *hostHome = NSHomeDirectory();
+        setenv("BOX_HOST_HOME", hostHome.fileSystemRepresentation, 1);
+    }
 
     NSString *selectedApp = [boxHostDefaults stringForKey:@"box.selectedAppID"];
     NSString *selectedContainer = [boxHostDefaults stringForKey:@"box.selectedContainerID"];
@@ -656,6 +671,15 @@ static void BoxReturnLog(NSString *line) {
 __attribute__((used, visibility("default")))
 void BoxReturnToHost(void) {
     BoxReturnLog([NSString stringWithFormat:@"return tapped hostId=%@", boxHostBundleIdValue]);
+    if (getenv("BOX_LIVEPROCESS")) {
+        // Multitask: the Seal host process is alive hosting this guest's
+        // scene. Just ask it to hide the scene; neither process exits.
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            CFSTR("com.mjorb.seal.box.returnToHost"), NULL, NULL, true);
+        BoxReturnLog(@"liveprocess return notification posted");
+        return;
+    }
     if (!boxHostBundle) {
         boxHostBundle = NSBundle.mainBundle;
     }

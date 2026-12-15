@@ -50,6 +50,9 @@ struct BoxLibraryHomeView: View {
             onAppAction: { app, action in
                 guard !isLoading, !busy else { return }
                 switch action {
+                case .closeGuest:
+                    BoxMultitaskManager.shared.close(appID: app.id)
+                    notice = "客应用已关闭，数据保留。"
                 case .remove:
                     containerWork = true
                     Task {

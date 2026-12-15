@@ -138,6 +138,14 @@ if tunnel.get("CFBundleIdentifier") != old_id + ".SealTunnel":
 tunnel["CFBundleIdentifier"] = base_id + ".SealTunnel"
 with tunnel_info.open("wb") as f:
     plistlib.dump(tunnel, f, fmt=plistlib.FMT_BINARY, sort_keys=False)
+liveprocess_info = app / "PlugIns" / "BoxLiveProcess.appex" / "Info.plist"
+with liveprocess_info.open("rb") as f:
+    liveprocess = plistlib.load(f)
+if liveprocess.get("CFBundleIdentifier") != old_id + ".BoxLiveProcess":
+    raise SystemExit("Unexpected BoxLiveProcess bundle identity")
+liveprocess["CFBundleIdentifier"] = base_id + ".BoxLiveProcess"
+with liveprocess_info.open("wb") as f:
+    plistlib.dump(liveprocess, f, fmt=plistlib.FMT_BINARY, sort_keys=False)
 plugins = app / "PlugIns"
 if plugins.is_dir():
     for item in plugins.iterdir():
@@ -148,7 +156,7 @@ if plugins.is_dir():
                 shutil.rmtree(item)
             else:
                 item.unlink()
-    allowed = {"SealLiveActivity.appex", "SealTunnel.appex"}
+    allowed = {"SealLiveActivity.appex", "SealTunnel.appex", "BoxLiveProcess.appex"}
     unexpected = [item.name for item in plugins.iterdir() if item.name not in allowed]
     if unexpected:
         raise SystemExit("Unexpected app components: " + ", ".join(unexpected))
@@ -240,6 +248,7 @@ with zipfile.ZipFile(ipa) as package:
         app_path,
         "Payload/Seal.app/PlugIns/SealLiveActivity.appex/Info.plist",
         "Payload/Seal.app/PlugIns/SealTunnel.appex/Info.plist",
+        "Payload/Seal.app/PlugIns/BoxLiveProcess.appex/Info.plist",
     ):
         info = app_info if path == app_path else plistlib.loads(package.read(path))
         actual = (info.get("CFBundleShortVersionString"), info.get("CFBundleVersion"))

@@ -61,6 +61,9 @@ targets:
           # 必须从主 App 排除：它靠注入客进程运行，编进宿主二进制既会与
           # dylib 重复定义符号，也会让钩子 constructor 在 Seal 本体里跑。
           - "Features/Box/TweakLoader/**"
+          # LiveProcess 是独立扩展 target（见下方 BoxLiveProcess）的入口，
+          # 含假 UIApplicationMain/NSExtensionMain，绝不能编进宿主二进制。
+          - "Features/Box/LiveProcess/**"
       # 与 Live Activity 扩展共享的属性定义。放在 `Shared/` 而不是 `Seal/` 下，
       # 是为了将来启用扩展时两个 target 都能引用同一个文件、且扩展不必用 `../` 跨出仓库根。
       - path: Shared
@@ -116,6 +119,10 @@ targets:
       - target: SealLiveActivity
         embed: true
       - target: SealTunnel
+        embed: true
+      # Box 二期多任务客进程扩展（LiveContainer LiveProcess 适配版）：
+      # 客跑在扩展进程，宿主托管 scene，返回不退 Seal。占 1 个 App ID 名额。
+      - target: BoxLiveProcess
         embed: true
       # Box 客内钩子库：只嵌入 Frameworks/、不链接主二进制（link: false）。
       # 它由客准备阶段注入的加载命令在客进程里加载，宿主本体从不调用它；
@@ -451,6 +458,50 @@ targets:
           - "-Wl,-U,_OBJC_CLASS_$_FBSSceneParameters"
           - "-Wl,-U,_OBJC_CLASS_$_LSApplicationWorkspace"
           - "-Wl,-U,_OBJC_CLASS_$_DOCConfiguration"
+  BoxLiveProcess:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.4"
+    sources:
+      - path: Seal/Features/Box/LiveProcess/main.m
+      - path: Seal/Features/Box/Runtime
+    info:
+      path: Seal/Features/Box/LiveProcess/Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.ar.viewer
+          NSExtensionPrincipalClass: BoxLiveProcessHandler
+          NSExtensionContextClass: NSExtensionContext
+          NSExtensionContextHostClass: NSExtensionContext
+          NSExtensionAttributes:
+            NSExtensionActivationRule: FALSEPREDICATE
+        XPCService:
+          ServiceType: Application
+          _MultipleInstances: true
+          _ProcessType: App
+    settings:
+      base:
+        TARGETED_DEVICE_FAMILY: "1,2"
+        PRODUCT_BUNDLE_IDENTIFIER: com.mjorb.seal.BoxLiveProcess
+        PRODUCT_NAME: BoxLiveProcess
+        GENERATE_INFOPLIST_FILE: NO
+        CODE_SIGN_STYLE: Automatic
+        SKIP_INSTALL: YES
+        ENABLE_DEBUG_DYLIB: NO
+        CLANG_ENABLE_OBJC_ARC: YES
+        CODE_SIGN_ENTITLEMENTS: Seal/Features/Box/LiveProcess/BoxLiveProcess.entitlements
+        STRIP_STYLE: debugging
+        COPY_PHASE_STRIP: NO
+        OTHER_LDFLAGS:
+          - "-Wl,-U,_OBJC_CLASS_$_FBSSceneParameters"
+          - "-Wl,-U,_OBJC_CLASS_$_LSApplicationWorkspace"
+          - "-Wl,-U,_OBJC_CLASS_$_DOCConfiguration"
+      configs:
+        Debug:
+          DEVELOPMENT_TEAM: 3432ZHJUF9
+          PRODUCT_BUNDLE_IDENTIFIER: com.mjorb.seal.$(DEVELOPMENT_TEAM).BoxLiveProcess
   SealTests:
     type: bundle.unit-test
     platform: iOS
