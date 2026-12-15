@@ -39,7 +39,13 @@ struct BoxLaunchEnvironment: Equatable, Sendable {
                 }
             }
             let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-            guard values.isDirectory == true, values.isSymbolicLink == false else {
+            // Directories inside the container may legitimately be symlinks:
+            // the runtime links tmp to the host TMPDIR and Documents/Inbox
+            // into the container on first launch. Ancestors above the
+            // container root stay strict.
+            let symlinkOK = create && values.isSymbolicLink == true
+            guard values.isDirectory == true,
+                  values.isSymbolicLink == false || symlinkOK else {
                 throw BoxBootstrapError.unsafeContainer
             }
             if create { try protector.protect(url) }
