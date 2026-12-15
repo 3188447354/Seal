@@ -634,8 +634,28 @@ NSString *BoxConsumeLaunchError(void) {
     return error;
 }
 
+static void BoxReturnLog(NSString *line) {
+    const char *hostHome = getenv("BOX_HOST_HOME");
+    if (!hostHome) return;
+    NSString *dir = [@(hostHome) stringByAppendingPathComponent:@"Documents/Logs"];
+    [NSFileManager.defaultManager createDirectoryAtPath:dir
+                            withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *path = [dir stringByAppendingPathComponent:@"box-return.log"];
+    NSString *entry = [NSString stringWithFormat:@"%@ %@\n", NSDate.date, line];
+    NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];
+    if (!handle) {
+        [entry writeToFile:path atomically:NO encoding:NSUTF8StringEncoding error:nil];
+        return;
+    }
+    [handle seekToEndOfFile];
+    [handle writeData:[entry dataUsingEncoding:NSUTF8StringEncoding]];
+    [handle synchronizeFile];
+    [handle closeFile];
+}
+
 __attribute__((used, visibility("default")))
 void BoxReturnToHost(void) {
+    BoxReturnLog([NSString stringWithFormat:@"return tapped hostId=%@", boxHostBundleIdValue]);
     if (!boxHostBundle) {
         boxHostBundle = NSBundle.mainBundle;
     }
@@ -644,5 +664,6 @@ void BoxReturnToHost(void) {
     // though the guest hooks are installed.
     BoxWriteHostDefaults(@{@"box.selectedAppID": @"ui"},
                          @[@"box.selectedContainerID", @"box.launchURL", @"boxGuestAppId"]);
+    BoxReturnLog(@"ui selection written, relaunching");
     [BoxSharedUtils relaunchSelfWithClassicMode:0];
 }

@@ -110,6 +110,19 @@ NSString *FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
         [workspace openApplicationWithBundleIdentifier:hostBundleId
                                          configuration:configuration
                                      completionHandler:^(BOOL success, NSError *error) {
+            const char *hostHome = getenv("BOX_HOST_HOME");
+            if (hostHome) {
+                NSString *path = [@(hostHome) stringByAppendingPathComponent:@"Documents/Logs/box-return.log"];
+                NSString *entry = [NSString stringWithFormat:@"%@ relaunch completion success=%d error=%@\n",
+                                   NSDate.date, success, error];
+                NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];
+                if (handle) {
+                    [handle seekToEndOfFile];
+                    [handle writeData:[entry dataUsingEncoding:NSUTF8StringEncoding]];
+                    [handle synchronizeFile];
+                    [handle closeFile];
+                }
+            }
             completionHandler(success);
         }];
     }
