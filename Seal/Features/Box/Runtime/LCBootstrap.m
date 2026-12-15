@@ -34,6 +34,13 @@ extern char **environ;
 static int (*appMain)(int, char **, char **);
 NSUserDefaults *boxHostDefaults;
 NSBundle *boxHostBundle;
+// Captured as plain strings before the main bundle is overwritten with the
+// guest's: afterwards NSBundle.mainBundle (and the boxHostBundle object,
+// which is the same singleton) reports the guest bundle identifier, so
+// reading it at return-to-host time targets the wrong preferences domain
+// and relaunches a bundle ID that is not installed.
+NSString *boxHostBundleIdValue;
+NSString *boxHostBundlePathValue;
 NSDictionary *boxGuestAppInfo;
 NSDictionary *boxGuestContainerInfo;
 NSString *boxGuestAppIdValue;
@@ -69,7 +76,7 @@ extern bool boxHostPrefsBypass;
 // go through CFPreferences with the bypass flag raised (the hook lets the
 // host domain through only while the flag is set).
 static void BoxWriteHostDefaults(NSDictionary<NSString *, id> *setValues, NSArray<NSString *> *removeKeys) {
-    NSString *hostBundleId = boxHostBundle.bundleIdentifier;
+    NSString *hostBundleId = boxHostBundleIdValue ?: boxHostBundle.bundleIdentifier;
     if (!hostBundleId) {
         return;
     }
@@ -542,6 +549,8 @@ static void exceptionHandler(NSException *exception) {
 
 int BoxBootstrapMain(int argc, char *argv[]) {
     boxHostBundle = NSBundle.mainBundle;
+    boxHostBundleIdValue = [boxHostBundle.bundleIdentifier copy];
+    boxHostBundlePathValue = [boxHostBundle.bundlePath copy];
     boxHostDefaults = NSUserDefaults.standardUserDefaults;
 
     // Capture the real host home before any guest faking.

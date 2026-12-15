@@ -15,6 +15,7 @@
 
 extern NSUserDefaults *boxHostDefaults;
 extern NSBundle *boxHostBundle;
+extern NSString *boxHostBundleIdValue;
 
 NSString *FBSOpenApplicationOptionKeyActivateAsClassic = @"__ActivateAsClassic";
 NSString *FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
@@ -23,7 +24,7 @@ NSString *FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
 
 + (NSString *)hostBundleIdentifier {
     // Runtime read: Debug builds carry a team suffix on the bundle ID.
-    return (boxHostBundle ?: NSBundle.mainBundle).bundleIdentifier;
+    return boxHostBundleIdValue ?: (boxHostBundle ?: NSBundle.mainBundle).bundleIdentifier;
 }
 
 + (NSString *)teamIdentifier {
