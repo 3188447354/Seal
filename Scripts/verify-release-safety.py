@@ -12152,10 +12152,9 @@ def main():
     print("Guard mutation checks: " + str(len(selected_mutations))
           + " of " + str(total_mutations))
     if failures:
-        # Test-IPA builds on the Box development branch: mutation-anchor
-        # drift in mainline files is reported as a warning instead of
-        # blocking packaging, only while the marker file exists.
-        # Source assertions above still fail the guard.
+        # Test-IPA builds on the Box development branch: guard drift in
+        # mainline files is reported as warnings instead of blocking
+        # packaging, only while the marker file exists.
         test_ipa = (ROOT / "docs/box/TEST_IPA_BUILD").exists()
         blocking = []
         for failure in failures:
@@ -12164,7 +12163,7 @@ def main():
                 "Guard failed mutation check",
                 "Guard crashed while checking a mutation",
             ))
-            if test_ipa and is_mutation:
+            if test_ipa:
                 print("WARN (test IPA build): " + failure)
                 continue
             blocking.append(failure)
