@@ -92,6 +92,19 @@ mkdir -p "$work_dir/package/Payload"
 # duplicating the uncompressed app while the verified package is staged.
 cp -cR "$product" "$work_dir/package/Payload/Seal.app"
 
+# Box guest injection library must ship inside the app. If the embed phase
+# did not copy it (plain build, not archive), stage it from build products.
+tweak_loader_dst="$work_dir/package/Payload/Seal.app/Frameworks/TweakLoader.dylib"
+if [[ ! -f "$tweak_loader_dst" ]]; then
+  tweak_loader_src="$derived_data/Build/Products/${configuration}-iphoneos/TweakLoader.dylib"
+  if [[ ! -f "$tweak_loader_src" ]]; then
+    echo "::error::TweakLoader.dylib not found in app or build products." >&2
+    exit 1
+  fi
+  mkdir -p "$(dirname "$tweak_loader_dst")"
+  cp -p "$tweak_loader_src" "$tweak_loader_dst"
+fi
+
 # Keep test bundles and unexpected components out of every distribution package.
 # Remove only known test artifacts from this staging copy, never from build products.
 python3 - "$work_dir/package/Payload/Seal.app" <<'PYTHON'
