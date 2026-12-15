@@ -328,6 +328,47 @@
     {
       "actions": [
         {
+          "title": "查看 Documents/Logs/box-multitask.log 与 box-liveprocess.log"
+        },
+        {
+          "title": "确认 Seal 包内含 BoxLiveProcess 扩展且签名完整后重试"
+        }
+      ],
+      "code": "SEAL-BOX-512",
+      "confidence": "conditional",
+      "kind": "failure",
+      "notEvidenceOf": [
+        "不能据此认定客 IPA 损坏。",
+        "不能据此认定容器数据损坏。"
+      ],
+      "source": [
+        "Seal/Features/Box/Core/BoxRuntime.swift:launch"
+      ],
+      "summary": "Box 多任务客进程（LiveProcess 扩展）启动失败，已回退经典模式启动。"
+    },
+    {
+      "actions": [
+        {
+          "title": "查看 Documents/Logs/box-multitask.log"
+        },
+        {
+          "title": "关闭该客后重新启动"
+        }
+      ],
+      "code": "SEAL-BOX-513",
+      "confidence": "conditional",
+      "kind": "failure",
+      "notEvidenceOf": [
+        "不能据此认定客应用本身闪退。"
+      ],
+      "source": [
+        "Seal/Features/Box/Multitask/BoxGuestSceneViewController.m:setUpAppPresenter"
+      ],
+      "summary": "Box 客 scene 托管失败，客进程已启动但界面未能呈现。"
+    },
+    {
+      "actions": [
+        {
           "title": "重新读取证书列表确认状态"
         },
         {
