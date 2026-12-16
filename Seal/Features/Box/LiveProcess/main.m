@@ -29,7 +29,7 @@ static BOOL retrievedAppInfoReady;
 }
 - (void)beginRequestWithExtensionContext:(NSExtensionContext *)context {
     extensionContext = context;
-    id userInfo = context.inputItems.firstObject.userInfo;
+    id userInfo = [(NSExtensionItem *)context.inputItems.firstObject userInfo];
     retrievedAppInfo = [userInfo isKindOfClass:NSDictionary.class] ? userInfo : nil;
     retrievedAppInfoReady = YES;
     // Return control to BoxLiveProcessMain
