@@ -114,7 +114,7 @@ static void BoxWriteHostDefaults(NSDictionary<NSString *, id> *setValues, NSArra
 // every existing consumer shows it; structured copies ride alongside
 // for the host to log/clear.
 static NSDictionary<NSString *, id> *BoxLaunchErrorValues(NSString *error, NSString *appID) {
-    NSString *stamp = [NSISO8601DateFormatter new].stringFromDate(NSDate.date);
+    NSString *stamp = [[NSISO8601DateFormatter new] stringFromDate:NSDate.date];
     NSString *attributed = [NSString stringWithFormat:@"[%@ @ %@] %@",
         appID.length ? appID : @"unknown-app", stamp, error ?: @"unknown error"];
     return @{@"box.error": attributed,
