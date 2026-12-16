@@ -60,7 +60,12 @@ entries="$(unzip -Z1 "$ipa")"
 # plist 字段读取：键缺失时输出空串而不是让 set -e 直接退出，
 # 这样「应为某值」与「应缺失」两种断言都能给出带字段名的报错。
 plist_value() {
-  plutil -extract "$2" raw "$1" 2>/dev/null || true
+  local value
+  value="$(plutil -extract "$2" raw "$1" 2>/dev/null)" || value=""
+  case "$value" in
+    *"Could not extract value"*) value="" ;;
+  esac
+  printf '%s' "$value"
 }
 require_plist_value() {
   local label="$1" file="$2" key="$3" expected="$4" actual
