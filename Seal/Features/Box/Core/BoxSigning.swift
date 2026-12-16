@@ -169,11 +169,19 @@ struct BoxSigning: Sendable {
         try Task.checkCancellation()
 
         guard let certificate = X509Certificate(data: material.certificate) else {
+            BoxLog.write("guest sign failed stage=material reason=certificate-unparsable")
             throw BoxSigningError.localMaterialUnavailable
         }
         let keyData: Data
         do {
             keyData = try KeyStore(certificate: certificate, privateKey: material.privateKey).exportP12()
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            BoxLog.write("guest sign failed stage=p12-export error=\(Self.describe(error))")
+            throw BoxSigningError.guestSignatureInvalid
+        }
+        do {
             try CodeSigner.sign(appPath: guest.bundleURL.path, keyData: keyData,
                                 teamID: host.teamIdentifier,
                                 identifierOverride: hostBundleIdentifier,
@@ -181,6 +189,7 @@ struct BoxSigning: Sendable {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
+            BoxLog.write("guest sign failed stage=code-signer error=\(Self.describe(error))")
             throw BoxSigningError.guestSignatureInvalid
         }
         try Task.checkCancellation()
@@ -190,33 +199,76 @@ struct BoxSigning: Sendable {
         do {
             _ = try BoxGuestImageInspector.inspect(guest.executableURL,
                                                    verifySystemSignature: true, convertedExecutable: true)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            BoxLog.write("guest sign failed stage=system-signature error=\(Self.describe(error))")
+            throw BoxSigningError.guestSignatureInvalid
+        }
+        do {
             let parser = try CodeSignKit.MachOParser(url: guest.executableURL)
+            let entitlements = Self.entitlementsState(parser)
             guard parser.bundleIdentifier() == hostBundleIdentifier,
                   parser.teamID() == host.teamIdentifier,
-                  Self.hasEmptyEntitlements(parser) else {
+                  entitlements.isEmpty else {
+                BoxLog.write("guest sign failed stage=identity "
+                    + "identifier=\(parser.bundleIdentifier() ?? "<nil>") "
+                    + "expectedIdentifier=\(hostBundleIdentifier) "
+                    + "team=\(parser.teamID() ?? "<nil>") "
+                    + "expectedTeam=\(host.teamIdentifier) "
+                    + entitlements.summary)
                 throw BoxSigningError.guestSignatureInvalid
             }
+            BoxLog.write("guest sign ok identifier=\(hostBundleIdentifier) "
+                + "team=\(host.teamIdentifier) " + entitlements.summary)
         } catch let error as BoxSigningError {
             throw error
         } catch is CancellationError {
             throw CancellationError()
         } catch {
+            BoxLog.write("guest sign failed stage=identity-parse error=\(Self.describe(error))")
             throw BoxSigningError.guestSignatureInvalid
         }
         return flags
     }
 
-    private static func hasEmptyEntitlements(_ parser: CodeSignKit.MachOParser) -> Bool {
-        // Fail closed: an entitlements blob that cannot be parsed is not
-        // evidence of empty entitlements.
-        guard let entitlements = try? parser.entitlements() else { return false }
+    /// Underlying error in one log-safe line: dynamic type plus the
+    /// localized description (BoxLog redacts paths/emails and truncates).
+    private static func describe(_ error: Error) -> String {
+        "\(type(of: error)): \(error.localizedDescription)"
+    }
+
+    /// Whether the signed Guest carries no entitlements, with a log summary.
+    ///
+    /// The Guest is signed with an empty entitlement provider, so
+    /// CodeSignKit writes no entitlements slot at all (MachOSigner only
+    /// emits slot 5/7 for non-empty XML) and `parser.entitlements()`
+    /// throws `missingSignature` for the absent slot. That absence IS the
+    /// empty state, not a parse failure -- treating it as invalid made
+    /// every Guest fail SEAL-BOX-504 in 1.1.8. A present-but-unparsable
+    /// blob still fails closed.
+    private static func entitlementsState(
+        _ parser: CodeSignKit.MachOParser
+    ) -> (isEmpty: Bool, summary: String) {
+        let entitlements: String
+        do {
+            entitlements = try parser.entitlements()
+        } catch CodeSignKit.MachOParserError.missingSignature {
+            return (true, "entitlements=none(no-slot)")
+        } catch {
+            return (false, "entitlements=unparsable error=\(describe(error))")
+        }
         let trimmed = entitlements.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty { return true }
-        // An entitlements blob holding an empty dictionary grants nothing.
+        if trimmed.isEmpty { return (true, "entitlements=empty-blob") }
         guard let data = trimmed.data(using: .utf8),
               let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
-              let dictionary = plist as? [String: Any] else { return false }
-        return dictionary.isEmpty
+              let dictionary = plist as? [String: Any] else {
+            return (false, "entitlements=unparsable bytes=\(trimmed.utf8.count)")
+        }
+        if dictionary.isEmpty { return (true, "entitlements=empty-dict") }
+        // Key names only; values can carry team/group identifiers.
+        let keys = dictionary.keys.sorted().joined(separator: ",")
+        return (false, "entitlements=nonempty keys=\(keys)")
     }
 
     /// Convert appex/xpc main executables without TweakLoader injection.
@@ -307,10 +359,19 @@ struct BoxSigning: Sendable {
                                                   verifySystemSignature: true,
                                                   convertedExecutable: true)
             let parser = try CodeSignKit.MachOParser(url: executableURL)
-            return parser.bundleIdentifier() == hostBundleIdentifier
+            let entitlements = entitlementsState(parser)
+            let valid = parser.bundleIdentifier() == hostBundleIdentifier
                 && parser.teamID() == host.teamIdentifier
-                && hasEmptyEntitlements(parser)
+                && entitlements.isEmpty
+            if !valid {
+                BoxLog.write("prepared guest reuse rejected "
+                    + "identifier=\(parser.bundleIdentifier() ?? "<nil>") "
+                    + "team=\(parser.teamID() ?? "<nil>") "
+                    + entitlements.summary)
+            }
+            return valid
         } catch {
+            BoxLog.write("prepared guest reuse rejected error=\(describe(error))")
             return false
         }
     }
