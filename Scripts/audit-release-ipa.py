@@ -176,7 +176,7 @@ def seed_failures(relative, entitlements):
                 prefixes.add(prefix)
                 suffixes.append(suffix if dot else "")
             wanted = (["com.mjorb.seal"] + BOX_KEYCHAIN_SUFFIXES) if keychain == "seal" \
-                else BOX_KEYCHAIN_SUFFIXES
+                else ["com.mjorb.seal.BoxLiveProcess"] + BOX_KEYCHAIN_SUFFIXES[1:]
             if suffixes != wanted:
                 failures.append(
                     f"{relative}: seeded keychain-access-groups must be "
