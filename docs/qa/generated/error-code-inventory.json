@@ -3055,7 +3055,7 @@
     "SEAL-BOX-504": {
       "auditStatus": "reference_only",
       "identifierKinds": {
-        "standard_error_code": 1
+        "standard_error_code": 2
       },
       "locations": [
         {
@@ -3066,10 +3066,20 @@
           "semanticFields": [],
           "semanticValues": {},
           "source": "case .guestSignatureInvalid: \"SEAL-BOX-504\""
+        },
+        {
+          "identifierKind": "standard_error_code",
+          "line": 248,
+          "path": "Seal/Features/Box/Core/BoxSigning.swift",
+          "role": "comment_reference",
+          "semanticFields": [],
+          "semanticValues": {},
+          "source": "/// every Guest fail SEAL-BOX-504 in 1.1.8. A present-but-unparsable"
         }
       ],
-      "occurrenceCount": 1,
+      "occurrenceCount": 2,
       "roles": {
+        "comment_reference": 1,
         "executable_reference": 1
       }
     },
@@ -18517,11 +18527,11 @@
     "identifierKinds": {
       "diagnostic_tag": 79,
       "legacy_error_identifier": 10,
-      "standard_error_code": 1078
+      "standard_error_code": 1079
     },
-    "occurrences": 1167,
+    "occurrences": 1168,
     "roles": {
-      "comment_reference": 143,
+      "comment_reference": 144,
       "executable_reference": 241,
       "failure_emission_candidate": 277,
       "internal_event_or_log": 269,
