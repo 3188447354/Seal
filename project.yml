@@ -468,6 +468,8 @@ targets:
     info:
       path: Seal/Features/Box/LiveProcess/Info.plist
       properties:
+        CFBundleDisplayName: BoxLiveProcess
+        CFBundleName: BoxLiveProcess
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSExtension:
