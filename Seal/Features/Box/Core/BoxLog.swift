@@ -14,7 +14,7 @@ import Darwin
 /// 轮转窗口内可能丢极少数行。
 enum BoxLog {
     static var fileURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser
+        URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
             .appendingPathComponent("Library/Application Support/Seal/BoxV2/box.log")
     }
 
@@ -28,7 +28,7 @@ enum BoxLog {
     /// reasons, call stacks, dlerror dumps) are truncated.
     static func redacted(_ line: String) -> String {
         var text = line
-        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let home = NSHomeDirectory()
         if !home.isEmpty {
             text = text.replacingOccurrences(of: home, with: "~")
         }

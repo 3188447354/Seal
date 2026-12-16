@@ -406,7 +406,7 @@ struct BoxContainerStore {
     /// container for 30s and invalidated by any mutation through
     /// perform(); a guest writing while running can stale a size by at
     /// most that window, which the next refresh after close corrects.
-    private static var sizeCache: [UUID: (at: Date, size: Int64?, cacheSize: Int64?)] = [:]
+    nonisolated(unsafe) private static var sizeCache: [UUID: (at: Date, size: Int64?, cacheSize: Int64?)] = [:]
     private static let sizeCacheLock = NSLock()
 
     static func invalidateSizeCache() {
