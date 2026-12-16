@@ -39,7 +39,7 @@ static BOOL BoxConsumeFreshLaunchSelection(void) {
     [defaults removeObjectForKey:@"box.selectedContainerID"];
     [defaults removeObjectForKey:@"box.launchURL"];
     [defaults removeObjectForKey:@"boxGuestAppId"];
-    NSString *stamp = [NSISO8601DateFormatter new].stringFromDate(NSDate.date);
+    NSString *stamp = [[NSISO8601DateFormatter new] stringFromDate:NSDate.date];
     [defaults setObject:[NSString stringWithFormat:
         @"[%@ @ %@] 上次客应用启动请求未能完成，已回到 Seal。请重新启动该应用。",
         selected ?: @"unknown-app", stamp]
