@@ -248,6 +248,7 @@ targets:
           - $(inherited)
           - -u
           - _BoxReturnToHost
+          - -Wl,-export_dynamic
       configs:
         Debug:
           # 本地 Xcode Run 更新当前 Team 对应的安装身份；Release 保持规范 ID，
@@ -500,6 +501,9 @@ targets:
           - "-Wl,-U,_OBJC_CLASS_$_FBSSceneParameters"
           - "-Wl,-U,_OBJC_CLASS_$_LSApplicationWorkspace"
           - "-Wl,-U,_OBJC_CLASS_$_DOCConfiguration"
+          - -u
+          - _BoxReturnToHost
+          - -Wl,-export_dynamic
       configs:
         Debug:
           DEVELOPMENT_TEAM: 3432ZHJUF9

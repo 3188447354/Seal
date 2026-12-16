@@ -20,10 +20,10 @@ void BoxUIKitFixesInit(void);
 @implementation BoxGuestSceneViewController
 
 + (void)boxLog:(NSString *)line {
-    NSString *dir = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/Logs"];
+    NSString *dir = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Seal/BoxV2"];
     [NSFileManager.defaultManager createDirectoryAtPath:dir
                             withIntermediateDirectories:YES attributes:nil error:nil];
-    NSString *path = [dir stringByAppendingPathComponent:@"box-multitask.log"];
+    NSString *path = [dir stringByAppendingPathComponent:@"box.log"];
     NSString *entry = [NSString stringWithFormat:@"%@ %@\n", NSDate.date, line];
     NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];
     if (!handle) {

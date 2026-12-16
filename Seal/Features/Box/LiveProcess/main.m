@@ -31,10 +31,10 @@ static NSDictionary *retrievedAppInfo;
 static void BoxLiveProcessLog(NSString *line) {
     const char *hostHome = getenv("BOX_HOST_HOME");
     if (!hostHome) return;
-    NSString *dir = [@(hostHome) stringByAppendingPathComponent:@"Documents/Logs"];
+    NSString *dir = [@(hostHome) stringByAppendingPathComponent:@"Library/Application Support/Seal/BoxV2"];
     [NSFileManager.defaultManager createDirectoryAtPath:dir
                             withIntermediateDirectories:YES attributes:nil error:nil];
-    NSString *path = [dir stringByAppendingPathComponent:@"box-liveprocess.log"];
+    NSString *path = [dir stringByAppendingPathComponent:@"box.log"];
     NSString *entry = [NSString stringWithFormat:@"%@ pid=%d %@\n", NSDate.date, getpid(), line];
     NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];
     if (!handle) {

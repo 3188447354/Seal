@@ -1,3 +1,7 @@
+# 2026-12-16｜Box 小房子闪退/重进打不开 + Box 专属日志
+
+现象：1.1.6 客点小房子返回闪退、再启动客打不开；Files 里没有 Logs 文件夹。根因：①BoxLiveProcess 扩展 target 未加 -u _BoxReturnToHost/-export_dynamic，客内 TweakLoader dlsym 找不到返回符号，落入 relaunch 宿主+exit(0) 兜底，客进程被杀读作闪退；②多任务启动以 beginExtensionRequest 拿到 identifier 即判成功，扩展内 bootstrap 失败进程早夭也呈现死 scene、不回退经典；③present 无根 VC 时客运行但不可见仍报成功；④经典 relaunch 双发 openApplication 且不论成败 SIGKILL，进程死在新实例起来之前；⑤box.error 只写不读，进客失败静默、重进重复失败无提示。修复：两 target 加 -export_dynamic（扩展另加 -u）；TweakLoader 在 BOX_LIVEPROCESS 时直接发 Darwin 返回通知；多任务启动后 2 秒存活判定、早夭回退经典；present 返回成败；经典 relaunch 单发、成功延迟杀、失败重试一次后干净 exit(0)；Box 页消费 box.error 并弹窗。日志：Box 专属一份 Library/Application Support/Seal/BoxV2/box.log（不混 Seal 主日志），宿主/扩展/经典客/TweakLoader 全链追加、每行实时写盘，Box 页新增「Box 日志」查看/分享/清空入口。版本 1.1.7。验证：本地静态自检；未编译未真机，待 CI 与真机验进客→房子回 Seal→再进客。
+
 # 2026-12-16｜Box 二期 LiveProcess 多任务
 
 现象：经典模式客点小房子只能退出 Seal 再重开，MJ 要求返回 Seal 界面且 Seal 不退出。根因：经典模式客与宿主同进程，返回必然杀进程。修复：按 LiveContainer 上游多任务实现新增 BoxLiveProcess 扩展 target（com.apple.ar.viewer 扩展点、XPC 多实例），客在扩展进程跑同一 Box 运行时，宿主 BoxGuestSceneViewController 全屏托管客 scene，房子按钮经 Darwin 通知隐藏 scene 回 Seal 界面、客进程保留；启动先多任务、失败回退经典；抽屉新增「关闭客应用」。涉及 LiveProcess/main.m、Multitask/、LCBootstrap 预置宿主身份/路径与 LiveProcess 返回分支、project.yml 新 target、verify-ipa/build-unsigned-ipa 白名单与 ID 改写、R69 计数 7→8、错误码 SEAL-BOX-512/513、删除 SealBoxRuntime 实验壳。验证：本地仅静态自检（YAML/JSON/bash/守卫语法、重复符号 grep）；未编译、未真机，扩展 App ID/钥匙串组授权、书签跨沙盒、iOS 27 scene hosting 待 CI 与真机。

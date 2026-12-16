@@ -83,18 +83,6 @@ NSString *FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
     if (!hostBundleId) {
         return NO;
     }
-    void (^completionHandler)(BOOL) = ^(BOOL success) {
-        // ptrace(PT_DENY_ATTACH, 0, 0, 0) then die, so the relaunched
-        // instance is a fresh process image (upstream classic mode).
-        __asm__ __volatile__ (
-                              "mov x0, #31\n"
-                              "mov x16, #26\n"
-                              "svc #0x80"
-                              );
-        raise(SIGKILL);
-    };
-
-    int tries = 2;
     _LSOpenConfiguration *configuration = [[PrivClass(_LSOpenConfiguration) alloc] init];
     if (classicMode) {
         NSMutableDictionary *dict = [NSMutableDictionary new];
@@ -105,16 +93,33 @@ NSString *FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
     if (!workspace) {
         return NO;
     }
-
-    for (int i = 0; i < tries; i++) {
+    // One attempt at a time. The old shape fired two openApplication calls
+    // back to back and SIGKILLed from either completion, success or not:
+    // the process died before FrontBoard brought the new instance up, which
+    // reads as a crash and can leave no Seal UI at all. Now: kill only
+    // after a successful relaunch (brief delay so the new instance is
+    // frontmost), retry once on failure, then exit cleanly — the selection
+    // already points at the host UI, so tapping Seal lands on Seal.
+    __block int attempts = 0;
+    __block void (^attempt)(void);
+    void (^die)(void) = ^{
+        __asm__ __volatile__ (
+                              "mov x0, #31\n"
+                              "mov x16, #26\n"
+                              "svc #0x80"
+                              );
+        raise(SIGKILL);
+    };
+    attempt = ^{
+        attempts++;
         [workspace openApplicationWithBundleIdentifier:hostBundleId
                                          configuration:configuration
                                      completionHandler:^(BOOL success, NSError *error) {
             const char *hostHome = getenv("BOX_HOST_HOME");
             if (hostHome) {
-                NSString *path = [@(hostHome) stringByAppendingPathComponent:@"Documents/Logs/box-return.log"];
-                NSString *entry = [NSString stringWithFormat:@"%@ relaunch completion success=%d error=%@\n",
-                                   NSDate.date, success, error];
+                NSString *path = [@(hostHome) stringByAppendingPathComponent:@"Library/Application Support/Seal/BoxV2/box.log"];
+                NSString *entry = [NSString stringWithFormat:@"%@ relaunch attempt=%d success=%d error=%@\n",
+                                   NSDate.date, attempts, success, error];
                 NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];
                 if (handle) {
                     [handle seekToEndOfFile];
@@ -123,9 +128,18 @@ NSString *FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
                     [handle closeFile];
                 }
             }
-            completionHandler(success);
+            if (success) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), die);
+            } else if (attempts < 2) {
+                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
+                               dispatch_get_main_queue(), attempt);
+            } else {
+                exit(0);
+            }
         }];
-    }
+    };
+    attempt();
     return YES;
 }
 

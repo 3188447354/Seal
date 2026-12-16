@@ -252,6 +252,17 @@ void BoxRelaunchHostWithURL(NSURL *url) {
 }
 
 void BoxReturnToHostUI(void) {
+    // Multitask guest: the Seal host is alive hosting this scene. Post the
+    // return notification directly — never relaunch/exit from here, even if
+    // the host-exported BoxReturnToHost symbol cannot be found (the appex
+    // executable does not export it by default; that fallback killed the
+    // guest and read as a crash).
+    if (getenv("BOX_LIVEPROCESS")) {
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            CFSTR("com.mjorb.seal.box.returnToHost"), NULL, NULL, true);
+        return;
+    }
     typedef void (*BoxReturnToHostFn)(void);
     BoxReturnToHostFn returnToHost = (BoxReturnToHostFn)dlsym(RTLD_DEFAULT, "BoxReturnToHost");
     if (returnToHost) {

@@ -554,6 +554,8 @@ static void exceptionHandler(NSException *exception) {
     BoxWriteHostDefaults(@{@"box.error": error}, @[]);
 }
 
+static void BoxReturnLog(NSString *line);
+
 int BoxBootstrapMain(int argc, char *argv[]) {
     boxHostBundle = NSBundle.mainBundle;
     // LiveProcess extension: host identity/home arrive via environment
@@ -573,6 +575,8 @@ int BoxBootstrapMain(int argc, char *argv[]) {
     }
 
     NSString *selectedApp = [boxHostDefaults stringForKey:@"box.selectedAppID"];
+    BoxReturnLog([NSString stringWithFormat:@"bootstrap selected=%@ liveprocess=%d",
+                  selectedApp, getenv("BOX_LIVEPROCESS") != NULL]);
     NSString *selectedContainer = [boxHostDefaults stringForKey:@"box.selectedContainerID"];
     NSString *launchUrl = [boxHostDefaults stringForKey:@"box.launchURL"];
 
@@ -603,6 +607,7 @@ int BoxBootstrapMain(int argc, char *argv[]) {
 
     NSSetUncaughtExceptionHandler(&exceptionHandler);
     NSString *appError = invokeAppMain(selectedApp, selectedContainer, argc, argv);
+    BoxReturnLog([NSString stringWithFormat:@"invokeAppMain returned error=%@", appError]);
     if (appError) {
         BoxWriteHostDefaults(@{@"box.error": appError}, @[@"boxGuestAppId"]);
         // Potentially unrecoverable state; exit now. The next launch shows
@@ -652,10 +657,10 @@ NSString *BoxConsumeLaunchError(void) {
 static void BoxReturnLog(NSString *line) {
     const char *hostHome = getenv("BOX_HOST_HOME");
     if (!hostHome) return;
-    NSString *dir = [@(hostHome) stringByAppendingPathComponent:@"Documents/Logs"];
+    NSString *dir = [@(hostHome) stringByAppendingPathComponent:@"Library/Application Support/Seal/BoxV2"];
     [NSFileManager.defaultManager createDirectoryAtPath:dir
                             withIntermediateDirectories:YES attributes:nil error:nil];
-    NSString *path = [dir stringByAppendingPathComponent:@"box-return.log"];
+    NSString *path = [dir stringByAppendingPathComponent:@"box.log"];
     NSString *entry = [NSString stringWithFormat:@"%@ %@\n", NSDate.date, line];
     NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];
     if (!handle) {

@@ -1,5 +1,5 @@
 // Canonical app version shared by Seal, Live Activity, Xcode Run, and IPA builds.
-MARKETING_VERSION = 1.1.6
+MARKETING_VERSION = 1.1.7
 CURRENT_PROJECT_VERSION = 1
 
-// Box test IPA 1.1.6
+// Box test IPA 1.1.7

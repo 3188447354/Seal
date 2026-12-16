@@ -26,7 +26,10 @@ final class BoxMultitaskManager: NSObject, ObservableObject {
             { _, observer, _, _, _ in
                 guard let observer else { return }
                 let manager = Unmanaged<BoxMultitaskManager>.fromOpaque(observer).takeUnretainedValue()
-                Task { @MainActor in manager.hideVisibleGuest() }
+                Task { @MainActor in
+                    BoxLog.write("return notification received, hiding guest")
+                    manager.hideVisibleGuest()
+                }
             },
             "com.mjorb.seal.box.returnToHost" as CFString,
             nil, .deliverImmediately
@@ -60,11 +63,33 @@ final class BoxMultitaskManager: NSObject, ObservableObject {
             controllers[containerID] = vc
         }
         guard started, let vc = controllers[containerID] else {
+            BoxLog.write("multitask start failed container=\(containerID), falling back to classic")
             controllers[containerID] = nil
             return false
         }
+        // beginExtensionRequest handing back an identifier only means the
+        // extension process was spawned; the guest bootstrap inside it can
+        // still fail (bookmark/sandbox/conversion) and the process dies
+        // before any scene exists. Wait briefly and require the process to
+        // still be alive, otherwise fall back to classic mode instead of
+        // presenting a dead scene.
+        for _ in 0..<10 {
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            if controllers[containerID] == nil || !vc.isAppRunning {
+                BoxLog.write("multitask guest died during startup container=\(containerID), falling back to classic")
+                controllers[containerID] = nil
+                return false
+            }
+        }
         runningContainerIDs.insert(containerID)
-        present(vc, containerID: containerID)
+        guard present(vc, containerID: containerID) else {
+            BoxLog.write("multitask present failed (no root view controller), falling back to classic")
+            vc.terminate()
+            controllers[containerID] = nil
+            runningContainerIDs.remove(containerID)
+            return false
+        }
+        BoxLog.write("multitask guest presented container=\(containerID)")
         return true
     }
 
@@ -93,21 +118,23 @@ final class BoxMultitaskManager: NSObject, ObservableObject {
         vc.dismiss(animated: true)
     }
 
-    private func present(_ vc: BoxGuestSceneViewController, containerID: UUID) {
-        if visibleContainerID == containerID { return }
+    @discardableResult
+    private func present(_ vc: BoxGuestSceneViewController, containerID: UUID) -> Bool {
+        if visibleContainerID == containerID { return true }
         if visibleContainerID != nil {
             hideVisibleGuest()
         }
         guard let root = UIApplication.shared.connectedScenes
             .compactMap({ $0 as? UIWindowScene })
             .first(where: { $0.activationState == .foregroundActive })?
-            .keyWindow?.rootViewController else { return }
+            .keyWindow?.rootViewController else { return false }
         var presenter = root
         while let presented = presenter.presentedViewController {
             presenter = presented
         }
         visibleContainerID = containerID
         presenter.present(vc, animated: true)
+        return true
     }
 }
 
@@ -119,6 +146,7 @@ extension BoxMultitaskManager: BoxGuestSceneViewControllerDelegate {
                 visibleContainerID = nil
                 vc.dismiss(animated: true)
             }
+            BoxLog.write("multitask guest exited container=\(containerID)")
             controllers[containerID] = nil
             runningContainerIDs.remove(containerID)
         }

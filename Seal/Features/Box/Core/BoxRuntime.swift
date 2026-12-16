@@ -66,11 +66,14 @@ final class BoxRuntime: ObservableObject {
             // extension, Seal stays alive. Classic mode is the fallback
             // when the extension cannot start.
             Task { @MainActor in
+                BoxLog.write("launch app=\(ticket.appID) container=\(ticket.containerID), trying multitask")
                 let started = await BoxMultitaskManager.shared.launch(
                     appID: ticket.appID, containerID: ticket.containerID)
                 if !started {
-                    _ = BoxLaunchGuestApp(ticket.appID.uuidString,
-                                          ticket.containerID.uuidString, nil)
+                    BoxLog.write("multitask unavailable, classic launch")
+                    let ok = BoxLaunchGuestApp(ticket.appID.uuidString,
+                                               ticket.containerID.uuidString, nil)
+                    BoxLog.write("classic launch requested ok=\(ok)")
                 }
             }
             return true
@@ -96,6 +99,7 @@ final class BoxRuntime: ObservableObject {
             phase = .cancelled(appID)
             throw CancellationError()
         } catch {
+            BoxLog.write("launch preparation failed app=\(appID): \(error.localizedDescription)")
             phase = .failed(appID, error.localizedDescription)
             throw error
         }

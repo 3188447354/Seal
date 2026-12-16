@@ -14,6 +14,7 @@ struct BoxLibraryHomeView: View {
     @State private var progress: String?
     @State private var notice: String?
     @State private var isLoading = true
+    @State private var showingLog = false
 
     private var busy: Bool { progress != nil || launchTask != nil || containerWork }
 
@@ -82,7 +83,8 @@ struct BoxLibraryHomeView: View {
                     }
                     throw error
                 }
-            }
+            },
+            onShowLog: { showingLog = true }
         )
         .allowsHitTesting(!busy)
         .background {
@@ -119,7 +121,16 @@ struct BoxLibraryHomeView: View {
         }
         .task {
             defer { isLoading = false }
+            // Surface a failed classic-mode guest launch instead of silently
+            // landing back on the list (box.error was written but never read).
+            if let launchError = BoxConsumeLaunchError() {
+                BoxLog.write("previous guest launch error: \(launchError)")
+                notice = "客应用启动失败：" + launchError
+            }
             await refreshLibrary()
+        }
+        .sheet(isPresented: $showingLog) {
+            BoxLogView()
         }
         .alert("Box", isPresented: Binding(
             get: { notice != nil },
@@ -176,5 +187,42 @@ struct BoxLibraryHomeView: View {
             return failure.title + "：" + failure.userReason + "（" + failure.code + "）"
         }
         return error.localizedDescription
+    }
+}
+
+
+/// Box 专属日志查看/分享：单独一份 box.log，不混 Seal 主日志。
+struct BoxLogView: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = BoxLog.read()
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                Text(text)
+                    .font(.system(.footnote, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding()
+            }
+            .navigationTitle("Box 日志")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("清空") {
+                        BoxLog.clear()
+                        text = BoxLog.read()
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    HStack {
+                        ShareLink(item: BoxLog.fileURL) {
+                            Image(systemName: "square.and.arrow.up")
+                        }
+                        Button("完成") { dismiss() }
+                    }
+                }
+            }
+        }
     }
 }

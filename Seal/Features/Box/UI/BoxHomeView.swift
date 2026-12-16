@@ -52,6 +52,7 @@ struct BoxHomeView: View {
     var onRuntimeSettingsAction: ((BoxAppRowModel, BoxRuntimeSettingsAction) -> Void)? = nil
     var onNameSave: ((BoxAppRowModel, String) async -> Bool)? = nil
     var onIconSave: ((BoxAppRowModel, Data?) async -> Bool)? = nil
+    var onShowLog: (() -> Void)? = nil
 
     @State private var query = ""
     @State private var selectedApp: BoxAppRowModel?
@@ -89,6 +90,11 @@ struct BoxHomeView: View {
                             .font(.system(size: 22, weight: .semibold))
                             .accessibilityAddTraits(.isHeader)
                         Spacer(minLength: 8)
+                        if let onShowLog {
+                            Button("Box 日志", action: onShowLog)
+                                .font(.subheadline)
+                                .accessibilityIdentifier("box-log-button")
+                        }
                         Text("\(filteredApps.count) 个")
                             .font(.subheadline)
                             .foregroundStyle(Color.sealTextSecondary)
