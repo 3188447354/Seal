@@ -10,12 +10,50 @@
 // 决定进客还是回宿主；只有回宿主时才调 Swift 入口 SealSwiftMain，
 // SealApp 的生命周期与原来完全一致。
 #import "BoxRuntimeBootstrap.h"
+#import <Foundation/Foundation.h>
 
 // SealApp.swift 里 @_cdecl("SealSwiftMain") 导出的 Swift 入口，
 // 内部调 SealApp.main()。用 C 符号跨语言对接，避免 main.m 依赖 Swift 头文件。
 extern int SealSwiftMain(int argc, char *argv[]);
 
+// 经典启动选择只在新鲜时有效：宿主 Swift 侧（BoxRuntime）在请求
+// relaunch 前写 box.hostLaunchRequestedAt 时间戳，新进程在窗口内消费它。
+// relaunch 两次失败后进程 exit，选择键会残留；若不设过期，用户下次点
+// Seal 会被直接送进上次失败的客，而不是 Seal 界面。过期/无时间戳的
+// 客选择在这里清掉并写 box.error，直接回宿主 UI。
+static BOOL BoxConsumeFreshLaunchSelection(void) {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSString *selected = [defaults stringForKey:@"box.selectedAppID"];
+    if (!selected.length || [selected isEqualToString:@"ui"]) {
+        [defaults removeObjectForKey:@"box.hostLaunchRequestedAt"];
+        return YES;
+    }
+    NSTimeInterval requestedAt = [defaults doubleForKey:@"box.hostLaunchRequestedAt"];
+    NSTimeInterval age = NSDate.date.timeIntervalSince1970 - requestedAt;
+    [defaults removeObjectForKey:@"box.hostLaunchRequestedAt"];
+    if (requestedAt > 0 && age >= -300 && age <= 90) {
+        [defaults synchronize];
+        return YES;
+    }
+    [defaults removeObjectForKey:@"box.selectedAppID"];
+    [defaults removeObjectForKey:@"box.selectedContainerID"];
+    [defaults removeObjectForKey:@"box.launchURL"];
+    [defaults removeObjectForKey:@"boxGuestAppId"];
+    NSString *stamp = [NSISO8601DateFormatter new].stringFromDate(NSDate.date);
+    [defaults setObject:[NSString stringWithFormat:
+        @"[%@ @ %@] 上次客应用启动请求未能完成，已回到 Seal。请重新启动该应用。",
+        selected ?: @"unknown-app", stamp]
+                 forKey:@"box.error"];
+    [defaults setObject:selected ?: @"" forKey:@"box.errorAppID"];
+    [defaults setObject:stamp forKey:@"box.errorAt"];
+    [defaults synchronize];
+    return NO;
+}
+
 int main(int argc, char *argv[]) {
+    if (!BoxConsumeFreshLaunchSelection()) {
+        return SealSwiftMain(argc, argv);
+    }
     int result = BoxBootstrapMain(argc, argv);
     if (result == BOX_BOOTSTRAP_RUN_HOST) {
         return SealSwiftMain(argc, argv);

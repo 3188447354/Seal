@@ -468,18 +468,145 @@ targets:
       - path: Seal/Features/Box/Runtime
     info:
       path: Seal/Features/Box/LiveProcess/Info.plist
+      # XcodeGen regenerates the appex Info.plist from `properties` ONLY;
+      # keys present solely in the source Info.plist are dropped from the
+      # product (same trap documented on SealLiveActivity above). Every
+      # key the guest needs at runtime therefore lives here, and the
+      # source Info.plist is kept as an exact mirror for review. This
+      # includes the TCC usage descriptions: the guest runs in this
+      # extension process, so a missing description kills the extension
+      # on permission request instead of prompting.
       properties:
         CFBundleDisplayName: BoxLiveProcess
         CFBundleName: BoxLiveProcess
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CADisableMinimumFrameDurationOnPhone: true
+        CFBundleURLTypes:
+        - CFBundleURLName: com.mjorb.seal.boxliveprocess
+          CFBundleURLSchemes:
+          - boxliveprocess
+        GCSupportedGameControllers:
+        - ProfileName: DirectionalGamepad
+        - ProfileName: ExtendedGamepad
+        - ProfileName: MicroGamepad
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+          NSAllowsLocalNetworking: true
+        NSAppleMusicUsageDescription: The guest app is requesting for this permission.
+        NSBluetoothAlwaysUsageDescription: The guest app is requesting for this permission.
+        NSBluetoothPeripheralUsageDescription: The guest app is requesting for this permission.
+        NSBonjourServices:
+        - _airplay._tcp
+        - _raop._tcp
+        - _companion-link._tcp
+        - _homekit._tcp
+        - _airdrop._tcp
+        - _apple-mobdev2._tcp
+        - _remotepairing._tcp
+        - _googlecast._tcp
+        - _spotify-connect._tcp
+        - _sonos._tcp
+        - _roku-rcp._tcp
+        - _daap._tcp
+        - _dpap._tcp
+        - _printer._tcp
+        - _ipp._tcp
+        - _ipps._tcp
+        - _pdl-datastream._tcp
+        - _scanner._tcp
+        - _uscan._tcp
+        - _http._tcp
+        - _https._tcp
+        - _smb._tcp
+        - _afpovertcp._tcp
+        - _nfs._tcp
+        - _ftp._tcp
+        - _sftp-ssh._tcp
+        - _webdav._tcp
+        - _webdavs._tcp
+        - _ssh._tcp
+        - _rfb._tcp
+        - _rdp._tcp
+        - _net-assistant._udp
+        - _hap._tcp
+        - _matter._tcp
+        - _hue._tcp
+        - _mqtt._tcp
+        - _coap._udp
+        - _wemo._tcp
+        - _presence._tcp
+        - _sip._tcp
+        - _h323._tcp
+        - _device-info._tcp
+        - _sleep-proxy._udp
+        - _dns-sd._udp
+        - _remotepairing-pairable-host._tcp
+        - _stikpairprobe._tcp
+        NSCalendarsFullAccessUsageDescription: The guest app is requesting for this permission.
+        NSCalendarsUsageDescription: The guest app is requesting for this permission.
+        NSCalendarsWriteOnlyAccessUsageDescription: The guest app is requesting for this permission.
+        NSCameraUsageDescription: The guest app is requesting for this permission.
+        NSContactsUsageDescription: The guest app is requesting for this permission.
+        NSDesktopFolderUsageDescription: The guest app is requesting for this permission.
+        NSDocumentsFolderUsageDescription: The guest app is requesting for this permission.
+        NSDownloadsFolderUsageDescription: The guest app is requesting for this permission.
         NSExtension:
-          NSExtensionPointIdentifier: com.apple.ar.viewer
-          NSExtensionPrincipalClass: BoxLiveProcessHandler
-          NSExtensionContextClass: NSExtensionContext
-          NSExtensionContextHostClass: NSExtensionContext
           NSExtensionAttributes:
             NSExtensionActivationRule: FALSEPREDICATE
+          NSExtensionContextClass: NSExtensionContext
+          NSExtensionContextHostClass: NSExtensionContext
+          NSExtensionPointIdentifier: com.apple.ar.viewer
+          NSExtensionPrincipalClass: BoxLiveProcessHandler
+        NSFaceIDUsageDescription: The guest app is requesting for this permission.
+        NSFileProviderPresenceUsageDescription: The guest app is requesting for this permission.
+        NSFocusStatusUsageDescription: The guest app is requesting for this permission.
+        NSHealthShareUsageDescription: The guest app is requesting for this permission.
+        NSHealthUpdateUsageDescription: The guest app is requesting for this permission.
+        NSHomeKitUsageDescription: The guest app is requesting for this permission.
+        NSLocalNetworkUsageDescription: The guest app is requesting for this permission.
+        NSLocationAlwaysAndWhenInUseUsageDescription: The guest app is requesting for this permission.
+        NSLocationAlwaysUsageDescription: The guest app is requesting for this permission.
+        NSLocationDefaultAccuracyReduced: true
+        NSLocationWhenInUseUsageDescription: The guest app is requesting for this permission.
+        NSMicrophoneUsageDescription: The guest app is requesting for this permission.
+        NSMotionUsageDescription: The guest app is requesting for this permission.
+        NSNearbyInteractionUsageDescription: The guest app is requesting for this permission.
+        NSNetworkVolumesUsageDescription: The guest app is requesting for this permission.
+        NSPhotoLibraryAddUsageDescription: The guest app is requesting for this permission.
+        NSPhotoLibraryUsageDescription: The guest app is requesting for this permission.
+        NSRemindersFullAccessUsageDescription: The guest app is requesting for this permission.
+        NSRemindersUsageDescription: The guest app is requesting for this permission.
+        NSRemindersWriteOnlyAccessUsageDescription: The guest app is requesting for this permission.
+        NSRemovableVolumesUsageDescription: The guest app is requesting for this permission.
+        NSSiriUsageDescription: The guest app is requesting for this permission.
+        NSSpeechRecognitionUsageDescription: The guest app is requesting for this permission.
+        NSSystemAdministrationUsageDescription: The guest app is requesting for this permission.
+        NSUserTrackingUsageDescription: The guest app is requesting for this permission.
+        NSVideoSubscriberAccountUsageDescription: The guest app is requesting for this permission.
+        SBAppUsesLocalNotifications: 1
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UIBackgroundModes:
+        - audio
+        - bluetooth-central
+        - external-accessory
+        - fetch
+        - location
+        - nearby-interaction
+        - remote-notification
+        - voip
+        UIRequiresFullScreen: true
+        UISupportedInterfaceOrientations:
+        - UIInterfaceOrientationPortrait
+        - UIInterfaceOrientationPortraitUpsideDown
+        - UIInterfaceOrientationLandscapeLeft
+        - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+        - UIInterfaceOrientationPortrait
+        - UIInterfaceOrientationPortraitUpsideDown
+        - UIInterfaceOrientationLandscapeLeft
+        - UIInterfaceOrientationLandscapeRight
         XPCService:
           ServiceType: Application
           _MultipleInstances: true

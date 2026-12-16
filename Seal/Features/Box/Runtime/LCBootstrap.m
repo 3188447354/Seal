@@ -21,6 +21,7 @@
 #include <dlfcn.h>
 #include <execinfo.h>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <signal.h>
 #include <sys/mman.h>
 #include <stdlib.h>
@@ -47,7 +48,7 @@ NSString *boxGuestAppIdValue;
 NSString *boxLaunchURLValue;
 
 // Defined in Tweaks/NSUserDefaults.m; see the comment there.
-extern bool boxHostPrefsBypass;
+extern _Thread_local bool boxHostPrefsBypass;
 
 @implementation NSUserDefaults (LiveContainer)
 + (instancetype)boxHostDefaults {
@@ -80,76 +81,145 @@ static void BoxWriteHostDefaults(NSDictionary<NSString *, id> *setValues, NSArra
     if (!hostBundleId) {
         return;
     }
+    bool previousBypass = boxHostPrefsBypass;
     boxHostPrefsBypass = true;
-    for (NSString *key in setValues) {
-        CFPreferencesSetValue((__bridge CFStringRef)key, (__bridge CFPropertyListRef)setValues[key],
-                              (__bridge CFStringRef)hostBundleId,
-                              kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+    @try {
+        for (NSString *key in setValues) {
+            CFPreferencesSetValue((__bridge CFStringRef)key, (__bridge CFPropertyListRef)setValues[key],
+                                  (__bridge CFStringRef)hostBundleId,
+                                  kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+        }
+        for (NSString *key in removeKeys) {
+            CFPreferencesSetValue((__bridge CFStringRef)key, NULL,
+                                  (__bridge CFStringRef)hostBundleId,
+                                  kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+        }
+        CFPreferencesSynchronize((__bridge CFStringRef)hostBundleId,
+                                 kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+    } @finally {
+        // An exception here used to leave the bypass raised forever,
+        // letting the guest write Seal's real preferences directly.
+        boxHostPrefsBypass = previousBypass;
     }
-    for (NSString *key in removeKeys) {
-        CFPreferencesSetValue((__bridge CFStringRef)key, NULL,
-                              (__bridge CFStringRef)hostBundleId,
-                              kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
-    }
-    CFPreferencesSynchronize((__bridge CFStringRef)hostBundleId,
-                             kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
-    boxHostPrefsBypass = false;
+    // The bypass write may have cached a host-domain CFPrefs source
+    // with the real container path; drop it so guest accesses to the
+    // host domain go through the redirect hook again.
+    BoxPurgeCachedPrefsSourcesForDomain(hostBundleId);
+}
+
+// box.error carries its own attribution: which app failed and when.
+// Without it the host could only guess by consumption timing, and a
+// stale error from an earlier guest read as the current launch's
+// failure. The human-readable prefix rides in the message itself so
+// every existing consumer shows it; structured copies ride alongside
+// for the host to log/clear.
+static NSDictionary<NSString *, id> *BoxLaunchErrorValues(NSString *error, NSString *appID) {
+    NSString *stamp = [NSISO8601DateFormatter new].stringFromDate(NSDate.date);
+    NSString *attributed = [NSString stringWithFormat:@"[%@ @ %@] %@",
+        appID.length ? appID : @"unknown-app", stamp, error ?: @"unknown error"];
+    return @{@"box.error": attributed,
+             @"box.errorAppID": appID ?: @"",
+             @"box.errorAt": stamp};
 }
 
 static BOOL BoxIsPlainPathComponent(NSString *value) {
-    return value.length > 0 &&
+    return [value isKindOfClass:NSString.class] && value.length > 0 &&
            ![value containsString:@"/"] &&
            ![value isEqualToString:@"."] &&
            ![value isEqualToString:@".."];
 }
 
-void overwriteMainCFBundle(void) {
-    // Overwrite CFBundleGetMainBundle
-    uint32_t *pc = (uint32_t *)CFBundleGetMainBundle;
-    void **mainBundleAddr = 0;
-    
-#if !TARGET_OS_SIMULATOR
-    if(@available(iOS 27.0, *)) {
-        // at least in iOS 27.0 db1, the logic is inversed and the __mainBundle is right after the first tbz instruction
-        while (true) {
-            bool isTbz = ((*pc) & 0x7F000000) == 0x36000000;
-            if (isTbz) {
-                // adrp <- pc-1
-                // tbz <- pc
-                // ldr  <- addr
-                mainBundleAddr = (void **)aarch64_emulate_adrp_ldr(*(pc-1), *(uint32_t *)(pc+1), (uint64_t)(pc-1));
-                break;
-            }
-            ++pc;
-        }
-    } else {
-#endif
-        while (true) {
-            uint64_t addr = aarch64_get_tbnz_jump_address(*pc, (uint64_t)pc);
-            if (addr) {
-                // adrp <- pc-1
-                // tbnz <- pc
-                // ...
-                // ldr  <- addr
-                mainBundleAddr = (void **)aarch64_emulate_adrp_ldr(*(pc-1), *(uint32_t *)addr, (uint64_t)(pc-1));
-                break;
-            }
-            ++pc;
-        }
-#if !TARGET_OS_SIMULATOR
+// LCAppInfo/LCContainerInfo plists are guest-writable; a value of the
+// wrong type (array/dict) must read as the default, not crash on
+// boolValue/unsignedIntValue.
+static BOOL BoxPlistBool(NSDictionary *dict, NSString *key) {
+    id value = dict[key];
+    if ([value isKindOfClass:NSNumber.class] || [value isKindOfClass:NSString.class]) {
+        return [value boolValue];
     }
-#endif
-    assert(mainBundleAddr != NULL);
-    *mainBundleAddr = (__bridge void *)NSBundle.mainBundle._cfBundle;
+    return NO;
 }
 
-void overwriteMainNSBundle(NSBundle *newBundle) {
+static uint32_t BoxPlistUnsigned(NSDictionary *dict, NSString *key) {
+    id value = dict[key];
+    if ([value isKindOfClass:NSNumber.class] || [value isKindOfClass:NSString.class]) {
+        return [value unsignedIntValue];
+    }
+    return 0;
+}
+
+static NSDictionary *BoxPlistDictionaryAtPath(NSString *path) {
+    id value = [NSDictionary dictionaryWithContentsOfFile:path];
+    return [value isKindOfClass:NSDictionary.class] ? value : @{};
+}
+
+// Bounded, validated scan for CFBundleGetMainBundle's __mainBundle slot.
+// The old unbounded walk ran off __TEXT (or wrote through a misidentified
+// instruction) whenever the instruction shape changed, and asserted when
+// it found nothing. Now: scan at most 256 instructions, validate the
+// adrp/ldr shapes and register pairing, and only write when the slot
+// currently holds the host main bundle's CFBundle.
+static BOOL overwriteMainCFBundle(NSBundle *newBundle, id previousCFBundle) {
+    if (!newBundle) return NO;
+    uint32_t *start = (uint32_t *)CFBundleGetMainBundle;
+    const int scanLimit = 256;
+    void **mainBundleAddr = NULL;
+
+    for (int i = 1; i < scanLimit && !mainBundleAddr; i++) {
+        uint32_t *pc = start + i;
+        uint32_t *adrp = pc - 1;
+        if ((*adrp & 0x9F000000) != 0x90000000) {
+            continue;
+        }
+        uint32_t *ldr = NULL;
+#if !TARGET_OS_SIMULATOR
+        if (@available(iOS 27.0, *)) {
+            // iOS 27: adrp / tbz / ldr, __mainBundle right after tbz.
+            if (((*pc) & 0x7F000000) == 0x36000000) {
+                ldr = pc + 1;
+            }
+        } else
+#endif
+        {
+            uint64_t addr = aarch64_get_tbnz_jump_address(*pc, (uint64_t)pc);
+            if (addr && addr >= (uint64_t)start &&
+                addr < (uint64_t)(start + scanLimit) &&
+                (addr & (sizeof(uint32_t) - 1)) == 0) {
+                ldr = (uint32_t *)addr;
+            }
+        }
+        if (!ldr || ((*ldr) & 0xFFC00000) != 0xF9400000) {
+            continue;
+        }
+        if (((*ldr >> 5) & 0x1F) != (*adrp & 0x1F)) {
+            continue;
+        }
+        uint64_t target = aarch64_emulate_adrp_ldr(*adrp, *ldr, (uint64_t)adrp);
+        if (!target || (target & (sizeof(void *) - 1)) != 0) {
+            continue;
+        }
+        if (!previousCFBundle || *(void **)target == (__bridge void *)previousCFBundle) {
+            mainBundleAddr = (void **)target;
+        }
+    }
+    if (!mainBundleAddr) {
+        NSLog(@"[Box] __mainBundle slot not found; CFBundle main bundle not overwritten");
+        return NO;
+    }
+    *mainBundleAddr = (__bridge void *)newBundle._cfBundle;
+    return YES;
+}
+
+static BOOL overwriteMainNSBundle(NSBundle *newBundle) {
     // Overwrite NSBundle.mainBundle
     // iOS 16: x19 is _MergedGlobals
     // iOS 17: x19 is _MergedGlobals+4
-
+    if (!newBundle) return NO;
     NSString *oldPath = NSBundle.mainBundle.executablePath;
-    uint32_t *mainBundleImpl = (uint32_t *)method_getImplementation(class_getClassMethod(NSBundle.class, @selector(mainBundle)));
+    Method mainBundleMethod = class_getClassMethod(NSBundle.class, @selector(mainBundle));
+    if (!mainBundleMethod) return NO;
+    uint32_t *mainBundleImpl = (uint32_t *)method_getImplementation(mainBundleMethod);
+    if (!mainBundleImpl) return NO;
     for (int i = 0; i < 20; i++) {
         void **_MergedGlobals = (void **)aarch64_emulate_adrp_add(mainBundleImpl[i], mainBundleImpl[i+1], (uint64_t)&mainBundleImpl[i]);
         if (!_MergedGlobals) continue;
@@ -166,9 +236,17 @@ void overwriteMainNSBundle(NSBundle *newBundle) {
                 break;
             }
         }
+        if (NSBundle.mainBundle == newBundle) {
+            break;
+        }
     }
 
-    assert(![NSBundle.mainBundle.executablePath isEqualToString:oldPath]);
+    BOOL overwritten = NSBundle.mainBundle == newBundle &&
+        ![NSBundle.mainBundle.executablePath isEqualToString:oldPath];
+    if (!overwritten) {
+        NSLog(@"[Box] NSBundle.mainBundle overwrite failed");
+    }
+    return overwritten;
 }
 
 typedef struct {
@@ -184,9 +262,9 @@ typedef struct {
 } DyldAPI;
 
 int hook__NSGetExecutablePath_overwriteExecPath(DyldAPI* dyldApiInstancePtr, char* newPath, uint32_t* bufsize) {
-    assert(dyldApiInstancePtr != 0);
+    if(!dyldApiInstancePtr || !newPath) return -1;
     DyldConfig* dyldConfig = dyldApiInstancePtr->dyldConfig;
-    assert(dyldConfig != 0);
+    if(!dyldConfig) return -1;
     
     char** mainExecutablePathPtr = 0;
     // mainExecutablePath is at 0x10 for iOS 15~18.3.2, 0x20 for iOS 18.4+
@@ -195,12 +273,13 @@ int hook__NSGetExecutablePath_overwriteExecPath(DyldAPI* dyldApiInstancePtr, cha
     } else if (dyldConfig->mainExecutablePath_18_4 != 0 && dyldConfig->mainExecutablePath_18_4[0] == '/') {
         mainExecutablePathPtr = &(dyldConfig->mainExecutablePath_18_4);
     } else {
-        assert(mainExecutablePathPtr != 0);
+        NSLog(@"[Box] dyld mainExecutablePath slot not recognized");
+        return -1;
     }
 
-    kern_return_t ret = builtin_vm_protect(mach_task_self(), (mach_vm_address_t)dyldConfig, sizeof(dyldConfig), false, PROT_READ | PROT_WRITE);
+    kern_return_t ret = builtin_vm_protect(mach_task_self(), (mach_vm_address_t)dyldConfig, sizeof(DyldConfig), false, PROT_READ | PROT_WRITE);
     if(ret != KERN_SUCCESS) {
-        assert(os_tpro_is_supported());
+        if(!os_tpro_is_supported()) return -1;
         os_thread_self_restrict_tpro_to_rw();
     }
     *mainExecutablePathPtr = newPath;
@@ -210,38 +289,109 @@ int hook__NSGetExecutablePath_overwriteExecPath(DyldAPI* dyldApiInstancePtr, cha
         dyldConfig->mainExecutablePathLen_27_0 = strlen(newPath);
     }
     
-    if(ret != KERN_SUCCESS) {
+    if(ret == KERN_SUCCESS) {
+        builtin_vm_protect(mach_task_self(), (mach_vm_address_t)dyldConfig, sizeof(DyldConfig), false, PROT_READ);
+    } else {
         os_thread_self_restrict_tpro_to_ro();
     }
 
     return 0;
 }
 
-void overwriteExecPath(const char *newExecPath) {
+static BOOL overwriteExecPath(const char *newExecPath) {
     // dyld4 stores executable path in a different place (iOS 15.0 +)
     // https://github.com/apple-oss-distributions/dyld/blob/ce1cc2088ef390df1c48a1648075bbd51c5bbc6a/dyld/DyldAPIs.cpp#L802
-    int (*orig__NSGetExecutablePath)(void* dyldPtr, char* buf, uint32_t* bufsize);
-    performHookDyldApi("_NSGetExecutablePath", 2, (void**)&orig__NSGetExecutablePath, hook__NSGetExecutablePath_overwriteExecPath);
+    if (!newExecPath) return NO;
+    int (*orig__NSGetExecutablePath)(void* dyldPtr, char* buf, uint32_t* bufsize) = NULL;
+    if (!performHookDyldApi("_NSGetExecutablePath", 2, (void**)&orig__NSGetExecutablePath, hook__NSGetExecutablePath_overwriteExecPath)) {
+        NSLog(@"[Box] _NSGetExecutablePath hook failed; executable path not overwritten");
+        return NO;
+    }
     _NSGetExecutablePath((char*)newExecPath, NULL);
     // put the original function back
-    performHookDyldApi("_NSGetExecutablePath", 2, (void**)&orig__NSGetExecutablePath, orig__NSGetExecutablePath);
+    if (orig__NSGetExecutablePath) {
+        performHookDyldApi("_NSGetExecutablePath", 2, (void**)&orig__NSGetExecutablePath, orig__NSGetExecutablePath);
+    }
+    return YES;
+}
+
+// Locate a loaded image by filesystem path. Dependencies may load
+// before the guest main executable, so "image count before dlopen" is
+// not the guest's index; match the actual path (realpath both sides).
+static BOOL BoxFindLoadedImageIndex(NSString *path, uint32_t *outIndex) {
+    if (!path.length || !outIndex) return NO;
+    char resolvedTarget[PATH_MAX];
+    const char *target = realpath(path.fileSystemRepresentation, resolvedTarget)
+        ? resolvedTarget : path.fileSystemRepresentation;
+    uint32_t count = _dyld_image_count();
+    for (uint32_t i = 0; i < count; i++) {
+        const char *imageName = _dyld_get_image_name(i);
+        if (!imageName) continue;
+        if (strcmp(imageName, target) == 0) {
+            *outIndex = i;
+            return YES;
+        }
+        char resolvedImage[PATH_MAX];
+        if (realpath(imageName, resolvedImage) &&
+            strcmp(resolvedImage, target) == 0) {
+            *outIndex = i;
+            return YES;
+        }
+    }
+    return NO;
+}
+
+static BOOL BoxTweakLoaderImageLoaded(void) {
+    uint32_t count = _dyld_image_count();
+    for (uint32_t i = 0; i < count; i++) {
+        const char *imageName = _dyld_get_image_name(i);
+        if (imageName && strstr(imageName, "/TweakLoader.dylib") != NULL) {
+            return YES;
+        }
+    }
+    return NO;
 }
 
 static void *getAppEntryPoint(void *handle) {
-    uint32_t entryoff = 0;
-    const struct mach_header_64 *header = (struct mach_header_64 *)getGuestAppHeader();
-    uint8_t *imageHeaderPtr = (uint8_t*)header + sizeof(struct mach_header_64);
-    struct load_command *command = (struct load_command *)imageHeaderPtr;
-    for(int i = 0; i < header->ncmds; ++i) {
-        if(command->cmd == LC_MAIN) {
-            struct entry_point_command ucmd = *(struct entry_point_command *)imageHeaderPtr;
-            entryoff = ucmd.entryoff;
-            break;
-        }
-        imageHeaderPtr += command->cmdsize;
-        command = (struct load_command *)imageHeaderPtr;
+    const struct mach_header_64 *header = (const struct mach_header_64 *)getGuestAppHeader();
+    if (!header || header->magic != MH_MAGIC_64) {
+        NSLog(@"[Box] guest image header invalid");
+        return NULL;
     }
-    assert(entryoff > 0);
+    uint64_t textVMSize = 0;
+    uint64_t entryoff = 0;
+    BOOL foundEntry = NO;
+    uint32_t off = 0;
+    for (uint32_t i = 0; i < header->ncmds &&
+         off + sizeof(struct load_command) <= header->sizeofcmds; i++) {
+        const struct load_command *command =
+            (const struct load_command *)((uintptr_t)(header + 1) + off);
+        if (command->cmdsize < sizeof(struct load_command) ||
+            off + command->cmdsize > header->sizeofcmds) {
+            NSLog(@"[Box] guest load command %u malformed", i);
+            return NULL;
+        }
+        if (command->cmd == LC_MAIN &&
+            command->cmdsize >= sizeof(struct entry_point_command)) {
+            const struct entry_point_command *ucmd =
+                (const struct entry_point_command *)command;
+            entryoff = ucmd->entryoff;
+            foundEntry = YES;
+        } else if (command->cmd == LC_SEGMENT_64 &&
+                   command->cmdsize >= sizeof(struct segment_command_64)) {
+            const struct segment_command_64 *seg =
+                (const struct segment_command_64 *)command;
+            if (strncmp(seg->segname, "__TEXT", sizeof(seg->segname)) == 0) {
+                textVMSize = seg->vmsize;
+            }
+        }
+        off += command->cmdsize;
+    }
+    if (!foundEntry || entryoff == 0 ||
+        (textVMSize > 0 && entryoff >= textVMSize)) {
+        NSLog(@"[Box] guest LC_MAIN entry offset invalid (%llu)", entryoff);
+        return NULL;
+    }
     return (void *)header + entryoff;
 }
 
@@ -288,6 +438,32 @@ static BOOL BoxGuestExecutableIsConverted(NSString *executablePath) {
     return converted;
 }
 
+// Roll back the persistent side effects of a failed guest launch: the
+// TweakLoader gate, the crash marker, the tmp symlink and the faked
+// HOME. (Bundle overwrite and installed hooks cannot be undone; the
+// process exits after a launch failure.)
+static void BoxCleanupFailedGuestLaunch(NSString *containerHomePath) {
+    BoxWriteHostDefaults(@{}, @[@"boxGuestAppId", @"box.guestRunning"]);
+    [NSUserDefaults.standardUserDefaults removeObjectForKey:@"boxGuestAppId"];
+    [NSUserDefaults.standardUserDefaults synchronize];
+    tweakLoaderLoaded = false;
+    if (containerHomePath.length) {
+        NSString *tmpPath = [containerHomePath stringByAppendingPathComponent:@"tmp"];
+        NSString *target = [NSFileManager.defaultManager
+            destinationOfSymbolicLinkAtPath:tmpPath error:nil];
+        const char *tmpdir = getenv("TMPDIR");
+        if (target && tmpdir && [target isEqualToString:@(tmpdir)]) {
+            [NSFileManager.defaultManager removeItemAtPath:tmpPath error:nil];
+        }
+    }
+    const char *hostHome = getenv("BOX_HOST_HOME");
+    if (hostHome) {
+        setenv("HOME", hostHome, 1);
+        setenv("CFFIXED_USER_HOME", hostHome, 1);
+    }
+    unsetenv("BOX_GUEST_APP_ID");
+}
+
 static NSString *invokeAppMain(NSString *selectedApp, NSString *selectedContainer, int argc, char *argv[]) {
     if (!BoxIsPlainPathComponent(selectedApp)) {
         return [NSString stringWithFormat:@"Invalid Box app identifier: %@", selectedApp ?: @"(null)"];
@@ -321,8 +497,8 @@ static NSString *invokeAppMain(NSString *selectedApp, NSString *selectedContaine
 
     // Optional per-guest options, upstream LCAppInfo.plist shape. Absent in
     // phase 1 unless the preparation path writes it; defaults are all off.
-    boxGuestAppInfo = [NSDictionary dictionaryWithContentsOfFile:
-                       [bundlePath stringByAppendingPathComponent:@"LCAppInfo.plist"]] ?: @{};
+    boxGuestAppInfo = BoxPlistDictionaryAtPath(
+        [bundlePath stringByAppendingPathComponent:@"LCAppInfo.plist"]);
 
     NSBundle *appBundle = [[NSBundle alloc] initWithPathForMainBundle:bundlePath];
     if (!appBundle) {
@@ -368,7 +544,10 @@ static NSString *invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     // @loader_path/../../Tweaks/TweakLoader.dylib relative to
     // Guest/<bundleID>.app/<executable>, i.e. <appUUID>/Tweaks/.
     NSString *tweakFolder = [appPath stringByAppendingPathComponent:@"Tweaks"];
-    [fm createDirectoryAtPath:tweakFolder withIntermediateDirectories:YES attributes:nil error:nil];
+    if (![fm createDirectoryAtPath:tweakFolder withIntermediateDirectories:YES attributes:nil error:&error] &&
+        ![fm fileExistsAtPath:tweakFolder]) {
+        return [NSString stringWithFormat:@"Could not create tweaks folder: %@", error.localizedDescription];
+    }
     setenv("BOX_GLOBAL_TWEAKS_FOLDER", tweakFolder.UTF8String, 1);
     setenv("LC_GLOBAL_TWEAKS_FOLDER", tweakFolder.UTF8String, 1);
     NSString *tweakLoaderPath = [tweakFolder stringByAppendingPathComponent:@"TweakLoader.dylib"];
@@ -380,25 +559,42 @@ static NSString *invokeAppMain(NSString *selectedApp, NSString *selectedContaine
             stringByDeletingLastPathComponent] stringByDeletingLastPathComponent];
         tweakLoaderTarget = [hostAppPath stringByAppendingPathComponent:@"Frameworks/TweakLoader.dylib"];
     }
+    if (![fm fileExistsAtPath:tweakLoaderTarget]) {
+        return @"TweakLoader.dylib not found in host bundle.";
+    }
     NSString *existingTarget = [fm destinationOfSymbolicLinkAtPath:tweakLoaderPath error:nil];
     if (![existingTarget isEqualToString:tweakLoaderTarget]) {
-        remove(tweakLoaderPath.UTF8String);
-        symlink(tweakLoaderTarget.UTF8String, tweakLoaderPath.UTF8String);
+        if ([fm fileExistsAtPath:tweakLoaderPath] || existingTarget) {
+            if (![fm removeItemAtPath:tweakLoaderPath error:&error]) {
+                return [NSString stringWithFormat:@"Could not replace TweakLoader link: %@", error.localizedDescription];
+            }
+        }
+        if (![fm createSymbolicLinkAtPath:tweakLoaderPath
+                      withDestinationPath:tweakLoaderTarget error:&error]) {
+            return [NSString stringWithFormat:@"Could not link TweakLoader: %@", error.localizedDescription];
+        }
     }
 
     // Locate dyld image name address
     const char **path = _CFGetProcessPath();
     const char *oldPath = *path;
 
-    // Overwrite @executable_path
-    const char *appExecPath = appBundle.executablePath.fileSystemRepresentation;
-    *path = appExecPath;
-    overwriteExecPath(appExecPath);
-
     boxGuestAppIdValue = appBundle.bundleIdentifier;
     if (!boxGuestAppIdValue.length) {
         return @"Guest bundle identifier not found.";
     }
+
+    // Overwrite @executable_path. dyld keeps this pointer for the
+    // process lifetime, so it must own its storage.
+    static char *appExecPathStorage;
+    free(appExecPathStorage);
+    appExecPathStorage = strdup(appBundle.executablePath.fileSystemRepresentation);
+    const char *appExecPath = appExecPathStorage;
+    if (!appExecPath) {
+        return @"Guest executable path could not be copied.";
+    }
+    *path = appExecPath;
+    overwriteExecPath(appExecPath);
     // TweakLoader constructor gate (replaces upstream lcGuestAppId). The
     // host-domain write happens now, before the defaults hook; it is
     // repeated on the swapped standard defaults below, because by the time
@@ -408,30 +604,62 @@ static NSString *invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     [boxHostDefaults synchronize];
     setenv("BOX_GUEST_APP_ID", boxGuestAppIdValue.UTF8String, 1);
 
+    const char *tmpdirEnv = getenv("TMPDIR");
+    if (!tmpdirEnv) {
+        BoxCleanupFailedGuestLaunch(newHomePath);
+        return @"TMPDIR is not set.";
+    }
     NSString *newTmpPath = [newHomePath stringByAppendingPathComponent:@"tmp"];
-    remove(newTmpPath.UTF8String);
-    symlink(getenv("TMPDIR"), newTmpPath.UTF8String);
+    NSString *existingTmpTarget = [fm destinationOfSymbolicLinkAtPath:newTmpPath error:nil];
+    if (![existingTmpTarget isEqualToString:@(tmpdirEnv)]) {
+        if ([fm fileExistsAtPath:newTmpPath] || existingTmpTarget) {
+            if (![fm removeItemAtPath:newTmpPath error:&error]) {
+                BoxCleanupFailedGuestLaunch(newHomePath);
+                return [NSString stringWithFormat:@"Could not replace container tmp: %@", error.localizedDescription];
+            }
+        }
+        if (![fm createSymbolicLinkAtPath:newTmpPath
+                      withDestinationPath:@(tmpdirEnv) error:&error]) {
+            BoxCleanupFailedGuestLaunch(newHomePath);
+            return [NSString stringWithFormat:@"Could not link container tmp: %@", error.localizedDescription];
+        }
+    }
 
-    if ([boxGuestAppInfo[@"doSymlinkInbox"] boolValue]) {
-        NSString *inboxSymlinkPath = [NSString stringWithFormat:@"%s/%@-Inbox", getenv("TMPDIR"), appBundle.bundleIdentifier];
+    if (BoxPlistBool(boxGuestAppInfo, @"doSymlinkInbox")) {
+        NSString *inboxSymlinkPath = [NSString stringWithFormat:@"%s/%@-Inbox", tmpdirEnv, appBundle.bundleIdentifier];
         NSString *inboxPath = [newHomePath stringByAppendingPathComponent:@"Inbox"];
         if (![fm fileExistsAtPath:inboxPath]) {
             [fm createDirectoryAtPath:inboxPath withIntermediateDirectories:YES attributes:nil error:&error];
         }
-        if ([fm fileExistsAtPath:inboxSymlinkPath]) {
+        BOOL inboxReady = YES;
+        if ([fm fileExistsAtPath:inboxSymlinkPath] &&
+            ![fm destinationOfSymbolicLinkAtPath:inboxSymlinkPath error:nil]) {
             NSString *fileType = [fm attributesOfItemAtPath:inboxSymlinkPath error:&error][NSFileType];
             if (fileType == NSFileTypeDirectory) {
                 NSArray *contents = [fm contentsOfDirectoryAtPath:inboxSymlinkPath error:&error];
                 for (NSString *content in contents) {
-                    [fm moveItemAtPath:[inboxSymlinkPath stringByAppendingPathComponent:content]
-                                toPath:[inboxPath stringByAppendingPathComponent:content] error:&error];
+                    NSError *moveError = nil;
+                    if (![fm moveItemAtPath:[inboxSymlinkPath stringByAppendingPathComponent:content]
+                                     toPath:[inboxPath stringByAppendingPathComponent:content] error:&moveError]) {
+                        // Never delete the source when a move failed:
+                        // that silently loses the guest's inbox files.
+                        NSLog(@"[Box] inbox move failed for %@: %@", content, moveError);
+                        inboxReady = NO;
+                    }
                 }
-                [fm removeItemAtPath:inboxSymlinkPath error:&error];
+                if (inboxReady) {
+                    [fm removeItemAtPath:inboxSymlinkPath error:&error];
+                }
             }
         }
-        symlink(inboxPath.UTF8String, inboxSymlinkPath.UTF8String);
+        if (inboxReady &&
+            ![fm destinationOfSymbolicLinkAtPath:inboxSymlinkPath error:nil] &&
+            ![fm createSymbolicLinkAtPath:inboxSymlinkPath
+                      withDestinationPath:inboxPath error:&error]) {
+            NSLog(@"[Box] inbox symlink failed: %@", error);
+        }
     } else {
-        NSString *inboxSymlinkPath = [NSString stringWithFormat:@"%s/%@-Inbox", getenv("TMPDIR"), appBundle.bundleIdentifier];
+        NSString *inboxSymlinkPath = [NSString stringWithFormat:@"%s/%@-Inbox", tmpdirEnv, appBundle.bundleIdentifier];
         NSDictionary *targetAttribute = [fm attributesOfItemAtPath:inboxSymlinkPath error:&error];
         if (targetAttribute && targetAttribute[NSFileType] == NSFileTypeSymbolicLink) {
             [fm removeItemAtPath:inboxSymlinkPath error:&error];
@@ -449,22 +677,41 @@ static NSString *invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     }
 
     NSString *containerInfoPath = [newHomePath stringByAppendingPathComponent:@"LCContainerInfo.plist"];
-    boxGuestContainerInfo = [NSDictionary dictionaryWithContentsOfFile:containerInfoPath] ?: @{};
+    boxGuestContainerInfo = BoxPlistDictionaryAtPath(containerInfoPath);
 
     // Overwrite NSBundle / CFBundle
-    overwriteMainNSBundle(appBundle);
-    overwriteMainCFBundle();
+    id previousCFBundle = NSBundle.mainBundle._cfBundle;
+    if (!overwriteMainNSBundle(appBundle) ||
+        !overwriteMainCFBundle(appBundle, previousCFBundle)) {
+        BoxCleanupFailedGuestLaunch(newHomePath);
+        return @"Could not overwrite the main bundle with the guest bundle.";
+    }
 
     NSMutableArray<NSString *> *objcArgv = NSProcessInfo.processInfo.arguments.mutableCopy;
-    objcArgv[0] = appBundle.executablePath;
+    if (objcArgv.count == 0) {
+        [objcArgv addObject:appBundle.executablePath];
+    } else {
+        objcArgv[0] = appBundle.executablePath;
+    }
     [NSProcessInfo.processInfo performSelector:@selector(setArguments:) withObject:objcArgv];
-    NSProcessInfo.processInfo.processName = appBundle.infoDictionary[@"CFBundleExecutable"];
-    *_CFGetProgname() = NSProcessInfo.processInfo.processName.UTF8String;
+    id executableName = appBundle.infoDictionary[@"CFBundleExecutable"];
+    NSString *processName = [executableName isKindOfClass:NSString.class] && [executableName length]
+        ? executableName : appBundle.executablePath.lastPathComponent;
+    NSProcessInfo.processInfo.processName = processName;
+    static char *prognameStorage;
+    free(prognameStorage);
+    prognameStorage = processName ? strdup(processName.UTF8String) : NULL;
+    if (prognameStorage) {
+        *_CFGetProgname() = prognameStorage;
+    }
     Class swiftNSProcessInfo = NSClassFromString(@"_NSSwiftProcessInfo");
     if (swiftNSProcessInfo) {
         SEL selector = @selector(arguments);
-        method_setImplementation(class_getInstanceMethod(swiftNSProcessInfo, selector),
-                                 class_getMethodImplementation(NSProcessInfo.class, selector));
+        Method swiftArguments = class_getInstanceMethod(swiftNSProcessInfo, selector);
+        IMP processInfoArguments = class_getMethodImplementation(NSProcessInfo.class, selector);
+        if (swiftArguments && processInfoArguments) {
+            method_setImplementation(swiftArguments, processInfoArguments);
+        }
     }
 
     // Hook before running guest library initializers.
@@ -482,10 +729,10 @@ static NSString *invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     // Ignore setting handler from guest app
     litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, NSSetUncaughtExceptionHandler, hook_do_nothing, nil);
 
-    DyldHooksInit([boxGuestAppInfo[@"hideLiveContainer"] boolValue], false,
-                  [boxGuestAppInfo[@"spoofSDKVersion"] unsignedIntValue]);
+    DyldHooksInit(BoxPlistBool(boxGuestAppInfo, @"hideLiveContainer"), false,
+                  BoxPlistUnsigned(boxGuestAppInfo, @"spoofSDKVersion"));
 
-    if ([boxGuestContainerInfo[@"spoofIdentifierForVendor"] boolValue]) {
+    if (BoxPlistBool(boxGuestContainerInfo, @"spoofIdentifierForVendor")) {
         NSString *idForVendorStr = boxGuestContainerInfo[@"spoofedIdentifierForVendor"];
         if ([idForVendorStr isKindOfClass:NSString.class]) {
             NSUUID *idForVendorUUID = [[NSUUID UUID] initWithUUIDString:idForVendorStr];
@@ -495,7 +742,11 @@ static NSString *invokeAppMain(NSString *selectedApp, NSString *selectedContaine
         }
     }
 
-    if (![boxGuestAppInfo[@"dontInjectTweakLoader"] boolValue]) {
+    BOOL dontInjectTweakLoader = BoxPlistBool(boxGuestAppInfo, @"dontInjectTweakLoader");
+    BOOL dontLoadTweakLoader = BoxPlistBool(boxGuestAppInfo, @"dontLoadTweakLoader");
+    if (!dontInjectTweakLoader) {
+        // Provisional: corrected against the real image list after
+        // dlopen, so the hide-count never hides an unrelated image.
         tweakLoaderLoaded = true;
     }
 
@@ -506,7 +757,7 @@ static NSString *invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     };
     BOOL is27up = false;
     if (@available(iOS 27, *)) { is27up = true; }
-    if (is27up && [boxGuestAppInfo[@"segCountMismatch"] boolValue]) {
+    if (is27up && BoxPlistBool(boxGuestAppInfo, @"segCountMismatch")) {
         bypass_linkedit_checks(dlopenBlock);
     } else {
         dlopenBlock();
@@ -518,13 +769,43 @@ static NSString *invokeAppMain(NSString *selectedApp, NSString *selectedContaine
         NSString *appError = dlerr ? @(dlerr) : @"dlopen: an unknown error occurred";
         NSLog(@"[BoxBootstrap] %@", appError);
         *path = oldPath;
+        BoxCleanupFailedGuestLaunch(newHomePath);
         return appError;
     }
 
-    if ([boxGuestAppInfo[@"dontInjectTweakLoader"] boolValue] &&
-        ![boxGuestAppInfo[@"dontLoadTweakLoader"] boolValue]) {
-        tweakLoaderLoaded = true;
-        dlopen(tweakLoaderTarget.UTF8String, RTLD_LAZY | RTLD_GLOBAL);
+    // The guest main executable is whichever image matches its path;
+    // dependencies may have loaded first.
+    uint32_t guestImageIndex = 0;
+    if (!BoxFindLoadedImageIndex(appBundle.executablePath, &guestImageIndex)) {
+        *path = oldPath;
+        BoxCleanupFailedGuestLaunch(newHomePath);
+        return @"Guest executable image not found after dlopen.";
+    }
+    appMainImageIndex = guestImageIndex;
+    tweakLoaderLoaded = BoxTweakLoaderImageLoaded();
+
+    if (dontInjectTweakLoader && !dontLoadTweakLoader) {
+        void *tweakHandle = dlopen(tweakLoaderTarget.UTF8String, RTLD_LAZY | RTLD_GLOBAL);
+        if (!tweakHandle) {
+            const char *tweakError = dlerror();
+            *path = oldPath;
+            BoxCleanupFailedGuestLaunch(newHomePath);
+            return [NSString stringWithFormat:@"TweakLoader failed to load: %s",
+                    tweakError ?: "unknown error"];
+        }
+        tweakLoaderLoaded = BoxTweakLoaderImageLoaded();
+        if (!tweakLoaderLoaded) {
+            *path = oldPath;
+            BoxCleanupFailedGuestLaunch(newHomePath);
+            return @"TweakLoader did not load into the guest process.";
+        }
+    } else if (!dontInjectTweakLoader && !dontLoadTweakLoader && !tweakLoaderLoaded) {
+        // Injected load command missing/broken: running without
+        // TweakLoader means no return-to-host button and no guest
+        // hooks, silently. Fail the launch instead.
+        *path = oldPath;
+        BoxCleanupFailedGuestLaunch(newHomePath);
+        return @"TweakLoader was not loaded by the guest executable.";
     }
 
     // Fix dynamic properties of some apps
@@ -533,25 +814,41 @@ static NSString *invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     if (![appBundle loadAndReturnError:&error]) {
         NSLog(@"[BoxBootstrap] loading bundle failed: %@", error);
         *path = oldPath;
-        return error.localizedDescription;
+        BoxCleanupFailedGuestLaunch(newHomePath);
+        return error.localizedDescription ?: @"Guest bundle failed to load.";
     }
     NSLog(@"[BoxBootstrap] loaded bundle");
 
     appMain = getAppEntryPoint(appHandle);
     if (!appMain) {
         *path = oldPath;
+        BoxCleanupFailedGuestLaunch(newHomePath);
         return @"Could not find the main entry point";
     }
 
+    if (!getenv("BOX_LIVEPROCESS")) {
+        // Crash marker (classic mode): cleared on return-to-host and on
+        // a clean main return. If it is still present at the next host
+        // launch, the guest died without returning (crash/kill).
+        BoxWriteHostDefaults(@{@"box.guestRunning": boxGuestAppIdValue}, @[]);
+    }
     NSLog(@"[BoxBootstrap] jumping to main %p", appMain);
-    argv[0] = (char *)appExecPath;
+    if (argc > 0 && argv) {
+        argv[0] = (char *)appExecPath;
+    }
     int ret = appMain(argc, argv, environ);
+    BoxWriteHostDefaults(@{}, @[@"box.guestRunning", @"boxGuestAppId"]);
+    if (ret == 0) {
+        // Clean exit is not an error; do not surface a fake box.error.
+        return nil;
+    }
     return [NSString stringWithFormat:@"App returned from its main function with code %d.", ret];
 }
 
 static void exceptionHandler(NSException *exception) {
     NSString *error = [NSString stringWithFormat:@"%@\nCall stack: %@", exception.reason, exception.callStackSymbols];
-    BoxWriteHostDefaults(@{@"box.error": error}, @[]);
+    BoxWriteHostDefaults(BoxLaunchErrorValues(error, boxGuestAppIdValue),
+                         @[@"box.guestRunning", @"boxGuestAppId"]);
 }
 
 static void BoxReturnLog(NSString *line);
@@ -581,19 +878,42 @@ int BoxBootstrapMain(int argc, char *argv[]) {
     NSString *launchUrl = [boxHostDefaults stringForKey:@"box.launchURL"];
 
     // In case some weird apps remove the tmp folder
-    [NSFileManager.defaultManager createDirectoryAtPath:@(getenv("TMPDIR"))
-                            withIntermediateDirectories:YES attributes:nil error:nil];
+    const char *tmpdirEnv = getenv("TMPDIR");
+    if (tmpdirEnv) {
+        [NSFileManager.defaultManager createDirectoryAtPath:@(tmpdirEnv)
+                                withIntermediateDirectories:YES attributes:nil error:nil];
+    }
+    if (!getenv("BOX_LIVEPROCESS")) {
+        // A previous guest may have left the host Cookies directory
+        // symlinked into its container.
+        BoxRestoreHostCookiesDirectory();
+    }
 
     if ([selectedApp isEqualToString:@"ui"]) {
         selectedApp = nil;
     }
 
     if (!selectedApp) {
+        // Crash marker still present: the previous guest died without
+        // returning to Seal (signal crash, jetsam, swipe-kill). Surface
+        // it instead of silently landing on the Seal UI. A box.error
+        // already recorded (e.g. by the exception handler) wins.
+        NSString *crashedGuest = [boxHostDefaults stringForKey:@"box.guestRunning"];
+        if (crashedGuest.length && !getenv("BOX_LIVEPROCESS") &&
+            ![boxHostDefaults stringForKey:@"box.error"]) {
+            NSDictionary *values = BoxLaunchErrorValues(
+                [NSString stringWithFormat:@"上次客应用（%@）未正常返回，可能已崩溃或被系统终止。", crashedGuest],
+                crashedGuest);
+            for (NSString *key in values) {
+                [boxHostDefaults setObject:values[key] forKey:key];
+            }
+        }
         // Host UI path: never leave a stale TweakLoader gate behind.
         [boxHostDefaults removeObjectForKey:@"box.selectedAppID"];
         [boxHostDefaults removeObjectForKey:@"box.selectedContainerID"];
         [boxHostDefaults removeObjectForKey:@"box.launchURL"];
         [boxHostDefaults removeObjectForKey:@"boxGuestAppId"];
+        [boxHostDefaults removeObjectForKey:@"box.guestRunning"];
         [boxHostDefaults synchronize];
         return BOX_BOOTSTRAP_RUN_HOST;
     }
@@ -609,12 +929,14 @@ int BoxBootstrapMain(int argc, char *argv[]) {
     NSString *appError = invokeAppMain(selectedApp, selectedContainer, argc, argv);
     BoxReturnLog([NSString stringWithFormat:@"invokeAppMain returned error=%@", appError]);
     if (appError) {
-        BoxWriteHostDefaults(@{@"box.error": appError}, @[@"boxGuestAppId"]);
+        BoxWriteHostDefaults(BoxLaunchErrorValues(appError, selectedApp),
+                             @[@"boxGuestAppId", @"box.guestRunning"]);
         // Potentially unrecoverable state; exit now. The next launch shows
         // the Seal UI, which consumes box.error.
         return 1;
     }
-    return 1;
+    // Guest main returned 0: clean exit, no box.error.
+    return 0;
 }
 
 BOOL BoxLaunchGuestApp(NSString *appID, NSString *containerID, NSString *launchURL) {
@@ -649,9 +971,71 @@ NSString *BoxConsumeLaunchError(void) {
     NSString *error = [defaults stringForKey:@"box.error"];
     if (error) {
         [defaults removeObjectForKey:@"box.error"];
+        [defaults removeObjectForKey:@"box.errorAppID"];
+        [defaults removeObjectForKey:@"box.errorAt"];
         [defaults synchronize];
     }
     return error;
+}
+
+
+// box.log writer shared shape (mirrors Swift BoxLog): flock-serialized
+// append across host/extension/guest processes, redacted the same way
+// (absolute paths collapse to their last component, emails masked,
+// single line truncated) so a shared log never leaks sandbox paths or
+// account identifiers regardless of which process wrote the line.
+static NSString *BoxRedactedLogLine(NSString *line) {
+    NSString *text = line ?: @"";
+    NSString *home = NSHomeDirectory();
+    if (home.length) {
+        text = [text stringByReplacingOccurrencesOfString:home withString:@"~"];
+    }
+    NSRegularExpression *pathRegex = [NSRegularExpression
+        regularExpressionWithPattern:@"(?:/[A-Za-z0-9._~%+-]+){3,}" options:0 error:nil];
+    if (pathRegex) {
+        NSMutableString *result = [NSMutableString string];
+        NSUInteger cursor = 0;
+        for (NSTextCheckingResult *match in
+             [pathRegex matchesInString:text options:0 range:NSMakeRange(0, text.length)]) {
+            [result appendString:[text substringWithRange:NSMakeRange(cursor, match.range.location - cursor)]];
+            NSString *last = [[text substringWithRange:match.range]
+                componentsSeparatedByString:@"/"].lastObject ?: @"";
+            [result appendFormat:@"…/%@", last];
+            cursor = NSMaxRange(match.range);
+        }
+        [result appendString:[text substringFromIndex:cursor]];
+        text = result;
+    }
+    NSRegularExpression *emailRegex = [NSRegularExpression
+        regularExpressionWithPattern:@"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}"
+                             options:0 error:nil];
+    if (emailRegex) {
+        text = [emailRegex stringByReplacingMatchesInString:text options:0
+                                                      range:NSMakeRange(0, text.length)
+                                               withTemplate:@"<email>"];
+    }
+    if (text.length > 2000) {
+        text = [[text substringToIndex:2000] stringByAppendingString:@"…<truncated>"];
+    }
+    return text;
+}
+
+static void BoxAppendLogLine(NSString *path, NSString *entry) {
+    int fd = open(path.fileSystemRepresentation, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd < 0) return;
+    flock(fd, LOCK_EX);
+    NSData *data = [BoxRedactedLogLine(entry) dataUsingEncoding:NSUTF8StringEncoding];
+    const uint8_t *bytes = data.bytes;
+    NSUInteger remaining = data.length;
+    while (remaining > 0) {
+        ssize_t written = write(fd, bytes, remaining);
+        if (written <= 0) break;
+        bytes += written;
+        remaining -= (NSUInteger)written;
+    }
+    fsync(fd);
+    flock(fd, LOCK_UN);
+    close(fd);
 }
 
 static void BoxReturnLog(NSString *line) {
@@ -661,16 +1045,8 @@ static void BoxReturnLog(NSString *line) {
     [NSFileManager.defaultManager createDirectoryAtPath:dir
                             withIntermediateDirectories:YES attributes:nil error:nil];
     NSString *path = [dir stringByAppendingPathComponent:@"box.log"];
-    NSString *entry = [NSString stringWithFormat:@"%@ %@\n", NSDate.date, line];
-    NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];
-    if (!handle) {
-        [entry writeToFile:path atomically:NO encoding:NSUTF8StringEncoding error:nil];
-        return;
-    }
-    [handle seekToEndOfFile];
-    [handle writeData:[entry dataUsingEncoding:NSUTF8StringEncoding]];
-    [handle synchronizeFile];
-    [handle closeFile];
+    BoxAppendLogLine(path, [NSString stringWithFormat:@"%@ pid=%d %@\n",
+                            NSDate.date, getpid(), line]);
 }
 
 __attribute__((used, visibility("default")))
@@ -679,9 +1055,17 @@ void BoxReturnToHost(void) {
     if (getenv("BOX_LIVEPROCESS")) {
         // Multitask: the Seal host process is alive hosting this guest's
         // scene. Just ask it to hide the scene; neither process exits.
+        // Darwin notifications carry no userInfo, so the container
+        // identity rides in the name; the host only observes the
+        // per-container name (BOX_CONTAINER_ID is set by the LiveProcess
+        // entry point), never the bare generic name.
+        const char *containerID = getenv("BOX_CONTAINER_ID");
+        NSString *name = containerID && containerID[0]
+            ? [NSString stringWithFormat:@"com.mjorb.seal.box.returnToHost.%s", containerID]
+            : @"com.mjorb.seal.box.returnToHost";
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),
-            CFSTR("com.mjorb.seal.box.returnToHost"), NULL, NULL, true);
+            (__bridge CFStringRef)name.lowercaseString, NULL, NULL, true);
         BoxReturnLog(@"liveprocess return notification posted");
         return;
     }
@@ -691,8 +1075,10 @@ void BoxReturnToHost(void) {
     // boxHostBundle was captured before the main-bundle overwrite, so it
     // still names Seal; BoxWriteHostDefaults targets its real domain even
     // though the guest hooks are installed.
+    BoxRestoreHostCookiesDirectory();
     BoxWriteHostDefaults(@{@"box.selectedAppID": @"ui"},
-                         @[@"box.selectedContainerID", @"box.launchURL", @"boxGuestAppId"]);
+                         @[@"box.selectedContainerID", @"box.launchURL",
+                           @"boxGuestAppId", @"box.guestRunning"]);
     BoxReturnLog(@"ui selection written, relaunching");
     [BoxSharedUtils relaunchSelfWithClassicMode:0];
 }

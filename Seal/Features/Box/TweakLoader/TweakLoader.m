@@ -87,30 +87,53 @@ static void BoxLoadTweaksRecursively(NSURL *folderURL, NSMutableArray *errors) {
     }
 }
 
+static const char BoxDlerrAlertWindowKey;
+
 static void BoxShowDlerrAlert(NSString *error) {
-    UIWindow *window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+    UIWindowScene *scene = BoxForegroundWindowScene();
+    if (!scene) {
+        // Guest scene not connected yet (tweaks load early): show the
+        // alert once the guest becomes active instead of attaching to
+        // an arbitrary scene or dropping it.
+        __block id observer = nil;
+        observer = [NSNotificationCenter.defaultCenter
+            addObserverForName:UIApplicationDidBecomeActiveNotification
+                        object:nil queue:NSOperationQueue.mainQueue
+                    usingBlock:^(NSNotification *note) {
+            [NSNotificationCenter.defaultCenter removeObserver:observer];
+            BoxShowDlerrAlert(error);
+        }];
+        return;
+    }
+    UIWindow *window = [[UIWindow alloc] initWithWindowScene:scene];
+    window.frame = scene.coordinateSpace.bounds;
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Failed to load tweaks"
                                                                      message:error
                                                               preferredStyle:UIAlertControllerStyleAlert];
+    void (^dismissWindow)(void) = ^{
+        window.hidden = YES;
+        window.windowScene = nil;
+        objc_setAssociatedObject(alert, &BoxDlerrAlertWindowKey, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    };
     UIAlertAction *okAction = [UIAlertAction actionWithTitle:@"OK"
                                                        style:UIAlertActionStyleDefault
                                                      handler:^(UIAlertAction *action) {
-        window.windowScene = nil;
+        dismissWindow();
     }];
     [alert addAction:okAction];
     UIAlertAction *cancelAction = [UIAlertAction actionWithTitle:@"Copy"
                                                            style:UIAlertActionStyleCancel
                                                          handler:^(UIAlertAction *action) {
         UIPasteboard.generalPasteboard.string = error;
-        window.windowScene = nil;
+        dismissWindow();
     }];
     [alert addAction:cancelAction];
     window.rootViewController = [UIViewController new];
     window.windowLevel = 1000;
-    window.windowScene = (id)UIApplication.sharedApplication.connectedScenes.anyObject;
     [window makeKeyAndVisible];
     [window.rootViewController presentViewController:alert animated:YES completion:nil];
-    objc_setAssociatedObject(alert, @"window", window, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(alert, &BoxDlerrAlertWindowKey, window, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 __attribute__((constructor))
@@ -128,7 +151,7 @@ static void BoxTweakLoaderConstructor(void) {
         return;
     }
 
-    if ([BoxGuestAppInfo()[@"dontInjectTweakLoader"] boolValue]) {
+    if (BoxGuestAppInfoBool(@"dontInjectTweakLoader")) {
         // don't load any tweak since tweakloader is loaded after all initializers
         NSLog(@"Skip loading tweaks");
         return;
@@ -147,7 +170,21 @@ static void BoxTweakLoaderConstructor(void) {
         tweakFolderName = nil;
     }
 
-    if ([globalTweaks count] <= 1 && tweakFolderName.length == 0) {
+    // Count actual loadable tweaks: the folder may contain only
+    // TweakLoader.dylib itself, or a single real tweak without it
+    // (dontInject path), so a raw count <= 1 guess skipped real tweaks.
+    NSUInteger loadableCount = 0;
+    for (NSURL *fileURL in globalTweaks) {
+        NSString *name = fileURL.lastPathComponent;
+        if ([name isEqualToString:@"TweakLoader.dylib"] ||
+            [name hasSuffix:@".disabled"]) {
+            continue;
+        }
+        if ([name hasSuffix:@".dylib"] || [name hasSuffix:@".framework"]) {
+            loadableCount++;
+        }
+    }
+    if (loadableCount == 0 && tweakFolderName.length == 0) {
         // nothing to load
         return;
     }

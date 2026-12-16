@@ -104,6 +104,9 @@ if [[ ! -f "$tweak_loader_dst" ]]; then
   mkdir -p "$(dirname "$tweak_loader_dst")"
   cp -p "$tweak_loader_src" "$tweak_loader_dst"
 fi
+# Exactly one copy ships, in Frameworks/. The embed phase can also drop a
+# copy at the app root; remove it so verify's one-copy assertion holds.
+rm -f "$work_dir/package/Payload/Seal.app/TweakLoader.dylib"
 
 # Keep test bundles and unexpected components out of every distribution package.
 # Remove only known test artifacts from this staging copy, never from build products.
@@ -202,6 +205,59 @@ entitlements["keychain-access-groups"] = seeded
 with open(output_path, "wb") as output:
     plistlib.dump(entitlements, output, fmt=plistlib.FMT_XML, sort_keys=False)
 PYTHON
+# BoxLiveProcess and SealTunnel need seeds too: without one, signers treat
+# the extension as an empty-capability bundle sharing the main profile, and
+# increased-memory / App Group / the 128 guest keychain groups are silently
+# lost. The appex seed drops the bare box group (never assigned to a guest)
+# and puts the extension's own group first so no guest group can become its
+# default; Seal's own credential group is never seeded into the extension.
+liveprocess_seed_entitlements="$work_dir/BoxLiveProcessSeed.entitlements"
+tunnel_seed_entitlements="$work_dir/SealTunnelSeed.entitlements"
+python3 - "$repo_root/Seal/Features/Box/LiveProcess/BoxLiveProcess.entitlements" \
+  "$liveprocess_seed_entitlements" \
+  "$repo_root/SealTunnel/SealTunnel.entitlements" \
+  "$tunnel_seed_entitlements" <<'PYTHON'
+import plistlib, sys
+
+liveprocess_source, liveprocess_output, tunnel_source, tunnel_output = sys.argv[1:]
+placeholder_team = "SEALTEAM00"
+prefix = "$(AppIdentifierPrefix)"
+bare = "com.mjorb.seal.box.shared"
+
+with open(liveprocess_source, "rb") as source:
+    entitlements = plistlib.load(source)
+if entitlements.get("com.apple.developer.kernel.increased-memory-limit") is not True:
+    raise SystemExit("BoxLiveProcess.entitlements must declare increased-memory-limit")
+if "group.com.mjorb.seal.widgets" not in entitlements.get(
+        "com.apple.security.application-groups", []):
+    raise SystemExit("BoxLiveProcess.entitlements must declare the shared App Group")
+declared = entitlements.get("keychain-access-groups")
+if not isinstance(declared, list) or len(declared) != 128:
+    raise SystemExit("BoxLiveProcess.entitlements must declare exactly 128 Box keychain groups")
+if any(not isinstance(group, str) or not group.startswith(prefix) for group in declared):
+    raise SystemExit("BoxLiveProcess keychain groups must use $(AppIdentifierPrefix)")
+seeded = [f"{placeholder_team}.com.mjorb.seal.BoxLiveProcess"]
+seeded.extend(
+    f"{placeholder_team}.{group[len(prefix):]}"
+    for group in declared
+    if group[len(prefix):] != bare
+)
+if len(seeded) != 128 or len(set(seeded)) != 128:
+    raise SystemExit("Seeded BoxLiveProcess keychain groups must be its own group plus 1...127")
+entitlements["keychain-access-groups"] = seeded
+with open(liveprocess_output, "wb") as output:
+    plistlib.dump(entitlements, output, fmt=plistlib.FMT_XML, sort_keys=False)
+
+with open(tunnel_source, "rb") as source:
+    tunnel = plistlib.load(source)
+if "packet-tunnel-provider" not in tunnel.get(
+        "com.apple.developer.networking.networkextension", []):
+    raise SystemExit("SealTunnel.entitlements must declare packet-tunnel-provider")
+if "keychain-access-groups" in tunnel:
+    raise SystemExit("SealTunnel must not seed keychain groups")
+with open(tunnel_output, "wb") as output:
+    plistlib.dump(tunnel, output, fmt=plistlib.FMT_XML, sort_keys=False)
+PYTHON
 widget_entitlements="$repo_root/SealLiveActivity/SealWidgets.entitlements"
 seed_entitlements() {
   local binary="$1"
@@ -215,6 +271,36 @@ seed_entitlements() {
 }
 seed_entitlements "Seal" "$main_seed_entitlements"
 seed_entitlements "PlugIns/SealLiveActivity.appex/SealLiveActivity" "$widget_entitlements"
+seed_entitlements "PlugIns/BoxLiveProcess.appex/BoxLiveProcess" "$liveprocess_seed_entitlements"
+seed_entitlements "PlugIns/SealTunnel.appex/SealTunnel" "$tunnel_seed_entitlements"
+
+# Seed assertions: a missing seed must fail packaging, not ship silently.
+python3 - "$work_dir/package/Payload/Seal.app" <<'PYTHON'
+import pathlib, re, sys
+
+app = pathlib.Path(sys.argv[1])
+liveprocess = (app / "PlugIns/BoxLiveProcess.appex/BoxLiveProcess").read_bytes()
+for needle in (b"com.apple.developer.kernel.increased-memory-limit",
+               b"group.com.mjorb.seal.widgets",
+               b"SEALTEAM00.com.mjorb.seal.BoxLiveProcess"):
+    if needle not in liveprocess:
+        raise SystemExit(f"BoxLiveProcess seed is missing {needle.decode()}")
+for suffix in range(1, 128):
+    group = f"SEALTEAM00.com.mjorb.seal.box.shared.{suffix}".encode()
+    if group not in liveprocess:
+        raise SystemExit(f"BoxLiveProcess seed is missing guest group {suffix}")
+if re.search(rb"SEALTEAM00\.com\.mjorb\.seal\.box\.shared(?![\d.])", liveprocess):
+    raise SystemExit("BoxLiveProcess seed must not contain the bare box group")
+if b"SEALTEAM00.com.mjorb.seal" in liveprocess.replace(
+        b"SEALTEAM00.com.mjorb.seal.BoxLiveProcess", b"").replace(
+        b"SEALTEAM00.com.mjorb.seal.box.shared", b""):
+    raise SystemExit("BoxLiveProcess seed must not contain Seal's own credential group")
+tunnel = (app / "PlugIns/SealTunnel.appex/SealTunnel").read_bytes()
+for needle in (b"com.apple.developer.networking.networkextension",
+               b"packet-tunnel-provider"):
+    if needle not in tunnel:
+        raise SystemExit(f"SealTunnel seed is missing {needle.decode()}")
+PYTHON
 # Xcode treats .so as Mach-O binaries and skips them in resources; package the
 # local Anisette libraries explicitly so every build uses the same identity source.
 anisette_dst="$work_dir/package/Payload/Seal.app/Anisette"

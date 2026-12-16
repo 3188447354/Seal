@@ -177,21 +177,17 @@
       "code": "SEAL-BOX-510",
       "kind": "failure",
       "confidence": "conditional",
-      "summary": "Box 客应用准备失败：IPA 中未找到唯一主应用、应用信息无效、Bundle ID 与导入记录不一致，或已有应用正在准备启动。",
+      "summary": "Box 客应用准备失败：IPA 中未找到唯一主应用。",
       "notEvidenceOf": [
         "不能据此认定签名证书或描述文件有问题。"
       ],
       "actions": [
         {
           "title": "确认 IPA 完整，必要时重新导入"
-        },
-        {
-          "title": "已有启动准备进行中时等它完成后再试"
         }
       ],
       "source": [
-        "Seal/Features/Box/Core/BoxGuestPrepare.swift:prepare",
-        "Seal/Features/Box/Core/BoxRuntime.swift:attempt"
+        "Seal/Features/Box/Core/BoxGuestPrepare.swift:missingApp"
       ]
     },
     {
@@ -251,6 +247,225 @@
       ],
       "source": [
         "Seal/Features/Box/Multitask/BoxGuestSceneViewController.m:setUpAppPresenter"
+      ]
+    },
+    {
+      "code": "SEAL-BOX-514",
+      "kind": "failure",
+      "confidence": "conditional",
+      "summary": "已有应用正在准备启动或容器操作进行中，本次 Box 操作被拒绝，未修改数据。",
+      "notEvidenceOf": [
+        "不能据此认定容器数据损坏。"
+      ],
+      "actions": [
+        {
+          "title": "等当前启动准备或容器操作完成后再试"
+        }
+      ],
+      "source": [
+        "Seal/Features/Box/Core/BoxBootstrap.swift:busy"
+      ]
+    },
+    {
+      "code": "SEAL-BOX-515",
+      "kind": "failure",
+      "confidence": "conditional",
+      "summary": "Box 容器目录无效或包含不安全的符号链接，启动被拒绝，容器数据已保留。",
+      "notEvidenceOf": [
+        "不能据此认定容器数据损坏。"
+      ],
+      "actions": [
+        {
+          "title": "重试启动"
+        },
+        {
+          "title": "仍失败时查看 Box 日志后联系支持"
+        }
+      ],
+      "source": [
+        "Seal/Features/Box/Core/BoxBootstrap.swift:unsafeContainer"
+      ]
+    },
+    {
+      "code": "SEAL-BOX-517",
+      "kind": "failure",
+      "confidence": "conditional",
+      "summary": "相同 IPA 已导入 Box，本次导入被拒绝，未产生重复应用。",
+      "notEvidenceOf": [
+        "不能据此认定容器数据损坏。"
+      ],
+      "actions": [
+        {
+          "title": "直接启动已导入的应用"
+        },
+        {
+          "title": "需要新版本时导入更高版本的 IPA"
+        }
+      ],
+      "source": [
+        "Seal/Features/Box/Core/BoxImportLibrary.swift:duplicate"
+      ]
+    },
+    {
+      "code": "SEAL-BOX-518",
+      "kind": "failure",
+      "confidence": "conditional",
+      "summary": "无法读取有效的 IPA 文件，或其 Bundle ID 无效，导入未完成。",
+      "notEvidenceOf": [
+        "不能据此认定容器数据损坏。"
+      ],
+      "actions": [
+        {
+          "title": "确认 IPA 文件完整且为 iOS 真机包"
+        },
+        {
+          "title": "从原来源重新获取 IPA 后重新导入"
+        }
+      ],
+      "source": [
+        "Seal/Features/Box/Core/BoxImportLibrary.swift:invalidFile"
+      ]
+    },
+    {
+      "code": "SEAL-BOX-519",
+      "kind": "failure",
+      "confidence": "conditional",
+      "summary": "Box 应用记录或原始 IPA 不完整，该应用已被隔离，其他应用不受影响。",
+      "notEvidenceOf": [
+        "不能据此认定容器数据损坏。"
+      ],
+      "actions": [
+        {
+          "title": "在 Box 列表中删除该损坏记录"
+        },
+        {
+          "title": "重新导入该应用的 IPA"
+        }
+      ],
+      "source": [
+        "Seal/Features/Box/Core/BoxImportLibrary.swift:damagedRecord"
+      ]
+    },
+    {
+      "code": "SEAL-BOX-520",
+      "kind": "failure",
+      "confidence": "conditional",
+      "summary": "已有同名容器，本次新建、克隆、改名或恢复被拒绝，未修改容器数据。",
+      "notEvidenceOf": [
+        "不能据此认定容器数据损坏。"
+      ],
+      "actions": [
+        {
+          "title": "换一个容器名称后重试"
+        }
+      ],
+      "source": [
+        "Seal/Features/Box/Core/BoxImportLibrary.swift:duplicateContainerName"
+      ]
+    },
+    {
+      "code": "SEAL-BOX-521",
+      "kind": "failure",
+      "confidence": "conditional",
+      "summary": "Seal 包内缺少 TweakLoader 组件，无法启动客应用。",
+      "notEvidenceOf": [
+        "不能据此认定容器数据损坏。"
+      ],
+      "actions": [
+        {
+          "title": "重新签名安装完整的 Seal 包后再试"
+        }
+      ],
+      "source": [
+        "Seal/Features/Box/Core/BoxImportLibrary.swift:tweakLoaderMissing"
+      ]
+    },
+    {
+      "code": "SEAL-BOX-522",
+      "kind": "failure",
+      "confidence": "conditional",
+      "summary": "客应用正在运行，删除、切换或修改其容器的操作被拒绝。",
+      "notEvidenceOf": [
+        "不能据此认定容器数据损坏。"
+      ],
+      "actions": [
+        {
+          "title": "先关闭客应用，再重试该操作"
+        }
+      ],
+      "source": [
+        "Seal/Features/Box/Core/BoxImportLibrary.swift:guestRunning"
+      ]
+    },
+    {
+      "code": "SEAL-BOX-523",
+      "kind": "failure",
+      "confidence": "conditional",
+      "summary": "客应用信息、Bundle ID 或主程序路径无效，准备启动失败。",
+      "notEvidenceOf": [
+        "不能据此认定容器数据损坏。"
+      ],
+      "actions": [
+        {
+          "title": "确认 IPA 完整，必要时重新导入"
+        }
+      ],
+      "source": [
+        "Seal/Features/Box/Core/BoxGuestPrepare.swift:invalidMetadata"
+      ]
+    },
+    {
+      "code": "SEAL-BOX-524",
+      "kind": "failure",
+      "confidence": "conditional",
+      "summary": "客应用的 Bundle ID 与导入记录不一致，准备启动失败。",
+      "notEvidenceOf": [
+        "不能据此认定容器数据损坏。"
+      ],
+      "actions": [
+        {
+          "title": "删除后重新导入该应用"
+        }
+      ],
+      "source": [
+        "Seal/Features/Box/Core/BoxGuestPrepare.swift:identityMismatch"
+      ]
+    },
+    {
+      "code": "SEAL-BOX-525",
+      "kind": "failure",
+      "confidence": "conditional",
+      "summary": "客应用要求的最低 iOS 版本高于当前系统，无法在 Box 中启动。",
+      "notEvidenceOf": [
+        "不能据此认定容器数据损坏。"
+      ],
+      "actions": [
+        {
+          "title": "升级 iOS 后再试"
+        },
+        {
+          "title": "或改用支持当前系统的应用版本"
+        }
+      ],
+      "source": [
+        "Seal/Features/Box/Core/BoxGuestPrepare.swift:minimumOSTooHigh"
+      ]
+    },
+    {
+      "code": "SEAL-BOX-526",
+      "kind": "failure",
+      "confidence": "conditional",
+      "summary": "已有应用正在准备启动，本次启动请求被拒绝，未启动任何应用。",
+      "notEvidenceOf": [
+        "不能据此认定容器数据损坏。"
+      ],
+      "actions": [
+        {
+          "title": "等当前启动完成后再试"
+        }
+      ],
+      "source": [
+        "Seal/Features/Box/Core/BoxRuntime.swift:busy"
       ]
     }
   ]

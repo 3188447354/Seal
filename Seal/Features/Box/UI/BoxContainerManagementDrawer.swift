@@ -17,6 +17,7 @@ struct BoxContainerManagementDrawer: View {
     @State private var nameInput = ""
     @State private var showsBackupImporter = false
     @State private var exportedBackup: ExportedBackup?
+    @State private var workTask: Task<Void, Never>?
 
     private struct ExportedBackup: Identifiable {
         let url: URL
@@ -124,13 +125,19 @@ struct BoxContainerManagementDrawer: View {
                 .sealPrimaryAction(cornerRadius: SealLayout.primaryActionCornerRadius)
                 .accessibilityIdentifier("box-container-done")
         }
-        .disabled(isWorking)
-        .interactiveDismissDisabled(isWorking)
-        .overlay {
+        // Working state blocks new container operations (validate()
+        // checks isWorking) but never traps the user in the drawer:
+        // it can be closed while work continues, or the work cancelled.
+        .overlay(alignment: .top) {
             if isWorking {
-                ProgressView("正在处理容器")
-                    .padding(20)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+                HStack(spacing: 12) {
+                    ProgressView("正在处理容器")
+                    Button("取消") { workTask?.cancel() }
+                        .accessibilityIdentifier("box-container-cancel")
+                }
+                .padding(14)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+                .padding(.top, 8)
             }
         }
         .onChange(of: presentation) { _, value in updatedPresentation = value }
@@ -294,14 +301,19 @@ struct BoxContainerManagementDrawer: View {
     private func perform(_ action: BoxContainerAction, name: String? = nil, backup: URL? = nil) {
         guard validate(action), let onAction else { return }
         isWorking = true
-        Task { @MainActor in
-            defer { isWorking = false }
+        workTask = Task { @MainActor in
+            defer {
+                isWorking = false
+                workTask = nil
+            }
             let accessed = backup?.startAccessingSecurityScopedResource() ?? false
             defer { if accessed { backup?.stopAccessingSecurityScopedResource() } }
             do {
                 let result = try await onAction(action, name, backup)
                 updatedPresentation = result.presentation
                 if let url = result.backupURL { exportedBackup = ExportedBackup(url: url) }
+            } catch is CancellationError {
+                message = "容器操作已取消。已完成的部分以容器列表为准，原始数据未删除。"
             } catch { message = error.localizedDescription }
         }
     }

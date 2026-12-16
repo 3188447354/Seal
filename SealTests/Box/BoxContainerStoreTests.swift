@@ -104,3 +104,106 @@ final class BoxContainerStoreTests: XCTestCase {
         }
     }
 }
+
+extension BoxContainerStoreTests {
+    private func makeStore(root: URL, bundleID: String) throws -> (BoxContainerStore, BoxImportedApp, URL) {
+        let record = BoxImportedApp(id: UUID(), name: "Fixture", version: "1", bundleIdentifier: bundleID,
+            size: 1, iconData: nil, sha256: "", createdAt: Date(), containerID: UUID(), warnings: [])
+        let app = root.appendingPathComponent(record.id.uuidString)
+        let container = app.appendingPathComponent("Containers/" + record.containerID.uuidString)
+        try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
+        return (BoxContainerStore(appDirectory: app, record: record), record, container)
+    }
+
+    func testKeychainGroupsAreAllocatedGloballyAcrossApps() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var groups = Set<Int>()
+        // Many apps under one library root must never share a group, even
+        // though each index only knows its own container.
+        for index in 0..<20 {
+            let (store, record, _) = try makeStore(root: root, bundleID: "com.example.app\(index)")
+            let containerIndex = try store.load()
+            try store.synchronizeLCMetadata(containerIndex, activeContainerID: record.containerID)
+            let group = try XCTUnwrap(store.load().entries.first?.keychainGroupId)
+            XCTAssertTrue((1...127).contains(group))
+            XCTAssertTrue(groups.insert(group).inserted, "group \(group) handed to two apps")
+        }
+    }
+
+    func testReservedGroupsAreNeverAssigned() {
+        var entries = (0..<10).map { index in
+            BoxContainerEntry(id: UUID(), name: "C\(index)", createdAt: Date(),
+                              keychainGroupId: index + 1)
+        }
+        BoxContainerStore.assignKeychainGroups(to: &entries, reserved: Set(1...127))
+        XCTAssertTrue(entries.allSatisfy { $0.keychainGroupId == nil })
+    }
+
+    func testClonePreservesMetadataSettingsAndReportsKeychainNotCopied() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (store, record, container) = try makeStore(root: root, bundleID: "com.example.clone")
+        _ = try store.presentation()
+        let metadataURL = container.appendingPathComponent(BoxLCContainerMetadata.filename)
+        var info = try XCTUnwrap(PropertyListSerialization.propertyList(
+            from: Data(contentsOf: metadataURL), format: nil) as? [String: Any])
+        info["isolateAppGroup"] = true
+        info["spoofIdentifierForVendor"] = true
+        info["spoofedIdentifierForVendor"] = "00000000-1111-2222-3333-444444444444"
+        try PropertyListSerialization.data(fromPropertyList: info, format: .binary, options: 0)
+            .write(to: metadataURL)
+
+        let result = try store.perform(.clone(record.containerID), name: "Copy")
+        XCTAssertNotNil(result.notice)
+        let cloneID = try XCTUnwrap(result.presentation.activeContainerID)
+        let cloneMetadata = root.appendingPathComponent(
+            record.id.uuidString + "/Containers/" + cloneID.uuidString + "/"
+                + BoxLCContainerMetadata.filename)
+        let cloneInfo = try XCTUnwrap(PropertyListSerialization.propertyList(
+            from: Data(contentsOf: cloneMetadata), format: nil) as? [String: Any])
+        XCTAssertEqual(cloneInfo["isolateAppGroup"] as? Bool, true)
+        XCTAssertEqual(cloneInfo["spoofIdentifierForVendor"] as? Bool, true)
+        XCTAssertEqual(cloneInfo["spoofedIdentifierForVendor"] as? String,
+                       "00000000-1111-2222-3333-444444444444")
+        XCTAssertNotEqual(cloneInfo["keychainGroupId"] as? Int, info["keychainGroupId"] as? Int)
+    }
+
+    func testDamagedNonActiveContainerDoesNotBlockSynchronize() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (store, record, _) = try makeStore(root: root, bundleID: "com.example.damaged")
+        let dormant = BoxContainerEntry(id: UUID(), name: "Dormant", createdAt: Date(),
+                                        keychainGroupId: 9)
+        let dormantDir = root.appendingPathComponent(
+            record.id.uuidString + "/Containers/" + dormant.id.uuidString)
+        // Metadata path occupied by a directory: rewriting it must fail,
+        // but only for this dormant container.
+        try FileManager.default.createDirectory(
+            at: dormantDir.appendingPathComponent(BoxLCContainerMetadata.filename),
+            withIntermediateDirectories: true)
+        let active = BoxContainerEntry(id: record.containerID, name: "Active",
+                                       createdAt: Date(), keychainGroupId: 8)
+        let index = BoxContainerIndex(activeID: active.id, entries: [active, dormant])
+        XCTAssertNoThrow(try store.synchronizeLCMetadata(index, activeContainerID: active.id))
+    }
+
+    func testDeleteReleasesOwnershipAndQuarantinesWhenPurgeCannotRun() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (store, record, _) = try makeStore(root: root, bundleID: "com.example.delete")
+        _ = try store.presentation()
+        let cloned = try store.perform(.clone(record.containerID), name: "Copy")
+        let cloneID = try XCTUnwrap(cloned.presentation.activeContainerID)
+        let cloneGroup = try XCTUnwrap(
+            store.load().entries.first { $0.id == cloneID }?.keychainGroupId)
+        _ = try store.perform(.delete(cloneID))
+        let registry = try BoxKeychainGroupRegistryStore(root: root).load()
+        XCTAssertNotEqual(registry.owners[String(cloneGroup)], cloneID)
+        // Either the purge confirmed deletion (group free) or the group
+        // is quarantined; it must never silently return to the pool.
+        if BoxKeychainGroups.currentTeamIdentifier() == nil {
+            XCTAssertTrue(registry.quarantinedGroups.contains(cloneGroup))
+        }
+    }
+}

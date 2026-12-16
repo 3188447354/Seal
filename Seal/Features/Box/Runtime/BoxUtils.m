@@ -20,13 +20,20 @@ void __assert_rtn(const char* func, const char* file, int line, const char* fail
 }
 
 uint64_t aarch64_get_tbnz_jump_address(uint32_t instruction, uint64_t pc) {
-    // Check that this is a tbnz instruction
-    if ((instruction & 0xFF000000) != 0x37000000) {
+    // TBNZ encoding: b5 | 011011 | op=1 | b40[23:19] | imm14[18:5] | Rt.
+    // Bit 31 is part of the tested-bit number, not the opcode, and the
+    // offset is the sign-extended imm14 scaled by 4. The old mask 0xFFFF
+    // folded b40's low bits into the offset whenever the tested bit was
+    // non-zero.
+    if ((instruction & 0x7F000000) != 0x37000000) {
         return 0;
     }
 
-    uint32_t imm = ((instruction >> 5) & 0xFFFF) * 4;
-    return imm + pc;
+    int32_t imm14 = (int32_t)((instruction >> 5) & 0x3FFF);
+    if (imm14 & 0x2000) {
+        imm14 -= 0x4000;
+    }
+    return (uint64_t)((int64_t)pc + (int64_t)imm14 * 4);
 }
 
 // https://github.com/pinauten/PatchfinderUtils/blob/master/Sources/CFastFind/CFastFind.c
@@ -146,10 +153,11 @@ uint64_t aarch64_emulate_adrp_ldr(uint32_t instruction, uint32_t ldrInstruction,
 @implementation NSDictionary(lc)
 
 - (BOOL)writeBinToFile:(NSString *)path atomically:(BOOL)useAuxiliaryFile {
+    if (!path.length) return NO;
     NSError* err = 0;
     NSData* plistData = [NSPropertyListSerialization dataWithPropertyList:self format:NSPropertyListBinaryFormat_v1_0 options:0 error:&err];
     if(!err && plistData) {
-        return [plistData writeToFile:path atomically:YES];
+        return [plistData writeToFile:path atomically:useAuxiliaryFile];
     } else {
         return NO;
     }

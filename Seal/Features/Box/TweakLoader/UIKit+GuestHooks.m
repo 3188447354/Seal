@@ -56,7 +56,7 @@ static void BoxUIKitGuestHooksInit(void) {
     BoxSwizzle(UIApplication.class, @selector(setDelegate:), @selector(hook_setDelegate:));
     BoxSwizzle(UIScene.class, @selector(scene:didReceiveActions:fromTransitionContext:), @selector(hook_scene:didReceiveActions:fromTransitionContext:));
     BoxSwizzle(UIScene.class, @selector(openURL:options:completionHandler:), @selector(hook_openURL:options:completionHandler:));
-    NSInteger orientationLockDirection = [BoxGuestAppInfo()[@"LCOrientationLock"] integerValue];
+    NSInteger orientationLockDirection = BoxGuestAppInfoInteger(@"LCOrientationLock");
     if (orientationLockDirection != 0 && [UIDevice.currentDevice userInterfaceIdiom] == UIUserInterfaceIdiomPhone) {
         switch (orientationLockDirection) {
             case 1:
@@ -121,31 +121,55 @@ static NSURL *BoxLaunchURLForAppId(NSString *appId, NSString *containerId, NSStr
     return components.URL;
 }
 
+static const char BoxAlertWindowKey;
+
 static void BoxShowAlert(NSString *title, NSString *message,
                          NSString *okTitle, void (^okHandler)(void)) {
-    UIWindow *window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+    UIWindowScene *scene = BoxForegroundWindowScene();
+    if (!scene) {
+        // No foreground window scene yet: retry once the guest becomes
+        // active instead of attaching to an arbitrary scene (or losing
+        // the alert entirely).
+        __block id observer = nil;
+        observer = [NSNotificationCenter.defaultCenter
+            addObserverForName:UIApplicationDidBecomeActiveNotification
+                        object:nil queue:NSOperationQueue.mainQueue
+                    usingBlock:^(NSNotification *note) {
+            [NSNotificationCenter.defaultCenter removeObserver:observer];
+            BoxShowAlert(title, message, okTitle, okHandler);
+        }];
+        return;
+    }
+    UIWindow *window = [[UIWindow alloc] initWithWindowScene:scene];
+    window.frame = scene.coordinateSpace.bounds;
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:title
                                                                      message:message
                                                               preferredStyle:UIAlertControllerStyleAlert];
+    void (^dismissWindow)(void) = ^{
+        window.hidden = YES;
+        window.windowScene = nil;
+        objc_setAssociatedObject(alert, &BoxAlertWindowKey, nil,
+                                 OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    };
     UIAlertAction *okAction = [UIAlertAction actionWithTitle:okTitle
                                                        style:UIAlertActionStyleDefault
                                                      handler:^(UIAlertAction *action) {
-        window.windowScene = nil;
+        dismissWindow();
         if (okHandler) okHandler();
     }];
     [alert addAction:okAction];
     UIAlertAction *cancelAction = [UIAlertAction actionWithTitle:@"取消"
                                                            style:UIAlertActionStyleCancel
                                                          handler:^(UIAlertAction *action) {
-        window.windowScene = nil;
+        dismissWindow();
     }];
     [alert addAction:cancelAction];
     window.rootViewController = [UIViewController new];
-    window.windowLevel = UIApplication.sharedApplication.windows.lastObject.windowLevel + 1;
-    window.windowScene = (id)UIApplication.sharedApplication.connectedScenes.anyObject;
+    UIWindow *topWindow = UIApplication.sharedApplication.windows.lastObject;
+    window.windowLevel = topWindow ? topWindow.windowLevel + 1 : UIWindowLevelAlert;
     [window makeKeyAndVisible];
     [window.rootViewController presentViewController:alert animated:YES completion:nil];
-    objc_setAssociatedObject(alert, @"window", window, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    objc_setAssociatedObject(alert, &BoxAlertWindowKey, window, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
 }
 
 static void BoxShowSwitchAppConfirmation(NSURL *url, NSString *bundleId) {
@@ -265,7 +289,11 @@ static void BoxHandleBoxLaunch(NSString *appId, NSString *containerId, NSURL *ur
         }
     }
 
-    if ([targetAppInfo[@"isLocked"] boolValue]) {
+    id isLockedValue = targetAppInfo[@"isLocked"];
+    BOOL isLocked = ([isLockedValue isKindOfClass:NSNumber.class] ||
+                     [isLockedValue isKindOfClass:NSString.class]) &&
+                    [isLockedValue boolValue];
+    if (isLocked) {
         BoxAuthenticateUser(^(BOOL success, NSError *error) {
             if (success) {
                 BoxShowSwitchAppConfirmation(url, appId);
@@ -522,20 +550,28 @@ static BoxControlAppURLHandling BoxHandleControlAppURL(NSURL *url, NSString **mo
 
 - (void)hook_setDelegate:(id<UIApplicationDelegate>)delegate {
     if (![delegate respondsToSelector:@selector(application:configurationForConnectingSceneSession:options:)]) {
-        // Fix old apps black screen when UIApplicationSupportsMultipleScenes is YES
-        BoxSwizzle(UIWindow.class, @selector(makeKeyAndVisible), @selector(hook_makeKeyAndVisible));
-        BoxSwizzle(UIWindow.class, @selector(makeKeyWindow), @selector(hook_makeKeyWindow));
-        BoxSwizzle(UIWindow.class, @selector(setHidden:), @selector(hook_setHidden:));
-        // Fix apps that do not support UISceneDelegate getting 0 status bar frame
-        BoxSwizzle(UIApplication.class, @selector(statusBarFrame), @selector(hook_statusBarFrame));
+        // Install exactly once: swizzling again on a second setDelegate:
+        // would exchange the implementations back and silently uninstall
+        // the black-screen fix.
+        static dispatch_once_t onceToken;
+        dispatch_once(&onceToken, ^{
+            // Fix old apps black screen when UIApplicationSupportsMultipleScenes is YES
+            BoxSwizzle(UIWindow.class, @selector(makeKeyAndVisible), @selector(hook_makeKeyAndVisible));
+            BoxSwizzle(UIWindow.class, @selector(makeKeyWindow), @selector(hook_makeKeyWindow));
+            BoxSwizzle(UIWindow.class, @selector(setHidden:), @selector(hook_setHidden:));
+            // Fix apps that do not support UISceneDelegate getting 0 status bar frame
+            BoxSwizzle(UIApplication.class, @selector(statusBarFrame), @selector(hook_statusBarFrame));
+        });
     }
     [self hook_setDelegate:delegate];
 }
 
 + (BOOL)_wantsApplicationBehaviorAsExtension {
-    // Fix LiveProcess: make _UIApplicationWantsExtensionBehavior return NO
-    // so delegate code runs in the run loop. Kept from upstream, which
-    // installs this unconditionally in both classic and multitask modes.
+    // Kept verbatim from upstream LiveContainer (same return value and
+    // same misleading comment there): UIKit's
+    // _UIApplicationWantsExtensionBehavior negates this, so returning
+    // YES here is what makes the extension-behavior check answer NO and
+    // lets delegate code run in the run loop in LiveProcess.
     return YES;
 }
 

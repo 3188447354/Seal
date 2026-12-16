@@ -6,6 +6,9 @@
 #import <UIKit/UIKit.h>
 #import <mach-o/dyld.h>
 #import <objc/runtime.h>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
 #import "../Runtime/Tweaks/Tweaks.h"
 #import "../Runtime/BoxRuntimeBootstrap.h"
 
@@ -14,61 +17,168 @@
 @implementation BoxLiveProcessHandler
 static NSExtensionContext *extensionContext;
 static NSDictionary *retrievedAppInfo;
+static BOOL retrievedAppInfoReady;
 + (NSExtensionContext *)extensionContext {
     return extensionContext;
 }
 + (NSDictionary *)retrievedAppInfo {
     return retrievedAppInfo;
 }
++ (BOOL)retrievedAppInfoReady {
+    return retrievedAppInfoReady;
+}
 - (void)beginRequestWithExtensionContext:(NSExtensionContext *)context {
     extensionContext = context;
-    retrievedAppInfo = [context.inputItems.firstObject userInfo];
+    id userInfo = context.inputItems.firstObject.userInfo;
+    retrievedAppInfo = [userInfo isKindOfClass:NSDictionary.class] ? userInfo : nil;
+    retrievedAppInfoReady = YES;
     // Return control to BoxLiveProcessMain
     CFRunLoopStop(CFRunLoopGetMain());
 }
 @end
 
+
+// box.log writer shared shape (mirrors Swift BoxLog): flock-serialized
+// append across host/extension/guest processes, redacted the same way
+// (absolute paths collapse to their last component, emails masked,
+// single line truncated) so a shared log never leaks sandbox paths or
+// account identifiers regardless of which process wrote the line.
+static NSString *BoxRedactedLogLine(NSString *line) {
+    NSString *text = line ?: @"";
+    NSString *home = NSHomeDirectory();
+    if (home.length) {
+        text = [text stringByReplacingOccurrencesOfString:home withString:@"~"];
+    }
+    NSRegularExpression *pathRegex = [NSRegularExpression
+        regularExpressionWithPattern:@"(?:/[A-Za-z0-9._~%+-]+){3,}" options:0 error:nil];
+    if (pathRegex) {
+        NSMutableString *result = [NSMutableString string];
+        NSUInteger cursor = 0;
+        for (NSTextCheckingResult *match in
+             [pathRegex matchesInString:text options:0 range:NSMakeRange(0, text.length)]) {
+            [result appendString:[text substringWithRange:NSMakeRange(cursor, match.range.location - cursor)]];
+            NSString *last = [[text substringWithRange:match.range]
+                componentsSeparatedByString:@"/"].lastObject ?: @"";
+            [result appendFormat:@"…/%@", last];
+            cursor = NSMaxRange(match.range);
+        }
+        [result appendString:[text substringFromIndex:cursor]];
+        text = result;
+    }
+    NSRegularExpression *emailRegex = [NSRegularExpression
+        regularExpressionWithPattern:@"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}"
+                             options:0 error:nil];
+    if (emailRegex) {
+        text = [emailRegex stringByReplacingMatchesInString:text options:0
+                                                      range:NSMakeRange(0, text.length)
+                                               withTemplate:@"<email>"];
+    }
+    if (text.length > 2000) {
+        text = [[text substringToIndex:2000] stringByAppendingString:@"…<truncated>"];
+    }
+    return text;
+}
+
+static void BoxAppendLogLine(NSString *path, NSString *entry) {
+    int fd = open(path.fileSystemRepresentation, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd < 0) return;
+    flock(fd, LOCK_EX);
+    NSData *data = [BoxRedactedLogLine(entry) dataUsingEncoding:NSUTF8StringEncoding];
+    const uint8_t *bytes = data.bytes;
+    NSUInteger remaining = data.length;
+    while (remaining > 0) {
+        ssize_t written = write(fd, bytes, remaining);
+        if (written <= 0) break;
+        bytes += written;
+        remaining -= (NSUInteger)written;
+    }
+    fsync(fd);
+    flock(fd, LOCK_UN);
+    close(fd);
+}
+
 static void BoxLiveProcessLog(NSString *line) {
     const char *hostHome = getenv("BOX_HOST_HOME");
     if (!hostHome) return;
+    // box.log lives under BoxV2, which is inside the bookmark scope the
+    // host grants (see BoxGuestSceneViewController), so this write is
+    // sandbox-legal once bookmarks have been accessed.
     NSString *dir = [@(hostHome) stringByAppendingPathComponent:@"Library/Application Support/Seal/BoxV2"];
     [NSFileManager.defaultManager createDirectoryAtPath:dir
                             withIntermediateDirectories:YES attributes:nil error:nil];
     NSString *path = [dir stringByAppendingPathComponent:@"box.log"];
-    NSString *entry = [NSString stringWithFormat:@"%@ pid=%d %@\n", NSDate.date, getpid(), line];
-    NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];
-    if (!handle) {
-        [entry writeToFile:path atomically:NO encoding:NSUTF8StringEncoding error:nil];
-        return;
-    }
-    [handle seekToEndOfFile];
-    [handle writeData:[entry dataUsingEncoding:NSUTF8StringEncoding]];
-    [handle synchronizeFile];
-    [handle closeFile];
+    BoxAppendLogLine(path, [NSString stringWithFormat:@"%@ pid=%d %@\n",
+                            NSDate.date, getpid(), line]);
+}
+
+static NSString *BoxStringValue(NSDictionary *info, NSString *key) {
+    id value = info[key];
+    return [value isKindOfClass:NSString.class] && [value length] > 0 ? value : nil;
 }
 
 int BoxLiveProcessMain(int argc, char *argv[]) {
-    // Let NSExtensionContext initialize, once it's done it will call CFRunLoopStop
-    CFRunLoopRun();
+    // Let NSExtensionContext initialize; it calls CFRunLoopStop when the
+    // request arrives. Poll with a timeout instead of an unbounded
+    // CFRunLoopRun: if the request landed before the run loop started,
+    // the Stop was a no-op and an unbounded run would hang forever with
+    // the host believing the guest started.
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:15];
+    while (!BoxLiveProcessHandler.retrievedAppInfoReady) {
+        if ([deadline timeIntervalSinceNow] <= 0) {
+            return 1;
+        }
+        CFRunLoopRunResult result =
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.5, false);
+        if (result == kCFRunLoopRunFinished) {
+            // No sources yet; the XPC delivery may still add one.
+            [NSThread sleepForTimeInterval:0.05];
+        }
+    }
     NSDictionary *appInfo = BoxLiveProcessHandler.retrievedAppInfo;
     if (!appInfo) {
         return 1;
     }
-    NSString *hostHomePath = appInfo[@"box.hostHomePath"];
-    if (hostHomePath.length) {
+    NSString *hostHomePath = BoxStringValue(appInfo, @"box.hostHomePath");
+    if (hostHomePath) {
         setenv("BOX_HOST_HOME", hostHomePath.fileSystemRepresentation, 1);
     }
-    NSString *hostBundleID = appInfo[@"box.hostBundleID"];
-    if (hostBundleID.length) {
+    NSString *hostBundleID = BoxStringValue(appInfo, @"box.hostBundleID");
+    if (hostBundleID) {
         setenv("BOX_HOST_BUNDLE_ID", hostBundleID.UTF8String, 1);
     }
     setenv("BOX_LIVEPROCESS", "1", 1);
-    BoxLiveProcessLog([NSString stringWithFormat:@"extension start app=%@ container=%@",
-                       appInfo[@"box.selectedAppID"], appInfo[@"box.selectedContainerID"]]);
 
-    // Sandbox access to the host BoxV2 library via security-scoped bookmarks
+    NSString *selectedAppID = BoxStringValue(appInfo, @"box.selectedAppID");
+    NSString *selectedContainerID = BoxStringValue(appInfo, @"box.selectedContainerID");
+    NSString *launchURL = BoxStringValue(appInfo, @"box.launchURL");
+    if (!selectedAppID || !hostHomePath) {
+        BoxLiveProcessLog([NSString stringWithFormat:
+            @"extension start rejected: missing app/hostHome app=%@ container=%@",
+            selectedAppID, selectedContainerID]);
+        return 1;
+    }
+    // Identity for the per-container return notification.
+    setenv("BOX_APP_ID", selectedAppID.UTF8String, 1);
+    if (selectedContainerID) {
+        setenv("BOX_CONTAINER_ID", selectedContainerID.UTF8String, 1);
+    }
+    // Sandbox access to the host BoxV2 root via security-scoped bookmarks
     // (upstream LiveProcess does the same for its container directories).
-    for (NSData *bookmark in appInfo[@"bookmarks"] ?: @[]) {
+    // Access is held for the life of the process. Any failure aborts the
+    // launch: continuing without access makes the guest fail later in
+    // ways that look like guest bugs, and the host falls back to classic
+    // mode when this process exits.
+    id bookmarksValue = appInfo[@"bookmarks"];
+    NSArray *bookmarks = [bookmarksValue isKindOfClass:NSArray.class] ? bookmarksValue : nil;
+    if (bookmarks.count == 0) {
+        BoxLiveProcessLog(@"extension start rejected: no bookmarks");
+        return 1;
+    }
+    for (id bookmark in bookmarks) {
+        if (![bookmark isKindOfClass:NSData.class]) {
+            BoxLiveProcessLog(@"extension start rejected: bookmark is not data");
+            return 1;
+        }
         BOOL isStale = NO;
         NSError *error = nil;
         NSURL *url = [NSURL URLByResolvingBookmarkData:bookmark options:0
@@ -76,15 +186,28 @@ int BoxLiveProcessMain(int argc, char *argv[]) {
         BOOL access = url && [url startAccessingSecurityScopedResource];
         BoxLiveProcessLog([NSString stringWithFormat:@"bookmark %@ access=%d stale=%d error=%@",
                            url.path, access, isStale, error]);
+        if (!access) {
+            BoxLiveProcessLog(@"extension start rejected: bookmark access failed");
+            return 1;
+        }
     }
 
+    BoxLiveProcessLog([NSString stringWithFormat:@"extension start app=%@ container=%@",
+                       selectedAppID, selectedContainerID]);
+
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-    [defaults setObject:appInfo[@"box.selectedAppID"] forKey:@"box.selectedAppID"];
-    if (appInfo[@"box.selectedContainerID"]) {
-        [defaults setObject:appInfo[@"box.selectedContainerID"] forKey:@"box.selectedContainerID"];
+    // Clear stale selection first so a missing optional key can never
+    // resurrect a previous guest's container/launch URL.
+    for (NSString *key in @[@"box.selectedAppID", @"box.selectedContainerID",
+                            @"box.launchURL", @"boxGuestAppId"]) {
+        [defaults removeObjectForKey:key];
     }
-    if (appInfo[@"box.launchURL"]) {
-        [defaults setObject:appInfo[@"box.launchURL"] forKey:@"box.launchURL"];
+    [defaults setObject:selectedAppID forKey:@"box.selectedAppID"];
+    if (selectedContainerID) {
+        [defaults setObject:selectedContainerID forKey:@"box.selectedContainerID"];
+    }
+    if (launchURL) {
+        [defaults setObject:launchURL forKey:@"box.launchURL"];
     }
     [defaults synchronize];
 

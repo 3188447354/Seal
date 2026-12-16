@@ -29,12 +29,47 @@ bool aarch64_emulate_add_imm(uint32_t instruction, uint32_t *dst, uint32_t *src,
 uint64_t aarch64_emulate_adrp_add(uint32_t instruction, uint32_t addInstruction, uint64_t pc);
 uint64_t aarch64_emulate_adrp_ldr(uint32_t instruction, uint32_t ldrInstruction, uint64_t pc);
 
+// Swizzling the same pair twice exchanges the implementations back and
+// silently uninstalls the hook, so each (class, original, swizzled) triple
+// is installed at most once per translation unit. Missing class/methods
+// are a logged no-op instead of method_exchangeImplementations(NULL, ...).
+static inline BOOL BoxSwizzleOnce(Class class, SEL originalAction, SEL swizzledAction, BOOL isClassMethod) {
+    if (!class || !originalAction || !swizzledAction) {
+        NSLog(@"[Box] swizzle skipped: nil class/selector");
+        return NO;
+    }
+    static NSMutableSet<NSString *> *installed;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{ installed = [NSMutableSet set]; });
+    NSString *key = [NSString stringWithFormat:@"%p|%s|%s|%d",
+                     (void *)class, sel_getName(originalAction),
+                     sel_getName(swizzledAction), isClassMethod];
+    @synchronized (installed) {
+        if ([installed containsObject:key]) {
+            return NO;
+        }
+        Method original = isClassMethod ? class_getClassMethod(class, originalAction)
+                                        : class_getInstanceMethod(class, originalAction);
+        Method swizzled = isClassMethod ? class_getClassMethod(class, swizzledAction)
+                                        : class_getInstanceMethod(class, swizzledAction);
+        if (!original || !swizzled) {
+            NSLog(@"[Box] swizzle skipped: %@ %s/%s not found",
+                  NSStringFromClass(class), sel_getName(originalAction),
+                  sel_getName(swizzledAction));
+            return NO;
+        }
+        [installed addObject:key];
+        method_exchangeImplementations(original, swizzled);
+        return YES;
+    }
+}
+
 static inline void swizzle(Class class, SEL originalAction, SEL swizzledAction) {
-    method_exchangeImplementations(class_getInstanceMethod(class, originalAction), class_getInstanceMethod(class, swizzledAction));
+    BoxSwizzleOnce(class, originalAction, swizzledAction, NO);
 }
 
 static inline void swizzleClassMethod(Class class, SEL originalAction, SEL swizzledAction) {
-    method_exchangeImplementations(class_getClassMethod(class, originalAction), class_getClassMethod(class, swizzledAction));
+    BoxSwizzleOnce(class, originalAction, swizzledAction, YES);
 }
 
 @interface NSUserDefaults(LiveContainer)

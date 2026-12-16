@@ -1079,6 +1079,9 @@ actor SigningCoordinator {
                   liveIdentity: liveIdentity
               )
         else { return false }
+        // ③ BoxLiveProcess 能力一次性迁移待执行时，执行侧必回落完整
+        // 重签，预测必须同步判 false（只读标记，不在此消费）。
+        guard await boxLiveProcessCapabilityMigrationMarker() == nil else { return false }
         return true
     }
 
@@ -2168,7 +2171,51 @@ actor SigningCoordinator {
             )
             return false
         }
+        // 一次性迁移：种子修复前签出的 Seal，BoxLiveProcess 缺内存能力
+        // 与客钥匙串组；profile-only 续签永远补不回来，必须完整重签
+        // 一次。标记按 Team+Bundle 记，迁移尝试过就不再每轮强制重签
+        // （描述文件本身不授权时完整重签也补不齐，不能无限自替换）。
+        if app.isSeal, let migrationMarker = await boxLiveProcessCapabilityMigrationMarker() {
+            UserDefaults.standard.set(true, forKey: migrationMarker)
+            await logProfileOnlyRejection(
+                app: app,
+                token: "boxLiveProcessCapabilityMigration",
+                detail: "运行中的 BoxLiveProcess 缺少内存能力或客钥匙串组，本次完整重签一次补齐"
+            )
+            return false
+        }
         return true
+    }
+
+    /// Whether the running Seal's BoxLiveProcess still lacks capabilities
+    /// that only a full re-sign can add, and the one-time migration for
+    /// this team/bundle has not been attempted yet.
+    private func boxLiveProcessCapabilityMigrationMarker() async -> String? {
+        guard let snapshot = await SelfAppMetadata.installedIdentitySnapshot(),
+              let main = snapshot.mainTarget,
+              let liveProcess = snapshot.targets.first(where: {
+                  $0.kind == .appExtension && $0.bundleIdentifier.hasSuffix(".BoxLiveProcess")
+              }) else {
+            return nil
+        }
+        let markerKey = Self.boxLiveProcessMigrationMarkerKey(
+            teamIdentifier: liveProcess.teamIdentifier,
+            bundleIdentifier: main.bundleIdentifier
+        )
+        guard !UserDefaults.standard.bool(forKey: markerKey) else { return nil }
+        let missing = SealKeychainAccessGroupPolicy.liveProcessCapabilitiesMissing(
+            teamIdentifier: liveProcess.teamIdentifier,
+            keychainGroups: liveProcess.signedAccessIdentity?.keychainAccessGroups,
+            increasedMemoryLimit:
+                liveProcess.signedEntitlements?["com.apple.developer.kernel.increased-memory-limit"] == .bool(true)
+        )
+        return missing ? markerKey : nil
+    }
+
+    private static func boxLiveProcessMigrationMarkerKey(
+        teamIdentifier: String, bundleIdentifier: String
+    ) -> String {
+        "seal.box.liveprocess-capability-migration.v1.\(teamIdentifier).\(bundleIdentifier)"
     }
 
     /// profile-only 被拒的**结构化留痕**（`SEAL-PROFILE-367`，2026-10-24）。
@@ -3111,6 +3158,7 @@ actor SigningCoordinator {
         var sharedWidgetKeychainGroup: String?
         let mainID = prepared.mappedMainBundleID
         let tunnelID = targets.first { $0.bundleURL.lastPathComponent == SealSignedCapabilities.packetTunnelBundleName }?.bundleIdentifier
+        let boxLiveProcessID = targets.first { $0.bundleURL.lastPathComponent == "BoxLiveProcess.appex" }?.bundleIdentifier
         func expectedApplicationID(_ binding: ProvisioningProfileBinding, bundleID: String) -> String? {
             guard case .string(let profileAppID) = binding.entitlements["application-identifier"],
                   profileAppID.hasSuffix(binding.bundleIdentifier) else { return nil }
@@ -3253,22 +3301,40 @@ actor SigningCoordinator {
         )
         // 导入证书签 Seal 本体时同样合并 Box 客组：运行组保序在前，
         // 无运行身份的独立 Seal 包以自身签名 App ID 组在前；客组只追加
-        // 所选主描述文件实际授权的部分，避免整表被签名器拒绝。
-        let mainAppKeychainAccessGroups: [String]? = {
-            guard signsSealBundle else { return nil }
+        // 所选主描述文件实际授权的部分。首个运行组未获授权时 fail
+        // closed：整表被签名器丢弃会让已登录 Apple ID 静默失效。
+        let mainAppKeychainAccessGroups: [String]?
+        if signsSealBundle {
             let baseGroups = runningSealKeychainGroups ?? [
                 profileBindings[mainID].flatMap {
                     expectedApplicationID($0, bundleID: mainID)
                 } ?? "\(identity.team).\(mainID)"
             ]
-            return SealKeychainAccessGroupPolicy.mergedGroups(
+            guard let merged = SealKeychainAccessGroupPolicy.validatedMergedGroups(
                 runningGroups: baseGroups,
                 teamIdentifier: identity.team,
                 authorizedRules: Self.appGroupRules(
                     in: profileBindings[mainID]?.entitlements["keychain-access-groups"]
+                ),
+                defaultGroup: profileBindings[mainID].flatMap {
+                    expectedApplicationID($0, bundleID: mainID)
+                } ?? "\(identity.team).\(mainID)"
+            ) else {
+                throw ImportedSigningCertificate.failure(
+                    "所选描述文件未授权当前 Seal 凭据所在的钥匙串组，继续签名会让已登录账号失效；请换用授权该组的描述文件。"
                 )
-            )
-        }()
+            }
+            mainAppKeychainAccessGroups = merged
+            // BoxLiveProcess 的种子组带占位 Team 前缀，导入证书路径按
+            // 通配规则解析时会全被滤掉；显式补 1...127 客组（签名器只
+            // 写入扩展描述文件实际授权的子集），不补裸组。
+            if let boxLiveProcessID {
+                additionalWidgetKeychainGroups[boxLiveProcessID] =
+                    SealKeychainAccessGroupPolicy.guestGroups(teamIdentifier: identity.team)
+            }
+        } else {
+            mainAppKeychainAccessGroups = nil
+        }
         try await SideSignAppSigner.signAppBundle(
             at: prepared.appURL, removeAppClipAssociation: prepared.removedAppClip,
             certificateData: identity.certificate, privateKeyData: identity.privateKey,
@@ -3278,6 +3344,8 @@ actor SigningCoordinator {
             profiles: material, useExplicitTargetProfiles: true,
             additionalAppGroupsByTarget: additionalWidgetGroups,
             additionalKeychainGroupsByTarget: additionalWidgetKeychainGroups,
+            increasedMemoryLimitTargets: signsSealBundle
+                ? Set([boxLiveProcessID].compactMap { $0 }) : [],
             onDiagnostic: { [logStore] line in
                 Task { try? await logStore?.append(category: .signing, level: .info, message: line) }
             }

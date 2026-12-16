@@ -11,6 +11,9 @@
 #import "BoxRuntimeBootstrap.h"
 #import <Security/Security.h>
 #include <signal.h>
+#include <fcntl.h>
+#include <sys/file.h>
+#include <unistd.h>
 @import MachO;
 
 extern NSUserDefaults *boxHostDefaults;
@@ -20,6 +23,66 @@ extern NSString *boxHostBundleIdValue;
 NSString *FBSOpenApplicationOptionKeyActivateAsClassic = @"__ActivateAsClassic";
 NSString *FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
 
+
+// box.log writer shared shape (mirrors Swift BoxLog): flock-serialized
+// append across host/extension/guest processes, redacted the same way
+// (absolute paths collapse to their last component, emails masked,
+// single line truncated) so a shared log never leaks sandbox paths or
+// account identifiers regardless of which process wrote the line.
+static NSString *BoxRedactedLogLine(NSString *line) {
+    NSString *text = line ?: @"";
+    NSString *home = NSHomeDirectory();
+    if (home.length) {
+        text = [text stringByReplacingOccurrencesOfString:home withString:@"~"];
+    }
+    NSRegularExpression *pathRegex = [NSRegularExpression
+        regularExpressionWithPattern:@"(?:/[A-Za-z0-9._~%+-]+){3,}" options:0 error:nil];
+    if (pathRegex) {
+        NSMutableString *result = [NSMutableString string];
+        NSUInteger cursor = 0;
+        for (NSTextCheckingResult *match in
+             [pathRegex matchesInString:text options:0 range:NSMakeRange(0, text.length)]) {
+            [result appendString:[text substringWithRange:NSMakeRange(cursor, match.range.location - cursor)]];
+            NSString *last = [[text substringWithRange:match.range]
+                componentsSeparatedByString:@"/"].lastObject ?: @"";
+            [result appendFormat:@"…/%@", last];
+            cursor = NSMaxRange(match.range);
+        }
+        [result appendString:[text substringFromIndex:cursor]];
+        text = result;
+    }
+    NSRegularExpression *emailRegex = [NSRegularExpression
+        regularExpressionWithPattern:@"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}"
+                             options:0 error:nil];
+    if (emailRegex) {
+        text = [emailRegex stringByReplacingMatchesInString:text options:0
+                                                      range:NSMakeRange(0, text.length)
+                                               withTemplate:@"<email>"];
+    }
+    if (text.length > 2000) {
+        text = [[text substringToIndex:2000] stringByAppendingString:@"…<truncated>"];
+    }
+    return text;
+}
+
+static void BoxAppendLogLine(NSString *path, NSString *entry) {
+    int fd = open(path.fileSystemRepresentation, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd < 0) return;
+    flock(fd, LOCK_EX);
+    NSData *data = [BoxRedactedLogLine(entry) dataUsingEncoding:NSUTF8StringEncoding];
+    const uint8_t *bytes = data.bytes;
+    NSUInteger remaining = data.length;
+    while (remaining > 0) {
+        ssize_t written = write(fd, bytes, remaining);
+        if (written <= 0) break;
+        bytes += written;
+        remaining -= (NSUInteger)written;
+    }
+    fsync(fd);
+    flock(fd, LOCK_UN);
+    close(fd);
+}
+
 @implementation BoxSharedUtils
 
 + (NSString *)hostBundleIdentifier {
@@ -28,32 +91,48 @@ NSString *FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
 }
 
 + (NSString *)teamIdentifier {
+    // A failed lookup must not be cached for the process lifetime (the
+    // old dispatch_once froze a transient nil, after which every guest
+    // keychain group was built from a missing team ID).
     static NSString *ans = nil;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
+    @synchronized (self) {
+        if (ans) {
+            return ans;
+        }
+        NSString *found = nil;
 #if !TARGET_OS_SIMULATOR
         void *taskSelf = SecTaskCreateFromSelf(NULL);
-        CFErrorRef error = NULL;
-        // Primary: prefix of application-identifier ("<teamID>.<bundleID>").
-        CFTypeRef appId = SecTaskCopyValueForEntitlement(taskSelf, CFSTR("application-identifier"), &error);
-        if (appId && CFGetTypeID(appId) == CFStringGetTypeID()) {
-            NSString *appIdString = (__bridge NSString *)appId;
-            NSRange dot = [appIdString rangeOfString:@"."];
-            if (dot.location != NSNotFound && dot.location > 0) {
-                ans = [appIdString substringToIndex:dot.location];
+        if (taskSelf) {
+            CFErrorRef error = NULL;
+            // Primary: prefix of application-identifier ("<teamID>.<bundleID>").
+            CFTypeRef appId = SecTaskCopyValueForEntitlement(taskSelf, CFSTR("application-identifier"), &error);
+            if (error) {
+                CFRelease(error);
+                error = NULL;
             }
-        }
-        if (appId) CFRelease(appId);
-        if (!ans) {
-            CFTypeRef cfans = SecTaskCopyValueForEntitlement(taskSelf, CFSTR("com.apple.developer.team-identifier"), &error);
-            if (cfans && CFGetTypeID(cfans) == CFStringGetTypeID()) {
-                ans = (__bridge NSString *)cfans;
+            if (appId && CFGetTypeID(appId) == CFStringGetTypeID()) {
+                NSString *appIdString = (__bridge NSString *)appId;
+                NSRange dot = [appIdString rangeOfString:@"."];
+                if (dot.location != NSNotFound && dot.location > 0) {
+                    found = [appIdString substringToIndex:dot.location];
+                }
             }
-            if (cfans) CFRelease(cfans);
+            if (appId) CFRelease(appId);
+            if (!found) {
+                CFTypeRef cfans = SecTaskCopyValueForEntitlement(taskSelf, CFSTR("com.apple.developer.team-identifier"), &error);
+                if (error) {
+                    CFRelease(error);
+                    error = NULL;
+                }
+                if (cfans && CFGetTypeID(cfans) == CFStringGetTypeID()) {
+                    found = [(__bridge NSString *)cfans copy];
+                }
+                if (cfans) CFRelease(cfans);
+            }
+            CFRelease(taskSelf);
         }
-        CFRelease(taskSelf);
 #endif
-        if (!ans) {
+        if (!found) {
             // Backup from upstream: read the bundle seed ID off a temp
             // keychain item's access group.
             NSString *tempAccountName = @"bundleSeedID";
@@ -67,15 +146,23 @@ NSString *FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
             OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, (CFTypeRef *)&result);
             if (status == errSecItemNotFound)
                 status = SecItemAdd((__bridge CFDictionaryRef)query, (CFTypeRef *)&result);
-            if (status == errSecSuccess) {
-                status = SecItemDelete((__bridge CFDictionaryRef)query); // remove temp item
+            if (status == errSecSuccess && result) {
+                SecItemDelete((__bridge CFDictionaryRef)query); // remove temp item
                 NSDictionary *dict = (__bridge_transfer NSDictionary *)result;
-                NSString *accessGroup = dict[(__bridge NSString *)kSecAttrAccessGroup];
-                ans = [accessGroup componentsSeparatedByString:@"."].firstObject;
+                id accessGroup = [dict isKindOfClass:NSDictionary.class]
+                    ? dict[(__bridge NSString *)kSecAttrAccessGroup] : nil;
+                if ([accessGroup isKindOfClass:NSString.class]) {
+                    found = [(NSString *)accessGroup componentsSeparatedByString:@"."].firstObject;
+                }
+            } else if (result) {
+                CFRelease(result);
             }
         }
-    });
-    return ans;
+        if (found.length) {
+            ans = [found copy];
+        }
+        return ans;
+    }
 }
 
 + (BOOL)relaunchSelfWithClassicMode:(NSUInteger)classicMode {
@@ -118,15 +205,9 @@ NSString *FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
             const char *hostHome = getenv("BOX_HOST_HOME");
             if (hostHome) {
                 NSString *path = [@(hostHome) stringByAppendingPathComponent:@"Library/Application Support/Seal/BoxV2/box.log"];
-                NSString *entry = [NSString stringWithFormat:@"%@ relaunch attempt=%d success=%d error=%@\n",
-                                   NSDate.date, attempts, success, error];
-                NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];
-                if (handle) {
-                    [handle seekToEndOfFile];
-                    [handle writeData:[entry dataUsingEncoding:NSUTF8StringEncoding]];
-                    [handle synchronizeFile];
-                    [handle closeFile];
-                }
+                BoxAppendLogLine(path, [NSString stringWithFormat:
+                    @"%@ pid=%d relaunch attempt=%d success=%d error=%@\n",
+                    NSDate.date, getpid(), attempts, success, error]);
             }
             if (success) {
                 dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)),
@@ -158,9 +239,11 @@ NSString *FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
             appId = queryItem.value;
         } else if ([queryItem.name isEqualToString:@"container-id"]) {
             containerId = queryItem.value;
-        } else if ([queryItem.name isEqualToString:@"open-url"]) {
+        } else if ([queryItem.name isEqualToString:@"open-url"] && queryItem.value) {
             NSData *decodedData = [[NSData alloc] initWithBase64EncodedString:queryItem.value options:0];
-            openUrl = [[NSString alloc] initWithData:decodedData encoding:NSUTF8StringEncoding];
+            if (decodedData) {
+                openUrl = [[NSString alloc] initWithData:decodedData encoding:NSUTF8StringEncoding];
+            }
         }
     }
     if (!appId.length) {

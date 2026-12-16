@@ -69,6 +69,12 @@ public struct AppBundleSigner: CodeSignerAPI, Sendable {
     private let automaticallyEnablesMainMemoryLimit: Bool
     private let additionalAppGroupsByTarget: [String: [String]]
     private let additionalKeychainGroupsByTarget: [String: [String]]
+    /// Extension bundle IDs that should also receive the increased memory
+    /// limit when their profile authorizes it (best-effort: an unauthorized
+    /// profile simply leaves the capability off instead of failing signing).
+    /// Used for Seal's BoxLiveProcess, whose seed may be missing in
+    /// packages signed before the seed existed.
+    private let increasedMemoryLimitTargets: Set<String>
 
     private enum SigningTargetType: CustomStringConvertible {
         case mainAppBundleDirectory
@@ -104,7 +110,8 @@ public struct AppBundleSigner: CodeSignerAPI, Sendable {
         mainAppKeychainAccessGroups: [String]? = nil, mainAppIncreasedMemoryLimit: Bool? = nil,
         automaticallyEnablesMainMemoryLimit: Bool = false,
         additionalAppGroupsByTarget: [String: [String]] = [:],
-        additionalKeychainGroupsByTarget: [String: [String]] = [:]
+        additionalKeychainGroupsByTarget: [String: [String]] = [:],
+        increasedMemoryLimitTargets: Set<String> = []
     ) {
         self.team = team
         self.keyStore = keyStore
@@ -114,6 +121,31 @@ public struct AppBundleSigner: CodeSignerAPI, Sendable {
         self.automaticallyEnablesMainMemoryLimit = automaticallyEnablesMainMemoryLimit
         self.additionalAppGroupsByTarget = additionalAppGroupsByTarget
         self.additionalKeychainGroupsByTarget = additionalKeychainGroupsByTarget
+        self.increasedMemoryLimitTargets = increasedMemoryLimitTargets
+    }
+
+    /// Whether a provisioning-profile keychain rule authorizes `group`.
+    /// Rules are exact groups or wildcard templates (`TEAMID.*`, `*`).
+    static func keychainRule(_ rule: String, authorizes group: String) -> Bool {
+        guard !rule.isEmpty, !group.isEmpty, !group.contains("*") else { return false }
+        guard rule.contains("*") else { return rule == group }
+        let parts = rule.split(separator: "*", omittingEmptySubsequences: false)
+        var remainder = Substring(group)
+        for (index, part) in parts.enumerated() {
+            if part.isEmpty { continue }
+            let needle = String(part)
+            if index == 0 {
+                guard remainder.hasPrefix(needle) else { return false }
+                remainder = remainder.dropFirst(needle.count)
+            } else if index == parts.count - 1 {
+                guard remainder.hasSuffix(needle) else { return false }
+                remainder = remainder.dropLast(needle.count)
+            } else {
+                guard let range = remainder.range(of: needle) else { return false }
+                remainder = remainder[range.upperBound...]
+            }
+        }
+        return true
     }
 
     public func signApp(at appURL: URL, provisioningProfiles profiles: [ProvisioningProfile], progress: Progress? = nil) async throws {
@@ -150,6 +182,9 @@ public struct AppBundleSigner: CodeSignerAPI, Sendable {
 
         var entitlementsByURL: [URL: String] = [:]
         var expectedMemoryPermissions: [URL: [String: Bool]] = [:]
+        // First keychain group the signed main app must end up with, when
+        // the caller pinned the main app's groups. Verified after signing.
+        var expectedMainFirstKeychainGroup: String?
 
         func prepare(_ app: AppBundle) throws {
             verboseLog("[SideSign] AppBundleSigner.prepare started for: \(app.bundleIdentifier)")
@@ -244,33 +279,59 @@ public struct AppBundleSigner: CodeSignerAPI, Sendable {
             }
 
             if app.fileURL.resolvingSymlinksInPath() == appBundle.fileURL.resolvingSymlinksInPath(),
-               let mainAppKeychainAccessGroups {
+               let mainAppKeychainAccessGroups, !mainAppKeychainAccessGroups.isEmpty {
                 let authorized = (matchedProfile.entitlements["keychain-access-groups"] as? [String]) ?? []
-                let allowed = mainAppKeychainAccessGroups.allSatisfy { group in
-                    authorized.contains(group) || authorized.contains { template in
-                        template.hasSuffix(".*") && group.hasPrefix(String(template.dropLast(1)))
-                    }
+                // The first pinned group is where existing credentials
+                // live. Dropping the whole list when it is unauthorized
+                // (the old behavior) silently moved the default group and
+                // stranded the logged-in account; fail closed instead.
+                // Later groups degrade to the authorized subset.
+                guard let first = mainAppKeychainAccessGroups.first,
+                      first == (filteredEntitlements["application-identifier"] as? String)
+                        || authorized.contains(where: { Self.keychainRule($0, authorizes: first) }) else {
+                    throw SignerError.invalidApp(
+                        cause: "所选描述文件未授权当前 Seal 凭据所在的钥匙串组，继续签名会让已登录账号失效；请换用授权该组的描述文件。"
+                    )
                 }
-                if mainAppKeychainAccessGroups.isEmpty == false, allowed {
-                    filteredEntitlements["keychain-access-groups"] = mainAppKeychainAccessGroups
-                } else {
-                    // 旧组未获授权时仍可使用相同 Team/Bundle 的 App ID 默认组。
-                    // 不把描述文件的 Team.* 授权模板原样签进二进制。
-                    if profilesByTarget == nil {
-                        filteredEntitlements.removeValue(forKey: "keychain-access-groups")
-                    }
+                let approved = mainAppKeychainAccessGroups.filter { group in
+                    group == (filteredEntitlements["application-identifier"] as? String)
+                        || authorized.contains { Self.keychainRule($0, authorizes: group) }
                 }
+                if approved.count != mainAppKeychainAccessGroups.count {
+                    onDiagnostic(
+                        "[SideSign] \(app.bundleIdentifier) 有 \(mainAppKeychainAccessGroups.count - approved.count) 个钥匙串组未获描述文件授权，已只写入授权子集。"
+                    )
+                }
+                filteredEntitlements["keychain-access-groups"] = approved
+                expectedMainFirstKeychainGroup = first
             }
 
-            if profilesByTarget != nil, let requested = additionalKeychainGroupsByTarget[app.bundleIdentifier] {
+            // Additional groups apply on both signing paths. The imported-
+            // certificate path resolves profile wildcards against the
+            // seeded (placeholder-team) groups and would otherwise filter
+            // every guest group out; the portal path needs the same rescue
+            // for packages signed before the extension seed existed. Only
+            // profile-authorized groups are ever appended.
+            if let requested = additionalKeychainGroupsByTarget[app.bundleIdentifier] {
                 let key = "keychain-access-groups"
                 let authorized = matchedProfile.entitlements[key] as? [String] ?? []
                 let approved = requested.filter { group in
-                    !group.contains("*") && authorized.contains { rule in
-                        rule == group || (rule.hasSuffix(".*") && group.hasPrefix(rule.dropLast()))
-                    }
+                    !group.contains("*") && authorized.contains { Self.keychainRule($0, authorizes: group) }
                 }
-                if !approved.isEmpty, var groups = filteredEntitlements[key] as? [String], !groups.isEmpty {
+                if approved.count != requested.count {
+                    onDiagnostic(
+                        "[SideSign] \(app.bundleIdentifier) 有 \(requested.count - approved.count) 个附加钥匙串组未获描述文件授权，已跳过。"
+                    )
+                }
+                if !approved.isEmpty {
+                    var groups = filteredEntitlements[key] as? [String] ?? []
+                    if groups.isEmpty,
+                       let applicationID = filteredEntitlements["application-identifier"] as? String,
+                       !applicationID.contains("*") {
+                        // Never let an appended guest group become the
+                        // target's default credential group.
+                        groups = [applicationID]
+                    }
                     // Preserve order: the first group remains the target's default.
                     var seen = Set(groups)
                     groups.append(contentsOf: approved.filter { seen.insert($0).inserted })
@@ -280,15 +341,27 @@ public struct AppBundleSigner: CodeSignerAPI, Sendable {
 
             let memoryKey = "com.apple.developer.kernel.increased-memory-limit"
             let isMainApp = app.fileURL.resolvingSymlinksInPath() == appBundle.fileURL.resolvingSymlinksInPath()
+            // Caller-named extension targets get the capability whenever
+            // the profile authorizes it, even when the package seed is
+            // missing; unauthorized profiles degrade silently here rather
+            // than failing the whole signing.
+            let bestEffortMemory = !isMainApp && increasedMemoryLimitTargets.contains(app.bundleIdentifier)
             let requestedMemory = (isMainApp ? mainAppIncreasedMemoryLimit : nil)
                 ?? ((isMainApp && automaticallyEnablesMainMemoryLimit)
                     || (applicationEntitlements[memoryKey] as? Bool) == true
+                    || bestEffortMemory
                     || (profilesByTarget != nil && (matchedProfile.entitlements[memoryKey] as? Bool) == true))
             if requestedMemory {
-                guard (matchedProfile.entitlements[memoryKey] as? Bool) == true else {
+                if (matchedProfile.entitlements[memoryKey] as? Bool) == true {
+                    filteredEntitlements[memoryKey] = true
+                } else if bestEffortMemory {
+                    onDiagnostic(
+                        "[SideSign] \(app.bundleIdentifier) 的描述文件未授权提高内存限制，已跳过该能力。"
+                    )
+                    filteredEntitlements.removeValue(forKey: memoryKey)
+                } else {
                     throw SignerError.invalidApp(cause: "Apple 未授权提高内存限制，请关闭该选项后重新签名。")
                 }
-                filteredEntitlements[memoryKey] = true
             } else { filteredEntitlements.removeValue(forKey: memoryKey) }
             let relatedMemoryKeys = [
                 "com.apple.developer.kernel.extended-virtual-addressing",
@@ -308,6 +381,37 @@ public struct AppBundleSigner: CodeSignerAPI, Sendable {
                     let retained = domains.filter { !$0.hasPrefix("appclips:") }
                     if retained.isEmpty { filteredEntitlements.removeValue(forKey: key) }
                     else { filteredEntitlements[key] = retained }
+                }
+            }
+            // Final authorization gate: never sign a keychain group the
+            // matched profile does not authorize. The portal path rewrites
+            // seeded placeholder teams without checking, so a narrow
+            // (e.g. enterprise) profile could otherwise produce a package
+            // installd rejects outright. Extensions and later groups
+            // degrade to the authorized subset with a diagnostic; the main
+            // app's first group is credential-bearing and fails closed.
+            if let groups = filteredEntitlements["keychain-access-groups"] as? [String], !groups.isEmpty {
+                let authorized = matchedProfile.entitlements["keychain-access-groups"] as? [String] ?? []
+                let approved = groups.filter { group in
+                    // The application-identifier group is the implicit
+                    // default and needs no explicit profile rule.
+                    group == (filteredEntitlements["application-identifier"] as? String)
+                        || authorized.contains { Self.keychainRule($0, authorizes: group) }
+                }
+                if approved.count != groups.count {
+                    if isMainApp, let first = groups.first, approved.first != first {
+                        throw SignerError.invalidApp(
+                            cause: "所选描述文件未授权当前 Seal 凭据所在的钥匙串组，继续签名会让已登录账号失效；请换用授权该组的描述文件。"
+                        )
+                    }
+                    onDiagnostic(
+                        "[SideSign] \(app.bundleIdentifier) 有 \(groups.count - approved.count) 个钥匙串组未获描述文件授权，已只写入授权子集。"
+                    )
+                    if approved.isEmpty {
+                        filteredEntitlements.removeValue(forKey: "keychain-access-groups")
+                    } else {
+                        filteredEntitlements["keychain-access-groups"] = approved
+                    }
                 }
             }
             expectedMemoryPermissions[app.fileURL] = Dictionary(
@@ -414,6 +518,23 @@ public struct AppBundleSigner: CodeSignerAPI, Sendable {
                     guard ((actual[key] as? Bool) == true) == enabled else {
                         throw SignerError.invalidApp(cause: "签名后的内存权限与预期不一致：\(key)")
                     }
+                }
+            }
+            // The signed main app must keep the pinned first keychain
+            // group; anything else strands existing credentials even
+            // though signing itself succeeded.
+            if let expectedFirst = expectedMainFirstKeychainGroup {
+                guard let signedMain = AppBundle(fileURL: appBundle.fileURL) else {
+                    throw SignerError.invalidApp(cause: "无法核验签名后的钥匙串组。")
+                }
+                let signedEntitlements = try signedMain.readEntitlements()
+                let signedGroups = signedEntitlements["keychain-access-groups"] as? [String] ?? []
+                let signedApplicationID = signedEntitlements["application-identifier"] as? String
+                let effectiveFirst = signedGroups.first ?? signedApplicationID
+                guard effectiveFirst == expectedFirst else {
+                    throw SignerError.invalidApp(
+                        cause: "签名后的默认钥匙串组与当前 Seal 凭据组不一致，已停止以免已登录账号失效。"
+                    )
                 }
             }
             debugLog("[SideSign] AppBundleSigner.signApp completed successfully")

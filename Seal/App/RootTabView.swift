@@ -366,10 +366,20 @@ struct RootTabView: View {
                     return canImport && pendingUpdateAction == nil && !isRunningUpdateAction
                         && sheetArbiter.current == .appUpdate
                 }
-                return Self.isRenewalCallback(request.url) || LocalDevVPNLink.isCallback(request.url)
+                // Box control URLs are not VPN callbacks even though
+                // LocalDevVPNLink matches any seal:// URL; they wait
+                // out the forced update in the queue.
+                return Self.isRenewalCallback(request.url)
+                    || (LocalDevVPNLink.isCallback(request.url)
+                        && !BoxLaunchURLRequest.isBoxLaunchURL(request.url))
             }
             let jitRequest = Self.isExternalJITURL(request.url)
             if jitRequest { return scenePhase == .active }
+            // Box control URLs wait out a forced update like other
+            // non-callback routes, but are never treated as VPN callbacks.
+            if BoxLaunchURLRequest.isBoxLaunchURL(request.url) {
+                return scenePhase == .active
+            }
             return !request.url.isFileURL || canImport
         }) else { return }
         let request = incomingURLs.remove(at: index)
@@ -408,6 +418,17 @@ struct RootTabView: View {
             selection = .apps
             opensPendingApps = false
             signingWidgetAppID = url.lastPathComponent.isEmpty ? nil : url.lastPathComponent
+        } else if BoxLaunchURLRequest.isBoxLaunchURL(url) {
+            // seal://box-launch is a Box control URL (guest-to-guest jump
+            // or return-to-host). It must be handled here, before the
+            // LocalDevVPN callback branch below which matches any seal://
+            // URL. app-id=ui only shows the Box tab; a guest UUID is
+            // deposited for the Box library view to launch.
+            selection = .box
+            if let request = BoxLaunchURLRequest.parse(url), request.appID != nil {
+                BoxLaunchRequestInbox.deposit(request)
+            }
+            Task { handleIncomingURL() }
         } else if Self.isRetiredRenewRequest(url) {
             // 旧版 seal://renew 入口已停用：旧快捷指令的这一回跳直接忽略，
             // 不再落到下面的 LocalDevVPN 回调分支。

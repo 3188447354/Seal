@@ -21,5 +21,8 @@
 @end
 
 void NSURLSCGuestHooksInit(void) {
-    swizzle(NSURLSessionConfiguration.class, @selector(encodeWithCoder:), @selector(hook_encodeWithCoder:));
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        swizzle(NSURLSessionConfiguration.class, @selector(encodeWithCoder:), @selector(hook_encodeWithCoder:));
+    });
 }

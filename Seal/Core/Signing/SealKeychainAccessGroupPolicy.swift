@@ -22,6 +22,19 @@ enum SealKeychainAccessGroupPolicy {
         return [bare] + (1..<boxGroupCount).map { "\(bare).\($0)" }
     }
 
+    /// The groups a guest container may actually be assigned: suffixes
+    /// 1...127 only. The bare group is never assigned to a guest and is
+    /// never added to an extension on a guest's behalf.
+    static func guestGroups(teamIdentifier: String) -> [String] {
+        Array(boxGroups(teamIdentifier: teamIdentifier).dropFirst())
+    }
+
+    /// Whether a provisioning-profile rule authorizes `group`. Rules are
+    /// exact groups or wildcard templates such as `TEAMID.*`.
+    static func isAuthorized(_ group: String, by rules: [String]) -> Bool {
+        rules.contains { rule($0, authorizes: group) }
+    }
+
     /// Returns running groups first, preserving their order, followed by the
     /// profile-authorized Box groups that are not already present.
     ///
@@ -50,6 +63,60 @@ enum SealKeychainAccessGroupPolicy {
         }
 
         return result
+    }
+
+    /// Authorization-checked merge for signing Seal itself.
+    ///
+    /// The first running group is where existing Seal credentials (the
+    /// logged-in Apple ID included) already live. If the selected profile
+    /// does not authorize that group, signing anyway would silently drop
+    /// the whole list in the signer and strand those credentials, so this
+    /// returns nil and the caller must fail closed with a clear error
+    /// instead of producing an installable-looking package. Later running
+    /// groups are kept only when authorized, preserving order; authorized
+    /// Box groups are appended after them as in `mergedGroups`.
+    ///
+    /// An empty running list has no credential group to protect and merges
+    /// exactly like `mergedGroups`.
+    static func validatedMergedGroups(
+        runningGroups: [String],
+        teamIdentifier: String,
+        authorizedRules: [String],
+        defaultGroup: String? = nil
+    ) -> [String]? {
+        let running = runningGroups.filter { !$0.isEmpty }
+        // The application-identifier group is iOS's implicit default: a
+        // profile that does not list it still lands credentials there, so
+        // it needs no explicit authorization to be safe.
+        if let first = running.first, first != defaultGroup,
+           !isAuthorized(first, by: authorizedRules) {
+            return nil
+        }
+        let authorizedRunning = running.filter {
+            $0 == defaultGroup || isAuthorized($0, by: authorizedRules)
+        }
+        return mergedGroups(
+            runningGroups: authorizedRunning,
+            teamIdentifier: teamIdentifier,
+            authorizedRules: authorizedRules
+        )
+    }
+
+    /// One-time migration predicate for installs signed before the
+    /// BoxLiveProcess seed existed: profile-only renewal can never add
+    /// entitlements, so a running extension that lacks the increased
+    /// memory limit or any guest keychain group needs one full re-sign.
+    /// `keychainGroups` is the extension's signed group list (nil when the
+    /// entitlement is absent entirely).
+    static func liveProcessCapabilitiesMissing(
+        teamIdentifier: String,
+        keychainGroups: [String]?,
+        increasedMemoryLimit: Bool
+    ) -> Bool {
+        guard increasedMemoryLimit else { return true }
+        let guests = guestGroups(teamIdentifier: teamIdentifier)
+        guard !guests.isEmpty else { return true }
+        return !Set(guests).isSubset(of: Set(keychainGroups ?? []))
     }
 
     private static func isValidTeamIdentifier(_ value: String) -> Bool {

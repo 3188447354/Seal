@@ -172,7 +172,7 @@ static BOOL hook_isPermissibleIdentifier(id self, SEL selector, NSString *identi
 
 __attribute__((constructor))
 static void BackgroundTasksGuestHooksInit(void) {
-    if (!BoxGuestAppId() || ![BoxGuestAppInfo()[@"fixBackgroundTaskIdentifiers"] boolValue]) return;
+    if (!BoxGuestAppId() || !BoxGuestAppInfoBool(@"fixBackgroundTaskIdentifiers")) return;
     if (@available(iOS 26.0, *)) {
         NSString *guestBundleIdentifier = BoxGuestAppId();
         // Host identity from the process entitlement (see

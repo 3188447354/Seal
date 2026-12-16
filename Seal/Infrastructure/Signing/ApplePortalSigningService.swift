@@ -4167,10 +4167,11 @@ actor ApplePortalSigningService {
             return authDetails
         }()
         // 签 Seal 本体时，运行组（或无运行身份时的 Seal 自身 App ID 组）
-        // 必须排在 Box 客组之前。只追加主描述文件实际授权的客组；未授权时
-        // 保持原有运行组行为，不让客组把整表拖入签名器拒绝分支。
-        let mainAppKeychainAccessGroups: [String]? = {
-            guard preserveRunningSealKeychainGroup else { return nil }
+        // 必须排在 Box 客组之前。只追加主描述文件实际授权的客组；首个
+        // 运行组未获授权时 fail closed，整表被签名器丢弃会让已登录
+        // Apple ID 静默失效，宁可明确报错也不签出这种包。
+        let mainAppKeychainAccessGroups: [String]?
+        if preserveRunningSealKeychainGroup {
             let baseGroups = runningSealKeychainGroups
                 ?? ["\(team.identifier).\(mainBundleID)"]
             let authorizedRules: [String] = {
@@ -4183,12 +4184,35 @@ actor ApplePortalSigningService {
                     return rule
                 }
             }()
-            return SealKeychainAccessGroupPolicy.mergedGroups(
+            guard let merged = SealKeychainAccessGroupPolicy.validatedMergedGroups(
                 runningGroups: baseGroups,
                 teamIdentifier: team.identifier,
-                authorizedRules: authorizedRules
-            )
-        }()
+                authorizedRules: authorizedRules,
+                defaultGroup: "\(team.identifier).\(mainBundleID)"
+            ) else {
+                throw ApplePortalSigningFailure.make(
+                    stage: .signing,
+                    error: SideSignAppSigner.SignError.signFailed(
+                        "所选描述文件未授权当前 Seal 凭据所在的钥匙串组，继续签名会让已登录账号失效；请换用授权该组的描述文件。"
+                    )
+                )
+            }
+            mainAppKeychainAccessGroups = merged
+        } else {
+            mainAppKeychainAccessGroups = nil
+        }
+        // BoxLiveProcess 补 1...127 客组与内存能力（签名器只写入其描述
+        // 文件实际授权的部分）：种子缺失的旧包靠这里补齐，种子齐全时
+        // 与已声明组去重合并，不补裸组。
+        let boxLiveProcessBundleID = preserveRunningSealKeychainGroup
+            ? materials.first {
+                $0.bundleID.caseInsensitiveCompare(mainBundleID + ".BoxLiveProcess") == .orderedSame
+                    || $0.bundleID.hasSuffix(".BoxLiveProcess")
+            }?.bundleID
+            : nil
+        let additionalKeychainGroupsByTarget: [String: [String]] = boxLiveProcessBundleID.map {
+            [$0: SealKeychainAccessGroupPolicy.guestGroups(teamIdentifier: team.identifier)]
+        } ?? [:]
         if let mainAuthData,
            let authDetails = mainAuthDetailsForGroups {
             let authorizedSerials = authDetails.certificateSerialNumbers
@@ -4387,6 +4411,8 @@ actor ApplePortalSigningService {
                 //（上面的构造已经改过来了 ✓）⇒ 直接传，不必再 map 一遍 ✓
                 profiles: materials,
                 additionalAppGroupsByTarget: widgetGroupsByBundleID,
+                additionalKeychainGroupsByTarget: additionalKeychainGroupsByTarget,
+                increasedMemoryLimitTargets: Set(additionalKeychainGroupsByTarget.keys),
                 onDiagnostic: { [weak self] line in
                     Task { await self?.diagnostic(line) }
                 }

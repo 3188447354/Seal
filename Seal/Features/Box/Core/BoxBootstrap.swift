@@ -11,11 +11,21 @@ enum BoxBootstrapStage: String, Sendable {
 enum BoxBootstrapError: LocalizedError, Equatable {
     case busy
     case unsafeContainer
-    var errorDescription: String? {
+
+    var code: String {
         switch self {
-        case .busy: "已有应用正在准备启动。"
-        case .unsafeContainer: "容器目录无效或包含符号链接。未启动应用。"
+        case .busy: "SEAL-BOX-514"
+        case .unsafeContainer: "SEAL-BOX-515"
         }
+    }
+
+    var errorDescription: String? {
+        let message: String
+        switch self {
+        case .busy: message = "已有应用正在准备启动，请等它完成后再试。"
+        case .unsafeContainer: message = "容器目录无效或包含不安全的符号链接。未启动应用，容器数据已保留。"
+        }
+        return message + "（" + code + "）"
     }
 }
 
@@ -29,7 +39,8 @@ struct BoxLaunchEnvironment: Equatable, Sendable {
     static func initialize(appID: UUID, containerID: UUID, libraryRoot: URL) throws -> Self {
         let fm = FileManager.default
         let protector = CompleteFileProtector()
-        func checkedDirectory(_ url: URL, create: Bool = false) throws {
+        func checkedDirectory(_ url: URL, create: Bool = false,
+                              allowsHostTemporaryLink: Bool = false) throws {
             try Task.checkCancellation()
             if create {
                 do {
@@ -39,16 +50,28 @@ struct BoxLaunchEnvironment: Equatable, Sendable {
                 }
             }
             let values = try url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
-            // Directories inside the container may legitimately be symlinks:
-            // the runtime links tmp to the host TMPDIR and Documents/Inbox
-            // into the container on first launch. Ancestors above the
-            // container root stay strict.
-            let symlinkOK = create && values.isSymbolicLink == true
+            // Only the runtime-owned tmp link may be a symlink, and only
+            // when it points at this process's temporary directory (the
+            // exact link LCBootstrap creates). Every other container
+            // directory -- Library, Documents, SystemData and their
+            // children -- must be a real directory: a guest-planted link
+            // there would redirect host-side defaults/cookies/protection
+            // into Seal's own data.
+            var symlinkOK = false
+            if allowsHostTemporaryLink, values.isSymbolicLink == true,
+               let destination = try? fm.destinationOfSymbolicLink(atPath: url.path) {
+                let target = URL(fileURLWithPath: destination, relativeTo: url.deletingLastPathComponent())
+                    .standardizedFileURL.resolvingSymlinksInPath()
+                let temporary = fm.temporaryDirectory.standardizedFileURL.resolvingSymlinksInPath()
+                symlinkOK = target.path == temporary.path
+            }
             guard values.isDirectory == true,
                   values.isSymbolicLink == false || symlinkOK else {
                 throw BoxBootstrapError.unsafeContainer
             }
-            if create { try protector.protect(url) }
+            // Never apply file protection through the tmp link: that would
+            // retag the host temporary directory itself.
+            if create, !symlinkOK { try protector.protect(url) }
         }
 
         // Validate each existing ancestor before creating any descendant.
@@ -67,9 +90,11 @@ struct BoxLaunchEnvironment: Equatable, Sendable {
         for name in ["Preferences", "Application Support", "Caches", "Cookies"] {
             try checkedDirectory(library.appendingPathComponent(name, isDirectory: true), create: true)
         }
-        for name in ["Documents", "tmp", "SystemData"] {
+        for name in ["Documents", "SystemData"] {
             try checkedDirectory(root.appendingPathComponent(name, isDirectory: true), create: true)
         }
+        try checkedDirectory(root.appendingPathComponent("tmp", isDirectory: true),
+                             create: true, allowsHostTemporaryLink: true)
         return Self(appID: appID, containerID: containerID, root: root)
     }
 }

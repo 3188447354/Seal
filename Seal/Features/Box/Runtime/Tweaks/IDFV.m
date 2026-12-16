@@ -12,12 +12,25 @@
 
 NSUUID* idForVendorUUID = nil;
 
-NSUUID* getIDFV_hook(NSObject* cur) {
+NSUUID* getIDFV_hook(NSObject* cur, SEL _cmd) {
     return idForVendorUUID;
 }
 
 void IDFVHookInit(NSUUID* uuid) {
+    if(!uuid) {
+        NSLog(@"[Box] IDFV hook not installed: nil UUID");
+        return;
+    }
     idForVendorUUID = uuid;
-    Method getIDFVOrig = class_getInstanceMethod(objc_getClass("LSApplicationWorkspace"), @selector(deviceIdentifierForVendor));
-    method_setImplementation(getIDFVOrig, (IMP)getIDFV_hook);
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        Class workspaceClass = objc_getClass("LSApplicationWorkspace");
+        Method getIDFVOrig = workspaceClass
+            ? class_getInstanceMethod(workspaceClass, @selector(deviceIdentifierForVendor)) : NULL;
+        if(!getIDFVOrig) {
+            NSLog(@"[Box] IDFV hook not installed: LSApplicationWorkspace method not found");
+            return;
+        }
+        method_setImplementation(getIDFVOrig, (IMP)getIDFV_hook);
+    });
 }

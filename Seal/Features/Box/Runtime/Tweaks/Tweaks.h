@@ -13,6 +13,13 @@ void DyldHooksInit(bool hideLiveContainer, bool hookDlopen, uint32_t spoofSDKVer
 void NSFMGuestHooksInit(void);
 void NSFMGuestExtensionHooksInit(NSString *parentContainerPath);
 void NSURLSCGuestHooksInit(void);
+/// Drop cached CFPrefs sources for a domain so later accesses re-run the
+/// CFPrefsPlistSource hook instead of reusing a source created with the
+/// real host container path (box.error / return-to-host writes).
+void BoxPurgeCachedPrefsSourcesForDomain(NSString *domain);
+/// Restore the host ~/Library/Cookies directory if a guest WebKit hook
+/// replaced it with a symlink into the guest container.
+void BoxRestoreHostCookiesDirectory(void);
 void initDead10ccFix(void);
 void IDFVHookInit(NSUUID *uuid);
 

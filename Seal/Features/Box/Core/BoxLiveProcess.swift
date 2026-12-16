@@ -12,6 +12,14 @@ extension BoxLiveProcessRequest {
 #if canImport(ExtensionFoundation)
 import ExtensionFoundation
 
+/// NOT WIRED: the production multitask guest runs in the BoxLiveProcess
+/// NSExtension (BoxMultitaskManager/BoxGuestSceneViewController), not in
+/// an ExtensionFoundation process. This connection type and BoxSceneHost
+/// are retained only as a validated protocol sketch; nothing in the
+/// production launch path constructs them. Identity checks below are
+/// aligned with the real embedded extension so a future wiring attempt
+/// fails loudly instead of trusting a nonexistent bundle.
+///
 /// ExtensionKit embeds generic extensions under Extensions rather than the
 /// traditional PlugIns directory. Require the actual embedded bundle and
 /// the system-discovered identifier; never accept an external extension.
@@ -19,15 +27,15 @@ import ExtensionFoundation
 enum BoxEmbeddedRuntime {
     static func matches(_ identity: AppExtensionIdentity, host: Bundle = .main) -> Bool {
         guard let hostID = host.bundleIdentifier,
-              identity.bundleIdentifier == hostID + ".box-runtime",
-              identity.extensionPointIdentifier == hostID + ".BoxRuntime"
-                  || identity.extensionPointIdentifier == "BoxRuntime" else { return false }
+              identity.bundleIdentifier == hostID + ".BoxLiveProcess",
+              (identity.extensionPointIdentifier == hostID + ".BoxRuntime"
+                  || identity.extensionPointIdentifier == "BoxRuntime") else { return false }
         let locations = [
             host.bundleURL.appendingPathComponent("Extensions", isDirectory: true),
             host.builtInPlugInsURL
         ].compactMap { $0 }
         return locations.contains { location in
-            let embedded = location.appendingPathComponent("SealBoxRuntime.appex", isDirectory: true)
+            let embedded = location.appendingPathComponent("BoxLiveProcess.appex", isDirectory: true)
             return Bundle(url: embedded)?.bundleIdentifier == identity.bundleIdentifier
         }
     }
@@ -173,7 +181,7 @@ final class BoxLiveProcessConnection {
             }
         } onCancel: { [weak self] in
             Task { @MainActor in
-                guard let self, self.generation == token else { return }
+                guard let self, self.generation == token, self.pendingToken == operation else { return }
                 self.close(with: CancellationError())
             }
         }

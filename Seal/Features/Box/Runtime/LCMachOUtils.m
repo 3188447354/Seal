@@ -36,50 +36,96 @@ struct dyld_all_image_infos *_alt_dyld_get_all_image_infos(void) {
 }
 
 NSString *LCParseMachO(const char *path, bool readOnly, LCParseMachOCallback callback) {
-    int fd = open(path, readOnly ? O_RDONLY : O_RDWR, (mode_t)readOnly ? 0400 : 0600);
+    if (!path || !callback) {
+        return @"Invalid Mach-O parse arguments";
+    }
+    int fd = open(path, readOnly ? O_RDONLY : O_RDWR);
+    if (fd < 0) {
+        return [NSString stringWithFormat:@"Failed to open %s: %s", path, strerror(errno)];
+    }
     struct stat s;
-    fstat(fd, &s);
-    void *map = mmap(NULL, s.st_size, readOnly ? PROT_READ : (PROT_READ | PROT_WRITE), readOnly ? MAP_PRIVATE : MAP_SHARED, fd, 0);
+    if (fstat(fd, &s) != 0) {
+        NSString *error = [NSString stringWithFormat:@"Failed to stat %s: %s", path, strerror(errno)];
+        close(fd);
+        return error;
+    }
+    if (s.st_size < (off_t)sizeof(uint32_t)) {
+        close(fd);
+        return @"File too small to be a Mach-O file";
+    }
+    void *map = mmap(NULL, (size_t)s.st_size, readOnly ? PROT_READ : (PROT_READ | PROT_WRITE),
+                     readOnly ? MAP_PRIVATE : MAP_SHARED, fd, 0);
     if (map == MAP_FAILED) {
-        return [NSString stringWithFormat:@"Failed to map %s: %s", path, strerror(errno)];
+        NSString *error = [NSString stringWithFormat:@"Failed to map %s: %s", path, strerror(errno)];
+        close(fd);
+        return error;
     }
 
+    NSString *result = nil;
     uint32_t magic = *(uint32_t *)map;
     if (magic == FAT_CIGAM) {
-        // Find compatible slice
-        struct fat_header *header = (struct fat_header *)map;
-        struct fat_arch *arch = (struct fat_arch *)(map + sizeof(struct fat_header));
-        for (int i = 0; i < OSSwapInt32(header->nfat_arch); i++) {
-            int cputype = OSSwapInt32(arch->cputype);
-            if (cputype == CPU_TYPE_ARM64 || cputype == CPU_TYPE_ARM) {
-                callback(path, (struct mach_header_64 *)(map + OSSwapInt32(arch->offset)), fd, map);
+        if (s.st_size < (off_t)sizeof(struct fat_header)) {
+            result = @"Truncated FAT header";
+        } else {
+            // Find compatible slice
+            struct fat_header *header = (struct fat_header *)map;
+            uint32_t archCount = OSSwapInt32(header->nfat_arch);
+            uint64_t archTableEnd = sizeof(struct fat_header) +
+                (uint64_t)archCount * sizeof(struct fat_arch);
+            if (archCount > 64 || archTableEnd > (uint64_t)s.st_size) {
+                result = @"Invalid FAT architecture table";
+            } else {
+                struct fat_arch *arch = (struct fat_arch *)(map + sizeof(struct fat_header));
+                for (uint32_t i = 0; i < archCount; i++, arch++) {
+                    int cputype = OSSwapInt32(arch->cputype);
+                    uint32_t sliceOffset = OSSwapInt32(arch->offset);
+                    uint32_t sliceSize = OSSwapInt32(arch->size);
+                    if (cputype != CPU_TYPE_ARM64 && cputype != CPU_TYPE_ARM) {
+                        continue;
+                    }
+                    if ((uint64_t)sliceOffset + sizeof(struct mach_header_64) > (uint64_t)s.st_size ||
+                        (sliceSize > 0 && (uint64_t)sliceOffset + sliceSize > (uint64_t)s.st_size)) {
+                        result = @"FAT slice out of bounds";
+                        break;
+                    }
+                    callback(path, (struct mach_header_64 *)(map + sliceOffset), fd, map);
+                }
             }
-            arch = (struct fat_arch *)((void *)arch + sizeof(struct fat_arch));
         }
     } else if (magic == MH_MAGIC_64 || magic == MH_MAGIC) {
-        callback(path, (struct mach_header_64 *)map, fd, map);
+        if (s.st_size < (off_t)sizeof(struct mach_header_64)) {
+            result = @"Truncated Mach-O header";
+        } else {
+            callback(path, (struct mach_header_64 *)map, fd, map);
+        }
     } else {
-        return @"Not a Mach-O file";
+        result = @"Not a Mach-O file";
     }
 
-    msync(map, s.st_size, MS_SYNC);
-    munmap(map, s.st_size);
+    if (!readOnly) {
+        msync(map, (size_t)s.st_size, MS_SYNC);
+    }
+    munmap(map, (size_t)s.st_size);
     close(fd);
-    return nil;
+    return result;
 }
 
 const uint8_t* LCGetMachOUUID(struct mach_header_64 *header) {
     if (!header) return NULL;
     if(*(uint32_t*)header != 0x646c7964) { // dyld
-        // Find load commands
-        const struct load_command* command = (const struct load_command*)(header + 1);
-        
-        // Iterate through load commands to find LC_SYMTAB
-        for(uint32_t i = 0; i < header->ncmds; i++) {
-            if(command->cmd == LC_UUID) {
+        if (header->magic != MH_MAGIC_64) return NULL;
+        uint32_t off = 0;
+        for(uint32_t i = 0; i < header->ncmds && off + sizeof(struct load_command) <= header->sizeofcmds; i++) {
+            const struct load_command* command =
+                (const struct load_command*)((uintptr_t)(header + 1) + off);
+            if (command->cmdsize < sizeof(struct load_command) ||
+                off + command->cmdsize > header->sizeofcmds) {
+                break;
+            }
+            if(command->cmd == LC_UUID && command->cmdsize >= sizeof(struct uuid_command)) {
                 return ((const struct uuid_command*)command)->uuid;
             }
-            command = (const struct load_command*)((void *)command + command->cmdsize);
+            off += command->cmdsize;
         }
         return NULL;
     } else {
@@ -104,15 +150,22 @@ uint64_t LCFindSymbolOffset(const char *basePath, const char *symbol) {
             offset = (uint64_t)result - (uint64_t)header;
         }
     });
-    NSCAssert(offset != 0, @"Failed to find symbol %s in %s", symbol, path);
+    if (offset == 0) {
+        NSLog(@"[Box] failed to find symbol %s in %s", symbol ?: "(null)", path);
+    }
     return offset;
 }
 
 mach_header_u *LCGetLoadedImageHeader(int i0, const char* name) {
-    for(uint32_t i = i0; i < _dyld_image_count(); ++i) {
+    if (!name || i0 < 0) return NULL;
+    size_t nameLen = strlen(name);
+    for(uint32_t i = (uint32_t)i0; i < _dyld_image_count(); ++i) {
         const char* imgName = _dyld_get_image_name(i);
-        // cover simulator path aswell
-        if(imgName && strcmp(imgName + (strlen(imgName) - strlen(name)), name) == 0) {
+        if(!imgName) continue;
+        size_t imgLen = strlen(imgName);
+        // cover simulator path aswell; guard the suffix arithmetic
+        // against image names shorter than the sought suffix.
+        if(imgLen >= nameLen && strcmp(imgName + (imgLen - nameLen), name) == 0) {
             return (struct mach_header_64*)_dyld_get_image_header(i);
         }
     }
@@ -127,7 +180,8 @@ void *getDyldBase(void) {
     static void *dyldBase = 0;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        dyldBase = (void *)_alt_dyld_get_all_image_infos()->dyldImageLoadAddress;
+        struct dyld_all_image_infos *infos = _alt_dyld_get_all_image_infos();
+        dyldBase = infos ? (void *)infos->dyldImageLoadAddress : NULL;
     });
 #if !TARGET_OS_SIMULATOR
     return dyldBase;

@@ -42,7 +42,7 @@ enum BoxContainerAction: Equatable, Sendable {
 }
 
 struct BoxContainerPresentation: Equatable, Sendable {
-    let containers: [BoxContainerRowModel]
+    var containers: [BoxContainerRowModel]
     let activeContainerID: UUID?
 
     var current: BoxContainerRowModel? {
@@ -51,6 +51,10 @@ struct BoxContainerPresentation: Equatable, Sendable {
     }
 
     func permits(_ action: BoxContainerAction) -> Bool {
+        // A running guest owns its container data. Every container
+        // operation -- including create/import, which switch the active
+        // container -- waits until the guest is closed.
+        guard !containers.contains(where: { $0.isRunning == true }) else { return false }
         switch action {
         case .createEmpty, .importBackup:
             return true

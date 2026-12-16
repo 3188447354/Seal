@@ -1,9 +1,10 @@
 import Foundation
 import Combine
 
-/// Actual outcomes of a classic-mode launch attempt. `.running` means the
-/// relaunch request was accepted; this process is then replaced by a new
-/// Seal process that enters the Guest before UIKit setup.
+/// Actual outcomes of a launch attempt. `.running` is only reported after
+/// the multitask guest actually started, or after the classic relaunch
+/// request was accepted (this process is then replaced by a new Seal
+/// process that enters the Guest before UIKit setup).
 enum BoxRuntimePhase: Equatable, Sendable {
     case idle
     case preparing(UUID, BoxBootstrapStage)
@@ -26,7 +27,7 @@ enum BoxRuntimeError: LocalizedError, Equatable {
 
     var code: String {
         switch self {
-        case .busy: "SEAL-BOX-510"
+        case .busy: "SEAL-BOX-526"
         case .launchRequestFailed: "SEAL-BOX-503"
         case .liveProcessFailed: "SEAL-BOX-512"
         }
@@ -43,18 +44,102 @@ enum BoxRuntimeError: LocalizedError, Equatable {
     }
 }
 
-/// Main-actor session owner for classic-mode launches: prepare the resident
-/// Guest through the library actor, then ask the runtime bootstrap to
-/// relaunch Seal into the Guest.
+/// A parsed seal://box-launch control URL. `appID == nil` means the
+/// return-to-host request (app-id=ui): show the Box tab, launch nothing.
+struct BoxLaunchURLRequest: Equatable, Sendable {
+    let appID: UUID?
+    let containerID: UUID?
+    let openURL: String?
+
+    static func parse(_ url: URL) -> BoxLaunchURLRequest? {
+        guard url.scheme?.lowercased() == "seal",
+              url.host?.lowercased() == "box-launch",
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        else { return nil }
+        var appIDText: String?
+        var containerIDText: String?
+        var openURL: String?
+        for item in components.queryItems ?? [] {
+            switch item.name {
+            case "app-id": appIDText = item.value
+            case "container-id": containerIDText = item.value
+            case "open-url":
+                guard let value = item.value, value.utf8.count <= 8_192,
+                      let data = Data(base64Encoded: value),
+                      data.count <= 4_096,
+                      let decoded = String(data: data, encoding: .utf8),
+                      !decoded.isEmpty else { return nil }
+                openURL = decoded
+            default:
+                continue
+            }
+        }
+        guard let appIDText, !appIDText.isEmpty else { return nil }
+        let containerID: UUID?
+        if let containerIDText {
+            guard let parsed = UUID(uuidString: containerIDText) else { return nil }
+            containerID = parsed
+        } else {
+            containerID = nil
+        }
+        if appIDText == "ui" {
+            return BoxLaunchURLRequest(appID: nil, containerID: nil, openURL: nil)
+        }
+        guard let appID = UUID(uuidString: appIDText) else { return nil }
+        return BoxLaunchURLRequest(appID: appID, containerID: containerID, openURL: openURL)
+    }
+
+    static func isBoxLaunchURL(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "seal" && url.host?.lowercased() == "box-launch"
+    }
+}
+
+/// Hand-off for box-launch requests that arrive before the Box tab's view
+/// exists (cold start via control URL). The root view deposits the request
+/// and switches tabs; the Box library view consumes it when ready and is
+/// also notified live when it is already on screen.
+@MainActor
+enum BoxLaunchRequestInbox {
+    static let notification = Notification.Name("com.mjorb.seal.box.launchRequest")
+    private(set) static var pending: BoxLaunchURLRequest?
+
+    static func deposit(_ request: BoxLaunchURLRequest) {
+        pending = request
+        NotificationCenter.default.post(name: notification, object: nil)
+    }
+
+    static func consume() -> BoxLaunchURLRequest? {
+        defer { pending = nil }
+        return pending
+    }
+}
+
+/// Main-actor session owner for launches: prepare the resident Guest
+/// through the library actor, then start it in the multitask extension,
+/// falling back to the classic relaunch when the extension cannot start.
+/// The launch is awaited end to end: busy state, cancellation and failure
+/// all reflect the real outcome instead of a fire-and-forget task.
 @MainActor
 final class BoxRuntime: ObservableObject {
     @Published private(set) var phase: BoxRuntimePhase = .idle
     private var activeRequest: UUID?
 
     typealias Prepare = @MainActor () async throws -> BoxLaunchTicket
-    typealias Launch = @MainActor (BoxLaunchTicket) -> Bool
+    /// `.running` only when the guest actually started (multitask) or
+    /// the classic relaunch was accepted; `.cancelled` when a close
+    /// cancelled the launch (guest not running, no classic fallback);
+    /// `.failed` when the launch request was refused.
+    enum LaunchOutcome: Equatable, Sendable { case running, cancelled, failed }
+    typealias Launch = @MainActor (BoxLaunchTicket) async throws -> LaunchOutcome
 
-    func launch(appID: UUID, library: BoxImportLibrary, hostBundle: URL, hostExecutable: URL) async throws {
+    /// Defaults key main.m checks before entering a classic guest: the
+    /// selection is only honoured while this timestamp is fresh, so a
+    /// failed relaunch cannot turn the next cold start into a surprise
+    /// guest entry minutes later.
+    static let launchRequestedAtKey = "box.hostLaunchRequestedAt"
+
+    func launch(appID: UUID, library: BoxImportLibrary, hostBundle: URL,
+                hostExecutable: URL, openURL: String? = nil) async throws {
         try await attempt(appID: appID, prepare: { [weak self] in
             try await library.prepareGuestForLaunch(
                 appID: appID, hostBundle: hostBundle, hostExecutable: hostExecutable
@@ -62,21 +147,40 @@ final class BoxRuntime: ObservableObject {
                 self?.phase = .preparing(appID, stage)
             }
         }, launch: { ticket in
-            // Phase 2 multitask first: guest runs in the LiveProcess
-            // extension, Seal stays alive. Classic mode is the fallback
-            // when the extension cannot start.
-            Task { @MainActor in
+            // A guest-to-guest open-url can only be delivered by the
+            // classic path today; multitask has no open-url channel, so
+            // do not silently drop it there.
+            if openURL == nil {
                 BoxLog.write("launch app=\(ticket.appID) container=\(ticket.containerID), trying multitask")
-                let started = await BoxMultitaskManager.shared.launch(
+                let result = await BoxMultitaskManager.shared.launch(
                     appID: ticket.appID, containerID: ticket.containerID)
-                if !started {
-                    BoxLog.write("multitask unavailable, classic launch")
-                    let ok = BoxLaunchGuestApp(ticket.appID.uuidString,
-                                               ticket.containerID.uuidString, nil)
-                    BoxLog.write("classic launch requested ok=\(ok)")
+                if Task.isCancelled {
+                    if result == .started {
+                        BoxMultitaskManager.shared.close(containerID: ticket.containerID)
+                    }
+                    throw CancellationError()
+                }
+                if result == .started { return .running }
+                if result == .cancelled { return .cancelled }
+                // Multitask failed: record SEAL-BOX-512, consume any
+                // box.error the extension bootstrap left behind (it must
+                // not surface later as if the classic fallback failed),
+                // then fall through to classic mode.
+                BoxLog.write("multitask unavailable (\(BoxRuntimeError.liveProcessFailed.code)), classic launch")
+                if let stale = BoxConsumeLaunchError() {
+                    BoxLog.write("multitask guest error before classic fallback: \(stale)")
                 }
             }
-            return true
+            try Task.checkCancellation()
+            UserDefaults.standard.set(Date().timeIntervalSince1970,
+                                      forKey: Self.launchRequestedAtKey)
+            let ok = BoxLaunchGuestApp(ticket.appID.uuidString,
+                                       ticket.containerID.uuidString, openURL)
+            BoxLog.write("classic launch requested ok=\(ok)")
+            if !ok {
+                UserDefaults.standard.removeObject(forKey: Self.launchRequestedAtKey)
+            }
+            return ok ? .running : .failed
         })
     }
 
@@ -86,6 +190,11 @@ final class BoxRuntime: ObservableObject {
         activeRequest = request
         defer { activeRequest = nil }
         phase = .preparing(appID, .preparingGuest)
+        // A box.error left over from an earlier attempt is logged and
+        // cleared here so it cannot be mistaken for this attempt's result.
+        if let stale = BoxConsumeLaunchError() {
+            BoxLog.write("stale guest launch error before new attempt: \(stale)")
+        }
 
         do {
             try Task.checkCancellation()
@@ -93,17 +202,26 @@ final class BoxRuntime: ObservableObject {
             try Task.checkCancellation()
             guard ticket.appID == appID else { throw BoxBootstrapError.unsafeContainer }
             phase = .preparing(appID, .launchingGuest)
-            guard launch(ticket) else { throw BoxRuntimeError.launchRequestFailed }
-            phase = .running(appID)
+            switch try await launch(ticket) {
+            case .running:
+                try Task.checkCancellation()
+                phase = .running(appID)
+            case .cancelled:
+                // Closed during startup: the guest is not running and
+                // runningContainerIDs does not contain it, so phase
+                // must not claim .running.
+                phase = .cancelled(appID)
+                throw CancellationError()
+            case .failed:
+                throw BoxRuntimeError.launchRequestFailed
+            }
         } catch is CancellationError {
             phase = .cancelled(appID)
             throw CancellationError()
         } catch {
-            BoxLog.write("launch preparation failed app=\(appID): \(error.localizedDescription)")
+            BoxLog.write("launch failed app=\(appID): \(error.localizedDescription)")
             phase = .failed(appID, error.localizedDescription)
             throw error
         }
     }
 }
-
-// Box 1.1.4 test package.

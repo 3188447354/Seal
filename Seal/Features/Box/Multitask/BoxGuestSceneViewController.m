@@ -4,6 +4,8 @@
 #include <signal.h>
 void BoxUIKitFixesInit(void);
 #include <unistd.h>
+#include <fcntl.h>
+#include <sys/file.h>
 
 @interface BoxGuestSceneViewController ()
 @property(nonatomic) UIWindowScene *hostScene;
@@ -11,35 +13,100 @@ void BoxUIKitFixesInit(void);
 @property(nonatomic) NSExtension *extension;
 @property(nonatomic) NSUUID *identifier;
 @property(nonatomic) BOOL isAppTerminationCleanUpCalled;
+@property(nonatomic) BOOL terminationRequested;
+@property(nonatomic) BOOL extensionExited;
+@property(nonatomic) BOOL sceneReady;
+@property(nonatomic) BOOL sceneResourcesInvalidated;
 @property(nonatomic) UIView *contentView;
 @property(nonatomic) _UIScenePresenter *presenter;
 @property(nonatomic) _UISceneHostingController *hostingController API_AVAILABLE(ios(17.0));
 @property(nonatomic) int resizeDebounceToken;
+@property(nonatomic, weak) UIWindowScene *registeredDiffScene;
 @end
+
+
+// box.log writer shared shape (mirrors Swift BoxLog): flock-serialized
+// append across host/extension/guest processes, redacted the same way
+// (absolute paths collapse to their last component, emails masked,
+// single line truncated) so a shared log never leaks sandbox paths or
+// account identifiers regardless of which process wrote the line.
+static NSString *BoxRedactedLogLine(NSString *line) {
+    NSString *text = line ?: @"";
+    NSString *home = NSHomeDirectory();
+    if (home.length) {
+        text = [text stringByReplacingOccurrencesOfString:home withString:@"~"];
+    }
+    NSRegularExpression *pathRegex = [NSRegularExpression
+        regularExpressionWithPattern:@"(?:/[A-Za-z0-9._~%+-]+){3,}" options:0 error:nil];
+    if (pathRegex) {
+        NSMutableString *result = [NSMutableString string];
+        NSUInteger cursor = 0;
+        for (NSTextCheckingResult *match in
+             [pathRegex matchesInString:text options:0 range:NSMakeRange(0, text.length)]) {
+            [result appendString:[text substringWithRange:NSMakeRange(cursor, match.range.location - cursor)]];
+            NSString *last = [[text substringWithRange:match.range]
+                componentsSeparatedByString:@"/"].lastObject ?: @"";
+            [result appendFormat:@"…/%@", last];
+            cursor = NSMaxRange(match.range);
+        }
+        [result appendString:[text substringFromIndex:cursor]];
+        text = result;
+    }
+    NSRegularExpression *emailRegex = [NSRegularExpression
+        regularExpressionWithPattern:@"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}"
+                             options:0 error:nil];
+    if (emailRegex) {
+        text = [emailRegex stringByReplacingMatchesInString:text options:0
+                                                      range:NSMakeRange(0, text.length)
+                                               withTemplate:@"<email>"];
+    }
+    if (text.length > 2000) {
+        text = [[text substringToIndex:2000] stringByAppendingString:@"…<truncated>"];
+    }
+    return text;
+}
+
+static void BoxAppendLogLine(NSString *path, NSString *entry) {
+    int fd = open(path.fileSystemRepresentation, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd < 0) return;
+    flock(fd, LOCK_EX);
+    NSData *data = [BoxRedactedLogLine(entry) dataUsingEncoding:NSUTF8StringEncoding];
+    const uint8_t *bytes = data.bytes;
+    NSUInteger remaining = data.length;
+    while (remaining > 0) {
+        ssize_t written = write(fd, bytes, remaining);
+        if (written <= 0) break;
+        bytes += written;
+        remaining -= (NSUInteger)written;
+    }
+    fsync(fd);
+    flock(fd, LOCK_UN);
+    close(fd);
+}
 
 @implementation BoxGuestSceneViewController
 
 + (void)boxLog:(NSString *)line {
+    // Serialized: extension callbacks, termination and layout can log
+    // from different queues; interleaved file writes corrupt lines.
+    static NSLock *lock;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{ lock = [NSLock new]; });
+    [lock lock];
     NSString *dir = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Seal/BoxV2"];
     [NSFileManager.defaultManager createDirectoryAtPath:dir
                             withIntermediateDirectories:YES attributes:nil error:nil];
     NSString *path = [dir stringByAppendingPathComponent:@"box.log"];
-    NSString *entry = [NSString stringWithFormat:@"%@ %@\n", NSDate.date, line];
-    NSFileHandle *handle = [NSFileHandle fileHandleForWritingAtPath:path];
-    if (!handle) {
-        [entry writeToFile:path atomically:NO encoding:NSUTF8StringEncoding error:nil];
-        return;
-    }
-    [handle seekToEndOfFile];
-    [handle writeData:[entry dataUsingEncoding:NSUTF8StringEncoding]];
-    [handle synchronizeFile];
-    [handle closeFile];
+    BoxAppendLogLine(path, [NSString stringWithFormat:@"%@ pid=%d %@\n",
+                            NSDate.date, getpid(), line]);
+    [lock unlock];
 }
 
 - (instancetype)initWithAppID:(NSString *)appID
                   containerID:(NSString *)containerID
                      delegate:(id<BoxGuestSceneViewControllerDelegate>)delegate {
     self = [super initWithNibName:nil bundle:nil];
+    if (!self) return nil;
     self.delegate = delegate;
     self.appID = appID;
     self.containerID = containerID;
@@ -54,23 +121,27 @@ void BoxUIKitFixesInit(void);
     _extension = [NSExtension extensionWithIdentifier:extensionID error:&error];
     if (error || !_extension) {
         [BoxGuestSceneViewController boxLog:[NSString stringWithFormat:@"extension %@ lookup failed: %@", extensionID, error]];
-        [delegate boxGuestSceneVC:self didInitializeWithError:error];
+        // No delegate callback here: init has not returned yet, so the
+        // manager cannot match this controller by identity. Returning
+        // nil is the failure signal.
         return nil;
     }
     _extension.preferredLanguages = @[];
 
-    // Bookmark the BoxV2 library so the extension process can reach the
-    // guest bundle and container inside Seal's sandbox (upstream method).
-    NSString *libraryPath = [NSHomeDirectory() stringByAppendingPathComponent:
-        @"Library/Application Support/Seal/BoxV2/Library"];
-    NSMutableArray *bookmarks = [NSMutableArray array];
-    NSData *bookmark = [[NSURL fileURLWithPath:libraryPath]
+    // Bookmark the whole BoxV2 root so the extension process can reach
+    // the guest bundle, its container AND box.log (which lives directly
+    // under BoxV2). Bookmarking only BoxV2/Library left extension logs
+    // outside the granted scope, silently dropped by the sandbox.
+    NSString *boxRootPath = [NSHomeDirectory() stringByAppendingPathComponent:
+        @"Library/Application Support/Seal/BoxV2"];
+    [NSFileManager.defaultManager createDirectoryAtPath:boxRootPath
+                            withIntermediateDirectories:YES attributes:nil error:nil];
+    NSData *bookmark = [[NSURL fileURLWithPath:boxRootPath]
         bookmarkDataWithOptions:(1 << 11) includingResourceValuesForKeys:nil
                   relativeToURL:nil error:&error];
-    if (bookmark) {
-        [bookmarks addObject:bookmark];
-    } else {
+    if (!bookmark) {
         [BoxGuestSceneViewController boxLog:[NSString stringWithFormat:@"bookmark failed: %@", error]];
+        return nil;
     }
 
     NSExtensionItem *item = [NSExtensionItem new];
@@ -79,113 +150,167 @@ void BoxUIKitFixesInit(void);
         @"box.selectedContainerID": containerID,
         @"box.hostHomePath": NSHomeDirectory(),
         @"box.hostBundleID": NSBundle.mainBundle.bundleIdentifier ?: @"",
-        @"bookmarks": bookmarks,
+        @"bookmarks": @[bookmark],
     };
 
     __weak typeof(self) weakSelf = self;
     [_extension setRequestCancellationBlock:^(NSUUID *uuid, NSError *error) {
         [BoxGuestSceneViewController boxLog:[NSString stringWithFormat:@"request cancelled: %@", error]];
-        [weakSelf appTerminationCleanUp];
-        [weakSelf.delegate boxGuestSceneVC:weakSelf didInitializeWithError:error];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            BoxGuestSceneViewController *strongSelf = weakSelf;
+            if (!strongSelf) return;
+            strongSelf.extensionExited = YES;
+            [strongSelf appTerminationCleanUp];
+            [strongSelf.delegate boxGuestSceneVC:strongSelf didInitializeWithError:error];
+        });
     }];
     [_extension setRequestInterruptionBlock:^(NSUUID *uuid) {
         [BoxGuestSceneViewController boxLog:@"request interrupted"];
-        [weakSelf appTerminationCleanUp];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            BoxGuestSceneViewController *strongSelf = weakSelf;
+            if (!strongSelf) return;
+            strongSelf.extensionExited = YES;
+            [strongSelf appTerminationCleanUp];
+        });
     }];
     [_extension beginExtensionRequestWithInputItems:@[item] completion:^(NSUUID *identifier) {
-        if (identifier) {
-            self.identifier = identifier;
-            self.pid = [self.extension pidForRequestIdentifier:self.identifier];
-            [BoxGuestSceneViewController boxLog:[NSString stringWithFormat:@"guest process started pid=%d", self.pid]];
-            [delegate boxGuestSceneVC:self didInitializeWithError:nil];
-            dispatch_async(dispatch_get_main_queue(), ^{
-                [self setUpAppPresenter];
-            });
-        } else {
-            NSError *error = [NSError errorWithDomain:@"BoxLiveProcess" code:2
-                userInfo:@{NSLocalizedDescriptionKey: @"客进程启动失败，已回退经典模式。"}];
-            [delegate boxGuestSceneVC:self didInitializeWithError:error];
-        }
+        // The completion queue is not documented as the main queue;
+        // all controller state is main-queue only.
+        dispatch_async(dispatch_get_main_queue(), ^{
+            BoxGuestSceneViewController *strongSelf = weakSelf;
+            if (!strongSelf) return;
+            if (!identifier) {
+                NSError *error = [NSError errorWithDomain:@"BoxLiveProcess" code:2
+                    userInfo:@{NSLocalizedDescriptionKey: @"客进程启动失败，已回退经典模式。"}];
+                strongSelf.extensionExited = YES;
+                [strongSelf.delegate boxGuestSceneVC:strongSelf didInitializeWithError:error];
+                return;
+            }
+            strongSelf.identifier = identifier;
+            strongSelf.pid = [strongSelf.extension pidForRequestIdentifier:identifier];
+            [BoxGuestSceneViewController boxLog:[NSString stringWithFormat:@"guest process started pid=%d", strongSelf.pid]];
+            if (strongSelf.terminationRequested) {
+                // Closed while starting: kill the just-spawned process,
+                // never build a presenter for it.
+                [strongSelf killExtensionProcess];
+                strongSelf.extensionExited = YES;
+                [strongSelf.delegate boxGuestSceneVC:strongSelf didInitializeWithError:nil];
+                [strongSelf appTerminationCleanUp];
+                return;
+            }
+            [strongSelf.delegate boxGuestSceneVC:strongSelf didInitializeWithError:nil];
+            [strongSelf setUpAppPresenter];
+        });
     }];
     return self;
 }
 
+- (BOOL)isSceneReady {
+    return _sceneReady;
+}
+
+- (void)failSceneSetup:(NSString *)reason {
+    [BoxGuestSceneViewController boxLog:[NSString stringWithFormat:@"scene setup failed: %@", reason]];
+    // A guest without a scene is a black screen with no way back; kill
+    // it and report exit so the manager falls back / cleans up.
+    [self killExtensionProcess];
+    self.extensionExited = YES;
+    [self appTerminationCleanUp];
+}
+
 - (void)setUpAppPresenter {
-    RBSProcessPredicate* predicate = [PrivClass(RBSProcessPredicate) predicateMatchingIdentifier:@(self.pid)];
+    if (self.terminationRequested || self.extensionExited) return;
+    if (self.pid <= 0) {
+        [self failSceneSetup:@"no guest pid"];
+        return;
+    }
+    RBSProcessPredicate *predicate = [PrivClass(RBSProcessPredicate) predicateMatchingIdentifier:@(self.pid)];
     FBProcessManager *manager = [PrivClass(FBProcessManager) sharedInstance];
-    // At this point, the process is spawned and we're ready to create a scene to render in our app
-    RBSProcessHandle* processHandle = [PrivClass(RBSProcessHandle) handleForPredicate:predicate error:nil];
+    RBSProcessHandle *processHandle = predicate
+        ? [PrivClass(RBSProcessHandle) handleForPredicate:predicate error:nil] : nil;
+    if (!processHandle || !manager) {
+        [self failSceneSetup:@"no process handle"];
+        return;
+    }
     [manager registerProcessForAuditToken:processHandle.auditToken];
     UIApplicationSceneSpecification *specification = [UIApplicationSceneSpecification specification];
-    
+    if (!specification) {
+        [self failSceneSetup:@"no scene specification"];
+        return;
+    }
+
+    __weak typeof(self) weakSelf = self;
     void (^updateSceneSettings)(id) = ^void(UIMutableApplicationSceneSettings *settings) {
+        BoxGuestSceneViewController *strongSelf = weakSelf;
+        if (!strongSelf) return;
         settings.canShowAlerts = YES;
-        settings.cornerRadiusConfiguration = [[PrivClass(BSCornerRadiusConfiguration) alloc] initWithTopLeft:self.view.layer.cornerRadius bottomLeft:self.view.layer.cornerRadius bottomRight:self.view.layer.cornerRadius topRight:self.view.layer.cornerRadius];
+        settings.cornerRadiusConfiguration = [[PrivClass(BSCornerRadiusConfiguration) alloc] initWithTopLeft:strongSelf.view.layer.cornerRadius bottomLeft:strongSelf.view.layer.cornerRadius bottomRight:strongSelf.view.layer.cornerRadius topRight:strongSelf.view.layer.cornerRadius];
         settings.displayConfiguration = UIScreen.mainScreen.displayConfiguration;
         settings.foreground = YES;
-        //settings.interruptionPolicy = 2; // reconnect
         settings.level = 1;
-        settings.persistenceIdentifier = self.containerID;
+        settings.persistenceIdentifier = strongSelf.containerID;
         settings.statusBarDisabled = NO;
-        //settings.previewMaximumSize =
-        //settings.deviceOrientationEventsEnabled = YES;
-        if(!self.usesHostingControllerAPI) {
-            settings.safeAreaInsetsPortrait = self.view.safeAreaInsets;
+        if (!strongSelf.usesHostingControllerAPI) {
+            settings.safeAreaInsetsPortrait = strongSelf.view.safeAreaInsets;
         }
     };
+    UIInterfaceOrientation initialOrientation = self.view.window.windowScene.interfaceOrientation;
+    if (initialOrientation == UIInterfaceOrientationUnknown) {
+        initialOrientation = UIInterfaceOrientationPortrait;
+    }
     void (^updateSceneClientSettings)(id) = ^void(UIMutableApplicationSceneClientSettings *clientSettings) {
-        clientSettings.interfaceOrientation = UIInterfaceOrientationPortrait;
+        clientSettings.interfaceOrientation = initialOrientation;
         clientSettings.statusBarStyle = 0;
     };
 
     if (@available(iOS 18.0, *)) {
-        // Use new API for iOS 18+. While some of these APIs are available since 17.0, we're only interested in fixing event deferring issue
         _UISceneHostingControllerAdvancedConfiguration *config = [[_UISceneHostingControllerAdvancedConfiguration alloc] initWithProcessIdentity:processHandle.identity];
+        if (!config) {
+            [self failSceneSetup:@"no hosting configuration"];
+            return;
+        }
         config.sceneSpecification = specification;
         if (@available(iOS 27.0, *)) {} else {
-            // on 27 manually adding this is not need, also setAdditionalExtensions: doesn't exist for some reason
             config.additionalExtensions = [NSOrderedSet orderedSetWithArray:@[
                 PrivClass(_UISceneHostingEventDeferringExtension),
             ]];
         }
         self.hostingController = [[_UISceneHostingController alloc] initWithAdvancedConfiguration:config];
-        /// !! do NOT use self.hostingController.sceneView here as it breaks keyboard focus on iOS 26 below. I have no idea why this happens even though both return the same object. Maybe sceneView didn't initialize its ViewController properly?
+        if (!self.hostingController) {
+            [self failSceneSetup:@"no hosting controller"];
+            return;
+        }
+        /// !! do NOT use self.hostingController.sceneView here as it breaks keyboard focus on iOS 26 below.
         self.contentView = self.hostingController.sceneViewController.view;
+        if (!self.contentView) {
+            [self failSceneSetup:@"no hosting content view"];
+            return;
+        }
         self.contentView.clipsToBounds = NO;
-        // _scenePresenter was a property in 26, but made only ivar in 27
         self.presenter = [self.contentView valueForKey:@"_scenePresenter"];
         self.sceneID = self.presenter.identifier;
         FBScene *scene = self.presenter.scene;
+        if (!self.presenter || !scene) {
+            [self failSceneSetup:@"no presenter/scene"];
+            return;
+        }
         [scene configureParameters:^(FBSMutableSceneParameters *parameters) {
             [parameters updateSettingsWithBlock:updateSceneSettings];
             [parameters updateClientSettingsWithBlock:updateSceneClientSettings];
         }];
-        
-        /// Fix keyboard focus by setting up event deferring extension. Previously we worked around it by changing identifier, but that broke other things
+
         _UISceneEventDeferringHostComponent *deferringComponent = self.hostingController._eventDeferringComponent;
-        NSAssert(deferringComponent, @"Unexpectedly nil _UISceneEventDeferringHostComponent");
-        if (@available(iOS 27.0, *)) { // _UIKeyboardArbiterUsesDeferringGraph()
-            /// UIKitCore`__85-[_UIRemoteViewControllerSceneHostingImpl _viewServiceHostSessionDidConnectToClient:]_block_invoke
-            /// iOS 27 requires setting up _UISceneEventDeferringHostComponent for keyboard focus to work
-            
-            /// Replicate these methods since they are made private
-            /// -[_UISceneEventDeferringHostComponent setFirstResponderTrackingSelectionPath:]:
+        if (!deferringComponent) {
+            // Keyboard focus may suffer; crashing the host would be worse.
+            [BoxGuestSceneViewController boxLog:@"nil _UISceneEventDeferringHostComponent, continuing"];
+        } else if (@available(iOS 27.0, *)) {
             [deferringComponent setValue:self forKey:@"_firstResponderTrackingSelectionPath"];
-            // if (!deferringComponent->_flags.clientIsInChain) return;
-            /// -[_UISceneEventDeferringHostComponent becomeFirstResponderIfNecessary]:
-            // if (deferringComponent->_flags.maintainHostFirstResponderWhenClientWantsKeyboard)
-            
             deferringComponent.grantBehavior = 2;
             deferringComponent.selectionRequestBehavior = 2;
         }
-        /// UIKitCore`-[_UISceneHostingController createSceneWithConfiguration:]
-        /// Lower iOS uses _UISceneHostingEventDeferringExtension, no further setup needed
-        
-        // Now it's time to get the initial settings from decorated VC
-        
+
         [self addChildViewController:self.hostingController.sceneViewController];
-        
-        // For new API, let FBSSceneObserver send host scene events instead of NSExtensionContext
+
         NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
         [center removeObserver:self.extension name:UIApplicationDidBecomeActiveNotification object:UIApp];
         [center removeObserver:self.extension name:UIApplicationWillResignActiveNotification object:UIApp];
@@ -197,63 +322,157 @@ void BoxUIKitFixesInit(void);
         definition.identity = [PrivClass(FBSSceneIdentity) identityForIdentifier:self.sceneID];
         definition.clientIdentity = [PrivClass(FBSSceneClientIdentity) identityForProcessIdentity:processHandle.identity];
         definition.specification = specification;
-        
+        if (!definition.identity || !definition.clientIdentity) {
+            [self failSceneSetup:@"no legacy scene definition identity"];
+            return;
+        }
+
         FBSMutableSceneParameters *parameters = [PrivClass(FBSMutableSceneParameters) parametersForSpecification:specification];
+        if (!parameters) {
+            [self failSceneSetup:@"no legacy scene parameters"];
+            return;
+        }
         [parameters updateSettingsWithBlock:updateSceneSettings];
         [parameters updateClientSettingsWithBlock:updateSceneClientSettings];
         FBScene *scene = [[PrivClass(FBSceneManager) sharedInstance] createSceneWithDefinition:definition initialParameters:parameters];
+        if (!scene) {
+            [self failSceneSetup:@"legacy scene creation failed"];
+            return;
+        }
         self.presenter = [scene.uiPresentationManager createPresenterWithIdentifier:self.sceneID];
+        if (!self.presenter) {
+            [self failSceneSetup:@"legacy presenter creation failed"];
+            return;
+        }
         [self.presenter modifyPresentationContext:^(UIMutableScenePresentationContext *context) {
             context.appearanceStyle = 2;
         }];
         [self.presenter activate];
-        
-        self.contentView = [[UIView alloc] init];
-        [self.contentView addSubview:self.presenter.presentationView];
+
+        self.contentView = [[UIView alloc] initWithFrame:self.view.bounds];
+        self.contentView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        UIView *presentationView = self.presenter.presentationView;
+        if (!presentationView) {
+            [self failSceneSetup:@"legacy presentation view missing"];
+            return;
+        }
+        presentationView.frame = self.contentView.bounds;
+        presentationView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [self.contentView addSubview:presentationView];
     }
-    [self.view addSubview:_contentView];
-    
-    
-    __weak typeof(self) weakSelf = self;
-    [self.extension setRequestInterruptionBlock:^(NSUUID *uuid) {
-        [weakSelf appTerminationCleanUp];
-    }];
+    if (!self.contentView) {
+        [self failSceneSetup:@"no content view"];
+        return;
+    }
+    self.contentView.frame = self.view.bounds;
+    [self.view addSubview:self.contentView];
     self.contentView.layer.anchorPoint = CGPointMake(0, 0);
     self.contentView.layer.position = CGPointMake(0, 0);
-    
-    [self.view.window.windowScene _registerSettingsDiffActionArray:@[self] forKey:self.sceneID];
+    self.sceneReady = YES;
+    [self registerSettingsDiffActionIfNeeded];
 }
 
-- (void)terminate {
-    if(self.isAppRunning) {
+- (void)killExtensionProcess {
+    if (!self.extension) return;
+    if (self.identifier) {
+        [self.extension cancelExtensionRequestWithIdentifier:self.identifier];
+    }
+    if (self.pid > 0 && getpgid(self.pid) > 0) {
         [self.extension _kill:SIGTERM];
+        __weak typeof(self) weakSelf = self;
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            [self.extension _kill:SIGKILL];
+            BoxGuestSceneViewController *strongSelf = weakSelf;
+            if (strongSelf && strongSelf.pid > 0 && getpgid(strongSelf.pid) > 0) {
+                [strongSelf.extension _kill:SIGKILL];
+            }
         });
     }
 }
 
+- (void)terminate {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self terminate]; });
+        return;
+    }
+    if (self.terminationRequested) return;
+    self.terminationRequested = YES;
+    // If the pid has not materialized yet, the begin-request completion
+    // sees terminationRequested and kills the process there.
+    [self killExtensionProcess];
+}
+
+#pragma mark - Settings diff action (host scene geometry changes)
+
+- (void)registerSettingsDiffActionIfNeeded {
+    UIWindowScene *scene = self.view.window.windowScene;
+    if (!scene || !self.sceneID || self.registeredDiffScene == scene) return;
+    [self unregisterSettingsDiffAction];
+    [scene _registerSettingsDiffActionArray:@[self] forKey:self.sceneID];
+    self.registeredDiffScene = scene;
+}
+
+- (void)unregisterSettingsDiffAction {
+    if (self.registeredDiffScene && self.sceneID) {
+        [self.registeredDiffScene _unregisterSettingsDiffActionArrayForKey:self.sceneID];
+    }
+    self.registeredDiffScene = nil;
+}
+
+- (void)_performActionsForUIScene:(UIScene *)scene
+             withUpdatedFBSScene:(id)fbsScene
+                    settingsDiff:(FBSSceneSettingsDiff *)diff
+                    fromSettings:(id)settings
+               transitionContext:(id)context
+             lifecycleActionType:(uint32_t)actionType {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self updateFrameWithSettingsBlock:nil];
+    });
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
+    [self registerSettingsDiffActionIfNeeded];
+}
+
+- (void)viewDidDisappear:(BOOL)animated {
+    [super viewDidDisappear:animated];
+    if (!self.presentingViewController) {
+        [self unregisterSettingsDiffAction];
+    }
+}
 
 - (void)viewWillLayoutSubviews {
+    [super viewWillLayoutSubviews];
+    if (!self.usesHostingControllerAPI && self.contentView) {
+        // Legacy path: keep the container and presentation views glued
+        // to the host bounds; nothing else sizes them.
+        self.contentView.frame = self.view.bounds;
+        self.presenter.presentationView.frame = self.contentView.bounds;
+    }
     [self updateFrameWithSettingsBlock:nil];
 }
+
 - (void)updateFrameWithSettingsBlock:(void (^)(UIMutableApplicationSceneSettings *settings))block {
+    if (!self.presenter) return;
     __block int currentDebounceToken = ++_resizeDebounceToken;
     dispatch_block_t queueBlock = ^{
-        if(currentDebounceToken != self.resizeDebounceToken) {
+        if (currentDebounceToken != self.resizeDebounceToken) {
             return;
         }
         [self updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
             settings.deviceOrientation = UIDevice.currentDevice.orientation;
             settings.interfaceOrientation = self.view.window.windowScene.interfaceOrientation;
             CGRect frame = self.view.frame;
-            if(UIInterfaceOrientationIsLandscape(settings.interfaceOrientation)) {
+            if (UIInterfaceOrientationIsLandscape(settings.interfaceOrientation)) {
                 CGSize size = frame.size;
                 frame.size.width = size.height;
                 frame.size.height = size.width;
             }
             settings.frame = frame;
-            if(block) {
+            if (!self.usesHostingControllerAPI) {
+                settings.safeAreaInsetsPortrait = self.view.safeAreaInsets;
+            }
+            if (block) {
                 block(settings);
             }
         }];
@@ -261,84 +480,146 @@ void BoxUIKitFixesInit(void);
     dispatch_time_t delay = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC));
     dispatch_after(delay, dispatch_get_main_queue(), queueBlock);
 }
-- (void)updateSettingsWithBlock:(void(^)(UIMutableApplicationSceneSettings *settings))updateSettingsBlock {
 
-    if(!_hostingController && self.contentView) {
-        // Legacy path
+- (void)updateSettingsWithBlock:(void (^)(UIMutableApplicationSceneSettings *settings))updateSettingsBlock {
+    if (!self.presenter || !self.presenter.scene) return;
+    if (!self.hostingController && self.contentView) {
         [self.presenter.scene updateSettingsWithBlock:updateSettingsBlock];
         return;
     }
-    
-    /// iOS 18.0 path, most are automatically handled by setting values to _UISceneHostingViewController
-    /// This is also reachable on legacy path when contentView is nil during early setup
     UIMutableApplicationSceneSettings *tempSettings = [self.presenter.scene.settings mutableCopy];
-    if(!tempSettings) {
+    if (!tempSettings) {
         tempSettings = [UIMutableApplicationSceneSettings new];
     }
     updateSettingsBlock(tempSettings);
     CGRect frame = tempSettings.frame;
-    if(UIInterfaceOrientationIsLandscape(tempSettings.interfaceOrientation)) {
+    if (UIInterfaceOrientationIsLandscape(tempSettings.interfaceOrientation)) {
         frame = CGRectMake(frame.origin.x, frame.origin.y, frame.size.height, frame.size.width);
     }
-    
     if (self.contentView) {
-        BOOL isiOS26 = NO;
-        if(@available(iOS 19.0, *)) { if(@available(iOS 27.0, *)) {} else isiOS26 = YES; }
-        // Discard position
         frame.origin = CGPointZero;
         self.contentView.frame = frame;
     } else {
-        // This method can be called while contentView is nil to set up initial frame
         self.view.frame = frame;
     }
 }
 
-- (BOOL)isAppRunning {
+- (BOOL)isProcessAlive {
     return _pid > 0 && getpgid(_pid) > 0;
 }
 
-- (void)appTerminationCleanUp {
-    if(_isAppTerminationCleanUpCalled) {
+- (BOOL)isAppRunning {
+    if (_extensionExited || _pid <= 0) return NO;
+    if (getpgid(_pid) <= 0) return NO;
+    // Bind the pid to this extension request so a recycled pid cannot
+    // make a dead guest look alive.
+    if (_identifier && _extension) {
+        return [_extension pidForRequestIdentifier:_identifier] == _pid;
+    }
+    return YES;
+}
+
+- (void)invalidateSceneResources {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self invalidateSceneResources]; });
         return;
     }
-    _isAppTerminationCleanUpCalled = true;
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if(self.sceneID) {
-            [[PrivClass(FBSceneManager) sharedInstance] destroyScene:self.sceneID withTransitionContext:nil];
-        }
-        if(self.usesHostingControllerAPI) {
-            if(@available(iOS 17.0, *)) {
-                [self.hostingController invalidate];
-                [self.hostingController.sceneViewController removeFromParentViewController];
-                self.hostingController = nil;
+    if (_sceneResourcesInvalidated) return;
+    _sceneResourcesInvalidated = YES;
+    _sceneReady = NO;
+    [self unregisterSettingsDiffAction];
+    if (self.sceneID) {
+        [[PrivClass(FBSceneManager) sharedInstance] destroyScene:self.sceneID withTransitionContext:nil];
+    }
+    if (self.hostingController) {
+        if (@available(iOS 17.0, *)) {
+            // Break the possible deferring-component retain cycle
+            // (hosting controller -> component -> this controller).
+            _UISceneEventDeferringHostComponent *deferringComponent =
+                self.hostingController._eventDeferringComponent;
+            if (deferringComponent) {
+                @try {
+                    [deferringComponent setValue:nil forKey:@"_firstResponderTrackingSelectionPath"];
+                } @catch (__unused NSException *exception) {
+                }
             }
-        } else if(self.presenter){
-            [self.presenter deactivate];
-            [self.presenter invalidate];
+            [self.hostingController invalidate];
+            [self.hostingController.sceneViewController removeFromParentViewController];
+            self.hostingController = nil;
         }
-        self.presenter = nil;
-        
-        [self.delegate boxGuestSceneVCAppDidExit:self];
-        
+    } else if (self.presenter) {
+        [self.presenter deactivate];
+        [self.presenter invalidate];
+    }
+    self.presenter = nil;
+    [self.contentView removeFromSuperview];
+    self.contentView = nil;
+}
+
+- (void)appTerminationCleanUp {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self appTerminationCleanUp]; });
+        return;
+    }
+    if (_isAppTerminationCleanUpCalled) return;
+    _isAppTerminationCleanUpCalled = YES;
+    [self invalidateSceneResources];
+    [self.delegate boxGuestSceneVCAppDidExit:self];
+}
+
+- (void)dealloc {
+    [BoxGuestSceneViewController boxLog:[NSString stringWithFormat:@"guest scene vc dealloc container=%@", _containerID]];
+    // Capture the resources, not self: dealloc must not resurrect the
+    // controller through a retained block.
+    NSString *sceneID = _sceneID;
+    _UIScenePresenter *presenter = _presenter;
+    _UISceneHostingController *hostingController = nil;
+    if (@available(iOS 17.0, *)) {
+        hostingController = _hostingController;
+    }
+    UIWindowScene *diffScene = _registeredDiffScene;
+    BOOL alreadyInvalidated = _sceneResourcesInvalidated;
+    if (alreadyInvalidated) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (diffScene && sceneID) {
+            [diffScene _unregisterSettingsDiffActionArrayForKey:sceneID];
+        }
+        if (sceneID) {
+            [[PrivClass(FBSceneManager) sharedInstance] destroyScene:sceneID withTransitionContext:nil];
+        }
+        if (hostingController) {
+            if (@available(iOS 17.0, *)) {
+                _UISceneEventDeferringHostComponent *deferringComponent =
+                    hostingController._eventDeferringComponent;
+                if (deferringComponent) {
+                    @try {
+                        [deferringComponent setValue:nil forKey:@"_firstResponderTrackingSelectionPath"];
+                    } @catch (__unused NSException *exception) {
+                    }
+                }
+                [hostingController invalidate];
+                [hostingController.sceneViewController removeFromParentViewController];
+            }
+        } else if (presenter) {
+            [presenter deactivate];
+            [presenter invalidate];
+        }
     });
 }
 
-
-
 - (void)openURLScheme:(NSString *)urlString {
+    NSURL *url = urlString ? [NSURL URLWithString:urlString] : nil;
+    if (!url || !self.presenter.scene) return;
     [self.presenter.scene updateSettingsWithTransitionBlock:^(id settings) {
         UIApplicationSceneTransitionContext *context = [UIApplicationSceneTransitionContext new];
-        NSURL *url = [NSURL URLWithString:urlString];
         context.payload = @{UIApplicationLaunchOptionsURLKey: urlString};
         context.actions = [NSSet setWithObject:[[UIOpenURLAction alloc] initWithURL:url]];
         return context;
     }];
 }
 
-
 - (BOOL)usesHostingControllerAPI {
     return _hostingController != nil;
 }
 
 @end
- 

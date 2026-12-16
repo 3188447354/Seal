@@ -6,67 +6,91 @@ import UniformTypeIdentifiers
 struct BoxLibraryHomeView: View {
     @State private var library = BoxImportLibrary.live()
     @StateObject private var runtime = BoxRuntime()
+    @ObservedObject private var multitask = BoxMultitaskManager.shared
+    @Environment(\.scenePhase) private var scenePhase
     @State private var launchTask: Task<Void, Never>?
     @State private var records: [BoxImportedApp] = []
+    @State private var damagedAppIDs: [UUID] = []
+    @State private var legacyDirectoryNames: [String] = []
+    @State private var legacyPromptDismissed = false
     @State private var containerSnapshots: [UUID: BoxContainerPresentation] = [:]
     @State private var containerWork = false
     @State private var showingPicker = false
     @State private var progress: String?
-    @State private var notice: String?
+    @State private var noticeQueue: [String] = []
     @State private var isLoading = true
     @State private var showingLog = false
+    @State private var pendingLaunch: BoxLaunchURLRequest?
 
     private var busy: Bool { progress != nil || launchTask != nil || containerWork }
+    private var runningContainerIDs: Set<UUID> { multitask.runningContainerIDs }
+
+    private func enqueueNotice(_ text: String) {
+        if noticeQueue.last != text {
+            noticeQueue.append(text)
+        }
+    }
+
+    private func isRunning(_ appID: UUID) -> Bool {
+        guard let snapshot = containerSnapshots[appID] else { return false }
+        return snapshot.containers.contains { runningContainerIDs.contains($0.id) }
+    }
+
+    private var rowModels: [BoxAppRowModel] {
+        let healthy = records.map { record in
+            BoxAppRowModel(
+                id: record.id, name: record.name, version: record.version,
+                bundleIdentifier: record.bundleIdentifier, iconData: record.iconData,
+                packageSize: record.size, usesCustomIcon: nil,
+                containerPresentation: containerSnapshots[record.id],
+                isRunning: isRunning(record.id)
+            )
+        }
+        let damaged = damagedAppIDs.map { id in
+            BoxAppRowModel(
+                id: id, name: "损坏的应用记录", version: "—",
+                bundleIdentifier: id.uuidString, isDamaged: true)
+        }
+        return healthy + damaged
+    }
 
     var body: some View {
         BoxHomeView(
-            apps: records.map { record in
-                BoxAppRowModel(
-                    id: record.id, name: record.name, version: record.version,
-                    bundleIdentifier: record.bundleIdentifier, iconData: record.iconData,
-                    packageSize: record.size, usesCustomIcon: false,
-                    containerPresentation: containerSnapshots[record.id]
-                )
-            },
+            apps: rowModels,
             onImport: {
                 guard !isLoading, !busy else { return }
                 showingPicker = true
             },
-            onLaunch: { app in
-                guard !isLoading, !busy else { return }
-                launchTask = Task {
-                    defer { launchTask = nil }
-                    do {
-                        guard let executable = Bundle.main.executableURL else {
-                            throw BoxSigningError.hostIdentityUnavailable
-                        }
-                        try await runtime.launch(appID: app.id, library: library,
-                                                 hostBundle: Bundle.main.bundleURL,
-                                                 hostExecutable: executable)
-                    } catch is CancellationError {
-                        notice = "已取消启动准备，原始 IPA 和容器数据已保留。"
-                    } catch { notice = message(for: error) }
-                }
-            },
+            onLaunch: { app in launch(app: app, openURL: nil) },
             onAppAction: { app, action in
-                guard !isLoading, !busy else { return }
+                guard !isLoading else { return }
                 switch action {
                 case .closeGuest:
                     BoxMultitaskManager.shared.close(appID: app.id)
-                    notice = "客应用已关闭，数据保留。"
+                    enqueueNotice("客应用已关闭，数据保留。")
+                    Task { await refreshLibrary() }
                 case .remove:
+                    guard !busy else {
+                        enqueueNotice("正在处理其他操作，请等它完成后再移除应用。")
+                        return
+                    }
+                    if isRunning(app.id) {
+                        enqueueNotice("客应用正在运行。请先关闭客应用，再移除应用。")
+                        return
+                    }
                     containerWork = true
                     Task {
                         defer { containerWork = false }
                         do {
                             try await library.deleteApp(app.id)
                             records.removeAll { $0.id == app.id }
+                            damagedAppIDs.removeAll { $0 == app.id }
                             containerSnapshots[app.id] = nil
                             await refreshLibrary()
-                        } catch { notice = message(for: error) }
+                        } catch { enqueueNotice(message(for: error)) }
                     }
                 default:
-                    notice = "「\(action.rawValue)」尚未接入，未修改应用数据。"
+                    enqueueNotice("「\(action.rawValue)」尚未接入，未修改应用数据。")
                 }
             },
             onContainerAction: { app, action, name, backup in
@@ -74,17 +98,32 @@ struct BoxLibraryHomeView: View {
                 containerWork = true
                 defer { containerWork = false }
                 do {
-                    let result = try await library.performContainerAction(appID: app.id, action: action, name: name, backup: backup)
+                    let result = try await library.performContainerAction(
+                        appID: app.id, action: action, name: name, backup: backup,
+                        runningContainerIDs: runningContainerIDs)
                     containerSnapshots[app.id] = result.presentation
+                    if let notice = result.notice { enqueueNotice(notice) }
                     return result
                 } catch {
-                    if let updated = try? await library.containerPresentation(app.id) {
+                    if let updated = try? await library.containerPresentation(
+                        app.id, runningContainerIDs: runningContainerIDs) {
                         containerSnapshots[app.id] = updated
                     }
                     throw error
                 }
             },
-            onShowLog: { showingLog = true }
+            onShowLog: { showingLog = true },
+            onAppManage: { app in
+                // Fresh snapshot when the drawer opens: sizes, active
+                // container and running state must not be stale.
+                guard !app.isDamaged else { return }
+                Task {
+                    if let updated = try? await library.containerPresentation(
+                        app.id, runningContainerIDs: runningContainerIDs) {
+                        containerSnapshots[app.id] = updated
+                    }
+                }
+            }
         )
         .allowsHitTesting(!busy)
         .background {
@@ -100,13 +139,14 @@ struct BoxLibraryHomeView: View {
                     progress = "正在导入 0/\(urls.count)"
                     Task { await importFiles(urls) }
                 case .failure(let error):
-                    notice = "无法读取选中的 IPA：\(error.localizedDescription)"
+                    enqueueNotice("无法读取选中的 IPA：\(error.localizedDescription)")
                 case nil: break
                 }
             }
         }
         .overlay {
-            if let label = runtime.phase.progressTitle ?? progress ?? (launchTask != nil ? "正在处理启动请求" : nil) {
+            if let label = runtime.phase.progressTitle ?? progress
+                ?? (launchTask != nil ? "正在处理启动请求" : nil) {
                 VStack(spacing: 16) {
                     ProgressView(label)
                         .accessibilityIdentifier(launchTask == nil ? "box-import-progress" : "box-launch-progress")
@@ -121,37 +161,194 @@ struct BoxLibraryHomeView: View {
         }
         .task {
             defer { isLoading = false }
-            // Surface a failed classic-mode guest launch instead of silently
-            // landing back on the list (box.error was written but never read).
-            if let launchError = BoxConsumeLaunchError() {
-                BoxLog.write("previous guest launch error: \(launchError)")
-                notice = "客应用启动失败：" + launchError
-            }
+            consumeLaunchError()
             await refreshLibrary()
+            if let request = BoxLaunchRequestInbox.consume() {
+                pendingLaunch = request
+            }
+            await consumePendingLaunch()
+        }
+        .onReceive(NotificationCenter.default.publisher(
+            for: BoxLaunchRequestInbox.notification)) { _ in
+            if let request = BoxLaunchRequestInbox.consume() {
+                pendingLaunch = request
+                Task { await consumePendingLaunch() }
+            }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active, !isLoading else { return }
+            consumeLaunchError()
+            Task {
+                await refreshLibrary()
+                await consumePendingLaunch()
+            }
+        }
+        .onChange(of: busy) { _, isBusy in
+            if !isBusy {
+                Task { await consumePendingLaunch() }
+            }
         }
         .sheet(isPresented: $showingLog) {
             BoxLogView()
         }
         .alert("Box", isPresented: Binding(
-            get: { notice != nil },
-            set: { if !$0 { notice = nil } }
+            get: { !noticeQueue.isEmpty },
+            set: { if !$0, !noticeQueue.isEmpty { noticeQueue.removeFirst() } }
         )) {
-            Button("知道了", role: .cancel) { notice = nil }
+            Button("知道了", role: .cancel) {
+                if !noticeQueue.isEmpty { noticeQueue.removeFirst() }
+            }
         } message: {
-            Text(notice ?? "")
+            Text(noticeQueue.first ?? "")
         }
+        .confirmationDialog(
+            "检测到旧版 Box 数据",
+            isPresented: Binding(
+                get: { !legacyDirectoryNames.isEmpty && !legacyPromptDismissed && noticeQueue.isEmpty },
+                set: { if !$0 { legacyPromptDismissed = true } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("迁移同格式应用") {
+                legacyPromptDismissed = true
+                Task {
+                    do {
+                        let count = try await library.migrateLegacyApps()
+                        enqueueNotice(count > 0
+                            ? "已迁移 \(count) 个旧版 Box 应用，旧数据仍保留未删除。"
+                            : "旧版 Box 数据格式与当前版本不兼容，已保留未删除，未迁移任何应用。")
+                        await refreshLibrary()
+                    } catch { enqueueNotice(message(for: error)) }
+                }
+            }
+            Button("保留不动", role: .cancel) { legacyPromptDismissed = true }
+        } message: {
+            Text("在 Seal/\(legacyDirectoryNames.joined(separator: "、")) 发现旧版 Box 数据。"
+                 + "当前版本不会自动删除或改动它；可把同格式的应用复制迁移到当前 Box，旧数据仍保留。")
+        }
+    }
+
+    /// Surface a failed guest launch instead of silently landing back on
+    /// the list. Consumed on appear and on every return to foreground, so
+    /// a multitask/classic failure is reported when the user comes back,
+    /// not at some later visit. Notices queue instead of overwriting.
+    private func consumeLaunchError() {
+        // boxPendingLaunchURL is diagnostic only (the payload URL is the
+        // delivery channel); log and clear it so a stale value from a
+        // failed return cannot be mistaken for a pending request.
+        if let pending = UserDefaults.standard.string(forKey: "boxPendingLaunchURL") {
+            BoxLog.write("pending launch URL diagnostic: \(pending)")
+            UserDefaults.standard.removeObject(forKey: "boxPendingLaunchURL")
+        }
+        if let launchError = BoxConsumeLaunchError() {
+            BoxLog.write("previous guest launch error: \(launchError)")
+            enqueueNotice("客应用启动失败：" + launchError)
+        }
+    }
+
+    private func launch(app: BoxAppRowModel, openURL: String?) {
+        guard !isLoading, !busy else {
+            if pendingLaunch == nil {
+                pendingLaunch = BoxLaunchURLRequest(
+                    appID: app.id, containerID: nil, openURL: openURL)
+            }
+            return
+        }
+        if app.isDamaged {
+            enqueueNotice("该应用记录已损坏，无法启动。可在应用操作中删除该记录，其他应用不受影响。")
+            return
+        }
+        // Already running: switch back to the live guest instead of
+        // re-preparing/re-signing underneath it.
+        if openURL == nil, isRunning(app.id),
+           let activeID = containerSnapshots[app.id]?.activeContainerID,
+           runningContainerIDs.contains(activeID) {
+            Task {
+                let presented = await BoxMultitaskManager.shared.launch(
+                    appID: app.id, containerID: activeID)
+                if presented != .started {
+                    enqueueNotice("客应用正在运行但未能切回。请关闭客应用后重新启动。")
+                }
+            }
+            return
+        }
+        launchTask = Task {
+            defer { launchTask = nil }
+            do {
+                guard let executable = Bundle.main.executableURL else {
+                    throw BoxSigningError.hostIdentityUnavailable
+                }
+                try await runtime.launch(appID: app.id, library: library,
+                                         hostBundle: Bundle.main.bundleURL,
+                                         hostExecutable: executable,
+                                         openURL: openURL)
+                await refreshLibrary()
+            } catch is CancellationError {
+                enqueueNotice("已取消启动准备，原始 IPA 和容器数据已保留。")
+            } catch { enqueueNotice(message(for: error)) }
+        }
+    }
+
+    @MainActor
+    private func consumePendingLaunch() async {
+        guard let request = pendingLaunch, !isLoading, !busy else { return }
+        guard let appID = request.appID else {
+            pendingLaunch = nil
+            return
+        }
+        guard let record = records.first(where: { $0.id == appID }) else {
+            pendingLaunch = nil
+            enqueueNotice("启动请求指向的应用不在 Box 中，未启动任何应用。")
+            return
+        }
+        pendingLaunch = nil
+        if let containerID = request.containerID,
+           containerSnapshots[appID]?.activeContainerID != containerID {
+            if isRunning(appID) {
+                enqueueNotice("客应用正在运行，无法切换容器。请先关闭客应用。")
+                return
+            }
+            do {
+                let result = try await library.performContainerAction(
+                    appID: appID, action: .select(containerID),
+                    runningContainerIDs: runningContainerIDs)
+                containerSnapshots[appID] = result.presentation
+            } catch {
+                enqueueNotice("无法切换到启动请求指定的容器：" + message(for: error))
+                return
+            }
+        }
+        let app = rowModels.first { $0.id == record.id }
+            ?? BoxAppRowModel(id: record.id, name: record.name, version: record.version,
+                              bundleIdentifier: record.bundleIdentifier)
+        launch(app: app, openURL: request.openURL)
     }
 
     @MainActor
     private func refreshLibrary() async {
         do {
-            records = try await library.list()
-            var snapshots: [UUID: BoxContainerPresentation] = [:]
+            let listing = try await library.listing()
+            records = listing.apps
+            damagedAppIDs = listing.damagedAppIDs
+            legacyDirectoryNames = listing.legacyDirectoryNames
+            // Per-app tolerance: one failing snapshot keeps its previous
+            // value instead of discarding every other app's update.
+            var snapshots = containerSnapshots
+            var firstError: Error?
             for record in records {
-                snapshots[record.id] = try await library.containerPresentation(record.id)
+                do {
+                    snapshots[record.id] = try await library.containerPresentation(
+                        record.id, runningContainerIDs: runningContainerIDs)
+                } catch {
+                    if firstError == nil { firstError = error }
+                }
             }
-            containerSnapshots = snapshots
-        } catch { notice = message(for: error) }
+            let liveIDs = Set(records.map(\.id))
+            containerSnapshots = snapshots.filter { liveIDs.contains($0.key) }
+            if let firstError {
+                enqueueNotice(message(for: firstError))
+            }
+        } catch { enqueueNotice(message(for: error)) }
     }
 
     @MainActor
@@ -167,9 +364,17 @@ struct BoxLibraryHomeView: View {
             progress = "正在导入 \(index + 1)/\(urls.count)"
             do {
                 let record = try await library.importIPA(url)
+                // An upgrade returns the existing app's ID: replace the
+                // row instead of duplicating it.
+                records.removeAll { $0.id == record.id }
                 records.insert(record, at: 0)
                 imported += 1
-                containerSnapshots[record.id] = try await library.containerPresentation(record.id)
+                // A snapshot failure after a successful import must not
+                // turn the import itself into a reported failure.
+                if let snapshot = try? await library.containerPresentation(
+                    record.id, runningContainerIDs: runningContainerIDs) {
+                    containerSnapshots[record.id] = snapshot
+                }
                 if !record.warnings.isEmpty {
                     warnings.append(record.name + "：" + record.warnings.joined(separator: "；"))
                 }
@@ -178,8 +383,10 @@ struct BoxLibraryHomeView: View {
             }
         }
         if !failures.isEmpty || !warnings.isEmpty {
-            notice = (["已导入 \(imported)/\(urls.count) 个应用。"] + failures + warnings).joined(separator: "\n")
+            enqueueNotice((["已导入 \(imported)/\(urls.count) 个应用。"] + failures + warnings)
+                .joined(separator: "\n"))
         }
+        await refreshLibrary()
     }
 
     private func message(for error: Error) -> String {
@@ -195,6 +402,8 @@ struct BoxLibraryHomeView: View {
 struct BoxLogView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var text = BoxLog.read()
+    @State private var confirmsClear = false
+    @State private var exportURL = BoxLog.exportURL()
 
     var body: some View {
         NavigationStack {
@@ -209,20 +418,37 @@ struct BoxLogView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("清空") {
-                        BoxLog.clear()
-                        text = BoxLog.read()
+                    HStack {
+                        Button("刷新") { refresh() }
+                        Button("清空", role: .destructive) { confirmsClear = true }
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     HStack {
-                        ShareLink(item: BoxLog.fileURL) {
+                        ShareLink(item: exportURL) {
                             Image(systemName: "square.and.arrow.up")
                         }
+                        .accessibilityIdentifier("box-log-share")
                         Button("完成") { dismiss() }
                     }
                 }
             }
+            .onAppear { refresh() }
+            .confirmationDialog("清空 Box 日志？", isPresented: $confirmsClear,
+                                titleVisibility: .visible) {
+                Button("清空", role: .destructive) {
+                    BoxLog.clear()
+                    refresh()
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("清空后无法恢复。分享导出的是脱敏副本。")
+            }
         }
+    }
+
+    private func refresh() {
+        text = BoxLog.read()
+        exportURL = BoxLog.exportURL()
     }
 }

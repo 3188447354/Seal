@@ -25,8 +25,12 @@ static const CGFloat BoxHomeButtonSize = 56.0;
 static const CGFloat BoxHomeButtonMargin = 16.0;
 
 @interface BoxHomeButtonInstaller : NSObject
+@property(nonatomic, strong) UIButton *button;
+@property(nonatomic, weak) UIWindow *buttonWindow;
+@property(nonatomic, strong) NSTimer *keepFrontTimer;
 + (instancetype)sharedInstaller;
 - (void)installIfNeeded;
+- (void)startKeepFrontTimer;
 @end
 
 @implementation BoxHomeButtonInstaller
@@ -57,41 +61,78 @@ static const CGFloat BoxHomeButtonMargin = 16.0;
 }
 
 - (void)positionButton:(UIButton *)button inWindow:(UIWindow *)window {
-    CGFloat bottomInset = MAX(window.safeAreaInsets.bottom, BoxHomeButtonMargin);
-    button.frame = CGRectMake(BoxHomeButtonMargin,
-                              CGRectGetHeight(window.bounds) - bottomInset - BoxHomeButtonSize,
-                              BoxHomeButtonSize,
-                              BoxHomeButtonSize);
+    UIEdgeInsets safe = window.safeAreaInsets;
+    CGFloat x = MAX(safe.left, BoxHomeButtonMargin);
+    CGFloat bottomInset = MAX(safe.bottom, BoxHomeButtonMargin);
+    CGFloat y = CGRectGetHeight(window.bounds) - bottomInset - BoxHomeButtonSize;
+    // Clamp inside the window for split-view / resized bounds.
+    x = MIN(x, MAX(0, CGRectGetWidth(window.bounds) - BoxHomeButtonSize));
+    y = MAX(0, MIN(y, MAX(0, CGRectGetHeight(window.bounds) - BoxHomeButtonSize)));
+    button.frame = CGRectMake(x, y, BoxHomeButtonSize, BoxHomeButtonSize);
+}
+
+- (UIButton *)makeButton {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeCustom];
+    button.tag = BoxHomeButtonTag;
+    button.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.45];
+    button.layer.cornerRadius = BoxHomeButtonSize / 2.0;
+    button.layer.masksToBounds = YES;
+    button.accessibilityLabel = @"返回 Seal";
+    UIImageSymbolConfiguration *configuration =
+        [UIImageSymbolConfiguration configurationWithPointSize:24 weight:UIImageSymbolWeightSemibold];
+    UIImage *image = [UIImage systemImageNamed:@"house.fill" withConfiguration:configuration];
+    [button setImage:[image imageWithTintColor:UIColor.whiteColor
+                                 renderingMode:UIImageRenderingModeAlwaysOriginal]
+            forState:UIControlStateNormal];
+    [button addTarget:self
+               action:@selector(homeButtonTapped)
+     forControlEvents:UIControlEventTouchUpInside];
+    button.autoresizingMask = UIViewAutoresizingFlexibleTopMargin |
+                              UIViewAutoresizingFlexibleRightMargin;
+    return button;
 }
 
 - (void)installIfNeeded {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self installIfNeeded]; });
+        return;
+    }
     UIWindow *window = [self targetWindow];
     if (!window) return;
 
-    UIButton *button = (UIButton *)[window viewWithTag:BoxHomeButtonTag];
-    if (!button) {
-        button = [UIButton buttonWithType:UIButtonTypeCustom];
-        button.tag = BoxHomeButtonTag;
-        button.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.45];
-        button.layer.cornerRadius = BoxHomeButtonSize / 2.0;
-        button.layer.masksToBounds = YES;
-        button.accessibilityLabel = @"返回 Seal";
-        UIImageSymbolConfiguration *configuration =
-            [UIImageSymbolConfiguration configurationWithPointSize:24 weight:UIImageSymbolWeightSemibold];
-        UIImage *image = [UIImage systemImageNamed:@"house.fill" withConfiguration:configuration];
-        [button setImage:[image imageWithTintColor:UIColor.whiteColor
-                                     renderingMode:UIImageRenderingModeAlwaysOriginal]
-                forState:UIControlStateNormal];
-        [button addTarget:self
-                   action:@selector(homeButtonTapped)
-         forControlEvents:UIControlEventTouchUpInside];
-        // Pin to the bottom-left across rotation/resizing.
-        button.autoresizingMask = UIViewAutoresizingFlexibleTopMargin |
-                                  UIViewAutoresizingFlexibleRightMargin;
-        [window addSubview:button];
+    // The button is held strongly by the installer and identified by
+    // identity, never by tag: a guest view reusing the tag must not be
+    // hijacked, and the real button must survive window switches.
+    if (!self.button) {
+        self.button = [self makeButton];
     }
+    UIButton *button = self.button;
+    if (button.superview != window) {
+        [button removeFromSuperview];
+        [window addSubview:button];
+        self.buttonWindow = window;
+    }
+    // Restore anything the guest may have changed on it.
+    button.hidden = NO;
+    button.alpha = 1.0;
+    button.userInteractionEnabled = YES;
     [self positionButton:button inWindow:window];
     [window bringSubviewToFront:button];
+}
+
+- (void)startKeepFrontTimer {
+    if (self.keepFrontTimer) return;
+    // Fullscreen modals and the keyboard cover the button without any
+    // public notification reaching us; a slow periodic re-front (plus
+    // reposition for rotation/resize/safe-area changes) guarantees the
+    // return path comes back. 1s is far below perceptible cost.
+    self.keepFrontTimer = [NSTimer timerWithTimeInterval:1.0
+                                                  target:self
+                                                selector:@selector(installIfNeeded)
+                                                userInfo:nil
+                                                 repeats:YES];
+    [NSRunLoop.mainRunLoop addTimer:self.keepFrontTimer
+                            forMode:NSRunLoopCommonModes];
 }
 
 - (void)homeButtonTapped {
@@ -107,9 +148,6 @@ static const CGFloat BoxHomeButtonMargin = 16.0;
 }
 
 - (void)orientationNotification:(NSNotification *)notification {
-    // Re-pin after rotation so the safe-area offset stays correct; the
-    // autoresizing mask already keeps the button at the bottom-left
-    // during the rotation itself.
     dispatch_async(dispatch_get_main_queue(), ^{
         [self installIfNeeded];
     });
@@ -139,6 +177,15 @@ static void BoxHomeButtonInit(void) {
                    selector:@selector(windowNotification:)
                        name:UIApplicationDidBecomeActiveNotification
                      object:nil];
+        [center addObserver:installer
+                   selector:@selector(windowNotification:)
+                       name:UIKeyboardDidShowNotification
+                     object:nil];
+        [center addObserver:installer
+                   selector:@selector(windowNotification:)
+                       name:UIKeyboardDidHideNotification
+                     object:nil];
         [installer installIfNeeded];
+        [installer startKeepFrontTimer];
     });
 }

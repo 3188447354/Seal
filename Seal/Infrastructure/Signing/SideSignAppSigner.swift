@@ -95,6 +95,7 @@ enum SideSignAppSigner {
         useExplicitTargetProfiles: Bool = false,
         additionalAppGroupsByTarget: [String: [String]] = [:],
         additionalKeychainGroupsByTarget: [String: [String]] = [:],
+        increasedMemoryLimitTargets: Set<String> = [],
         onDiagnostic: @escaping @Sendable (String) -> Void = { _ in }
     ) async throws {
         // ① 主描述文件必须存在 —— 上游在 `prepare` 里会抛 `missingProvisioningProfile`，
@@ -141,7 +142,8 @@ enum SideSignAppSigner {
                 mainAppIncreasedMemoryLimit: mainAppIncreasedMemoryLimit,
                 automaticallyEnablesMainMemoryLimit: automaticallyEnablesMainMemoryLimit,
                 additionalAppGroupsByTarget: additionalAppGroupsByTarget,
-                additionalKeychainGroupsByTarget: additionalKeychainGroupsByTarget
+                additionalKeychainGroupsByTarget: additionalKeychainGroupsByTarget,
+                increasedMemoryLimitTargets: increasedMemoryLimitTargets
             )
                 .signApp(
                     at: appURL, provisioningProfiles: provisioningProfiles, progress: nil,

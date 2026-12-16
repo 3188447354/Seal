@@ -23,6 +23,7 @@
 #include "BoxDyldCacheFormat.h"
 #include <ptrauth.h>
 #include <sys/mman.h>
+#include <pthread.h>
 
 #if __arm64__
 #define _COMM_PAGE_START_ADDRESS (0x0000000FFFFFC000ULL)
@@ -239,13 +240,15 @@ void *litehook_find_symbol(const mach_header_u *header, const char *symbolName)
 	uint32_t slide = -1;
 
 	uint32_t off = 0;
-	for (uint32_t i = 0; i < header->ncmds && off < header->sizeofcmds; i++) {
+	if (!header || !symbolName) return NULL;
+	for (uint32_t i = 0; i < header->ncmds && off + sizeof(struct load_command) <= header->sizeofcmds; i++) {
 		struct load_command *lc = (struct load_command *)((uintptr_t)header + sizeof(mach_header_u) + off);
+		if (lc->cmdsize < sizeof(struct load_command) || off + lc->cmdsize > header->sizeofcmds) break;
 
-		if (lc->cmd == LC_SYMTAB) {
+		if (lc->cmd == LC_SYMTAB && lc->cmdsize >= sizeof(struct symtab_command)) {
 			symtabCommand = (struct symtab_command *)lc;
 		}
-		else if (lc->cmd == LC_SEGMENT_U) {
+		else if (lc->cmd == LC_SEGMENT_U && lc->cmdsize >= sizeof(segment_command_u)) {
 			segment_command_u *segCmd = (segment_command_u *)lc;
 			if (slide == -1) {
 				slide = (uintptr_t)header - segCmd->vmaddr;
@@ -262,6 +265,12 @@ void *litehook_find_symbol(const mach_header_u *header, const char *symbolName)
 
 	if (!symtabCommand || !linkeditSegCommand) return NULL;
 
+	if (symtabCommand->symoff < linkeditSegCommand->fileoff ||
+	    symtabCommand->stroff < linkeditSegCommand->fileoff ||
+	    (uint64_t)(symtabCommand->symoff - linkeditSegCommand->fileoff) +
+	        (uint64_t)symtabCommand->nsyms * sizeof(nlist_u) > linkeditSegCommand->vmsize ||
+	    (uint64_t)(symtabCommand->stroff - linkeditSegCommand->fileoff) +
+	        symtabCommand->strsize > linkeditSegCommand->vmsize) return NULL;
 	uint8_t *linkedit = (uint8_t *)((uintptr_t)header + linkeditSegCommand->vmaddr);
 
 	nlist_u *syms = (nlist_u *)(linkedit + (symtabCommand->symoff - linkeditSegCommand->fileoff));
@@ -272,7 +281,7 @@ void *litehook_find_symbol(const mach_header_u *header, const char *symbolName)
 		nlist_u *symEntry = &syms[i];
 
 		uint32_t stroff = symEntry->n_un.n_strx;
-		if (stroff >= strtblSize || off == 0) {
+		if (stroff == 0 || stroff >= strtblSize) {
 			continue;
 		}
 
@@ -299,14 +308,16 @@ void *litehook_find_symbol_file(const mach_header_u *header, const char *symbolN
 
     uint32_t slide = -1;
 
+    if (!header || !symbolName) return NULL;
     uint32_t off = 0;
-    for (uint32_t i = 0; i < header->ncmds && off < header->sizeofcmds; i++) {
+    for (uint32_t i = 0; i < header->ncmds && off + sizeof(struct load_command) <= header->sizeofcmds; i++) {
         struct load_command *lc = (struct load_command *)((uintptr_t)header + sizeof(mach_header_u) + off);
+        if (lc->cmdsize < sizeof(struct load_command) || off + lc->cmdsize > header->sizeofcmds) break;
 
-        if (lc->cmd == LC_SYMTAB) {
+        if (lc->cmd == LC_SYMTAB && lc->cmdsize >= sizeof(struct symtab_command)) {
             symtabCommand = (struct symtab_command *)lc;
         }
-        else if (lc->cmd == LC_SEGMENT_U) {
+        else if (lc->cmd == LC_SEGMENT_U && lc->cmdsize >= sizeof(segment_command_u)) {
             segment_command_u *segCmd = (segment_command_u *)lc;
             if (slide == -1) {
                 slide = (uintptr_t)header - segCmd->vmaddr;
@@ -328,7 +339,7 @@ void *litehook_find_symbol_file(const mach_header_u *header, const char *symbolN
         nlist_u *symEntry = &syms[i];
 
         uint32_t stroff = symEntry->n_un.n_strx;
-        if (stroff >= strtblSize || off == 0) {
+        if (stroff == 0 || stroff >= strtblSize) {
             continue;
         }
 
@@ -354,9 +365,10 @@ void *litehook_find_dsc_symbol(const char *imagePath, const char *symbolName)
 	const char *mainDSCPath = litehook_locate_dsc();
 	if (!strlen(mainDSCPath)) return NULL;
 
+	if (!imagePath || !symbolName) return NULL;
 	char symbolDSCPath[PATH_MAX];
-	strcpy(symbolDSCPath, mainDSCPath);
-	strcat(symbolDSCPath, ".symbols");
+	if (strlcpy(symbolDSCPath, mainDSCPath, sizeof(symbolDSCPath)) >= sizeof(symbolDSCPath) ||
+	    strlcat(symbolDSCPath, ".symbols", sizeof(symbolDSCPath)) >= sizeof(symbolDSCPath)) return NULL;
 
 	void *symbol = NULL;
 
@@ -376,7 +388,9 @@ void *litehook_find_dsc_symbol(const char *imagePath, const char *symbolName)
 
 		char path[PATH_MAX];
 		fseek(mainDSC, imageInfo.pathFileOffset, SEEK_SET);
-		if (fread(path, PATH_MAX, 1, mainDSC) != 1) goto end;
+		size_t pathRead = fread(path, 1, sizeof(path) - 1, mainDSC);
+		if (pathRead == 0) goto end;
+		path[pathRead] = '\0';
 
 		if (!strcmp(path, imagePath)) {
 			imageIndex = i;
@@ -384,7 +398,9 @@ void *litehook_find_dsc_symbol(const char *imagePath, const char *symbolName)
 		}
 	}
 
+	if (imageIndex < 0) goto end;
 	struct dyld_cache_header symbolHeader;
+	if (fseek(symbolDSC, 0, SEEK_SET) != 0) goto end;
 	if (fread(&symbolHeader, sizeof(symbolHeader), 1, symbolDSC) != 1) goto end;
 
 	struct dyld_cache_local_symbols_info symbolInfo;
@@ -414,7 +430,8 @@ void *litehook_find_dsc_symbol(const char *imagePath, const char *symbolName)
 		};
 	}
 
-	if ((entry.nlistStartIndex + entry.nlistCount) > symbolInfo.nlistCount) goto end;
+	if (entry.nlistStartIndex > symbolInfo.nlistCount ||
+	    entry.nlistCount > symbolInfo.nlistCount - entry.nlistStartIndex) goto end;
 
 	for (uint32_t i = entry.nlistStartIndex; i < entry.nlistStartIndex + entry.nlistCount; i++) {
 		struct nlist_64 n;
@@ -423,7 +440,8 @@ void *litehook_find_dsc_symbol(const char *imagePath, const char *symbolName)
 
 		fseek(symbolDSC, symbolHeader.localSymbolsOffset + symbolInfo.stringsOffset + n.n_un.n_strx, SEEK_SET);
 		size_t len = _lth_fstrlen(symbolDSC);
-		char curSymbolName[len+1];
+		if (len > 4096) continue;
+		char curSymbolName[4097];
 		if (fread(curSymbolName, len+1, 1, symbolDSC) != 1) goto end;
 		if (!strcmp(curSymbolName, symbolName)) {
 			symbol = _litehook_sign_if_executable((void *)(litehook_get_dsc_slide() + n.n_value));
@@ -472,12 +490,29 @@ void _litehook_rebind_symbol_in_section(const mach_header_u *targetHeader, secti
 				}
 			}
 #endif
-			litehook_unprotect((vm_address_t)&symbolPointers[i], sizeof(void *));
-			if (auth) { 
+			// Remember the page's original protection so a __DATA_CONST /
+			// __AUTH_CONST GOT page is not left writable after the rebind.
+			vm_address_t region = (vm_address_t)&symbolPointers[i];
+			vm_size_t regionLen = 0;
+			struct vm_region_submap_short_info_64 regionInfo;
+			mach_msg_type_number_t regionInfoCount = VM_REGION_SUBMAP_SHORT_INFO_COUNT_64;
+			natural_t regionDepth = 99999;
+			vm_prot_t origProtection = VM_PROT_READ;
+			bool haveOrigProtection =
+				vm_region_recurse_64(mach_task_self(), &region, &regionLen, &regionDepth,
+				                     (vm_region_recurse_info_t)&regionInfo, &regionInfoCount) == KERN_SUCCESS;
+			if (haveOrigProtection) origProtection = regionInfo.protection;
+			kern_return_t unprotectKr = litehook_unprotect((vm_address_t)&symbolPointers[i], sizeof(void *));
+			if (auth) {
 				symbolPointers[i] = ptrauth_auth_and_resign(replacement, ptrauth_key_function_pointer, 0, ptrauth_key_process_independent_code, &symbolPointers[i]);
 			}
 			else {
 				symbolPointers[i] = ptrauth_strip(replacement, ptrauth_key_function_pointer);
+			}
+			if (unprotectKr == KERN_SUCCESS && haveOrigProtection &&
+			    !(origProtection & VM_PROT_WRITE)) {
+				litehook_vm_protect(mach_task_self(), (mach_vm_address_t)&symbolPointers[i],
+				                    sizeof(void *), false, origProtection);
 			}
 #if __arm64__
 			if (needsTPRORevert) {
@@ -490,6 +525,41 @@ void _litehook_rebind_symbol_in_section(const mach_header_u *targetHeader, secti
 
 uint32_t gRebindCount = 0;
 global_rebind *gRebinds = NULL;
+// Serializes rebind-table mutation, image application (add-image callback)
+// and hook_dlsym lookups. Recursive because applying a global rebind to an
+// image re-enters litehook_rebind_symbol for that image.
+static pthread_mutex_t gRebindLock;
+static pthread_once_t gRebindLockOnce = PTHREAD_ONCE_INIT;
+static void _litehook_init_rebind_lock(void) {
+	pthread_mutexattr_t attr;
+	pthread_mutexattr_init(&attr);
+	pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+	pthread_mutex_init(&gRebindLock, &attr);
+	pthread_mutexattr_destroy(&attr);
+}
+static void _litehook_lock_rebinds(void) {
+	pthread_once(&gRebindLockOnce, _litehook_init_rebind_lock);
+	pthread_mutex_lock(&gRebindLock);
+}
+static void _litehook_unlock_rebinds(void) {
+	pthread_mutex_unlock(&gRebindLock);
+}
+
+void *litehook_lookup_rebind(void *address) {
+	if (!address) return NULL;
+	void *stripped = ptrauth_strip(address, ptrauth_key_function_pointer);
+	void *result = NULL;
+	_litehook_lock_rebinds();
+	for (uint32_t i = 0; i < gRebindCount; i++) {
+		void *replacee = ptrauth_strip(gRebinds[i].replacee, ptrauth_key_function_pointer);
+		if (stripped == replacee) {
+			result = gRebinds[i].replacement;
+			break;
+		}
+	}
+	_litehook_unlock_rebinds();
+	return result;
+}
 
 void _litehook_apply_global_rebind(const mach_header_u *mh, global_rebind *rebind)
 {
@@ -504,37 +574,56 @@ void _litehook_apply_global_rebind(const mach_header_u *mh, global_rebind *rebin
 
 void _litehook_apply_global_rebinds(const mach_header_u *mh, intptr_t vmaddr_slide)
 {
-	if (!gRebinds || gRebindCount == 0) return;
-
+	_litehook_lock_rebinds();
 	for (uint32_t i = 0; i < gRebindCount; i++) {
 		// Apply all existing rebinds for newly loaded image
 		_litehook_apply_global_rebind(mh, &gRebinds[i]);
 	}
+	_litehook_unlock_rebinds();
 }
 
 void litehook_rebind_symbol(const mach_header_u *targetHeader, void *replacee, void *replacement, bool (*exceptionFilter)(const mach_header_u *header))
 {
+	_litehook_lock_rebinds();
 	if (targetHeader == LITEHOOK_REBIND_GLOBAL) {
-		if (!replacee || !replacement) return;
+		if (!replacee || !replacement) {
+			fprintf(stderr, "[Box/litehook] rebind skipped: null replacee/replacement\n");
+			goto out;
+		}
 
 		// We need the mach_header in which the replacement function lives, since we want to exclude it from the rebind
 		Dl_info replacementInfo = {};
-		if (dladdr(replacement, &replacementInfo) == 0) return;
-		if (replacementInfo.dli_fname == NULL) return;
+		if (dladdr(replacement, &replacementInfo) == 0 || replacementInfo.dli_fname == NULL) {
+			fprintf(stderr, "[Box/litehook] rebind skipped: dladdr failed for replacement %p\n", replacement);
+			goto out;
+		}
 		const mach_header_u *sourceHeader = NULL;
 		for (unsigned i = 0; i < _dyld_image_count(); i++) {
-			if (!strcmp(_dyld_get_image_name(i), replacementInfo.dli_fname)) {
+			const char *imageName = _dyld_get_image_name(i);
+			if (imageName && !strcmp(imageName, replacementInfo.dli_fname)) {
 				sourceHeader = (const mach_header_u *)_dyld_get_image_header(i);
 				break;
 			}
 		}
-		if (!sourceHeader) return;
+		if (!sourceHeader) {
+			// Path mismatch (e.g. symlinked image): the hook would silently
+			// never install, so make it visible in the log.
+			fprintf(stderr, "[Box/litehook] rebind skipped: source image not found for %s\n",
+			        replacementInfo.dli_fname);
+			goto out;
+		}
 
 		if (!gRebinds) {
 			_dyld_register_func_for_add_image((void (*)(const struct mach_header *, intptr_t))_litehook_apply_global_rebinds);
 		}
 
-		gRebinds = realloc(gRebinds, sizeof(global_rebind) * ++gRebindCount);
+		global_rebind *grown = realloc(gRebinds, sizeof(global_rebind) * (gRebindCount + 1));
+		if (!grown) {
+			fprintf(stderr, "[Box/litehook] rebind skipped: realloc failed\n");
+			goto out;
+		}
+		gRebinds = grown;
+		gRebindCount++;
 
 		global_rebind *rebind = &gRebinds[gRebindCount-1];
 		rebind->sourceHeader = sourceHeader;
@@ -544,28 +633,37 @@ void litehook_rebind_symbol(const mach_header_u *targetHeader, void *replacee, v
 
 		for (uint32_t i = 0; i < _dyld_image_count(); i++) {
 			const mach_header_u *header = (const mach_header_u *)_dyld_get_image_header(i);
-			// Apply new rebind for all already loaded images
-			_litehook_apply_global_rebind(header, rebind);
+			// Apply new rebind for all already loaded images. Copy the
+			// entry first: applying it must not observe a realloc.
+			global_rebind entry = *rebind;
+			_litehook_apply_global_rebind(header, &entry);
 		}
 	}
-	else {
+	else if (targetHeader) {
 		struct load_command *lcp = (void *)((uintptr_t)targetHeader + sizeof(mach_header_u));
-		for(int i = 0; i < targetHeader->ncmds; i++) {
-			if (lcp->cmd == LC_SEGMENT_U) {
+		uint32_t off = 0;
+		for(int i = 0; i < targetHeader->ncmds && off + sizeof(struct load_command) <= targetHeader->sizeofcmds; i++) {
+			if (lcp->cmdsize < sizeof(struct load_command) || off + lcp->cmdsize > targetHeader->sizeofcmds) break;
+			if (lcp->cmd == LC_SEGMENT_U && lcp->cmdsize >= sizeof(segment_command_u)) {
 				segment_command_u *segCmd = (segment_command_u *)lcp;
 				if (!strncmp(segCmd->segname, "__AUTH_CONST", sizeof(segCmd->segname)) ||
 					!strncmp(segCmd->segname, "__DATA_CONST", sizeof(segCmd->segname)) ||
 					!strncmp(segCmd->segname, "__DATA", sizeof(segCmd->segname))) {
 					section_u *sections = (void *)((uintptr_t)lcp + sizeof(segment_command_u));
-					for (int j = 0; j < segCmd->nsects; j++) {
-						if ((sections[j].flags & SECTION_TYPE) == S_LAZY_SYMBOL_POINTERS || 
+					uint32_t maxSections = (lcp->cmdsize - sizeof(segment_command_u)) / sizeof(section_u);
+					uint32_t sectionCount = segCmd->nsects < maxSections ? segCmd->nsects : maxSections;
+					for (uint32_t j = 0; j < sectionCount; j++) {
+						if ((sections[j].flags & SECTION_TYPE) == S_LAZY_SYMBOL_POINTERS ||
 							(sections[j].flags & SECTION_TYPE) == S_NON_LAZY_SYMBOL_POINTERS) {
 							_litehook_rebind_symbol_in_section(targetHeader, &sections[j], replacee, replacement);
 						}
 					}
 				}
 			}
+			off += lcp->cmdsize;
 			lcp = (void *)((uintptr_t)lcp + lcp->cmdsize);
 		}
 	}
+out:
+	_litehook_unlock_rebinds();
 }

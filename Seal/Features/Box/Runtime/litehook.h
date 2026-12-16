@@ -43,3 +43,7 @@ typedef struct {
 
 extern uint32_t gRebindCount;
 extern global_rebind *gRebinds;
+/// Thread-safe lookup in the global rebind table: if `address` is a
+/// rebound replacee, returns its replacement, otherwise NULL. Used by the
+/// dlsym hook so RTLD_SELF/RTLD_NEXT cannot bypass litehook hooks.
+void *litehook_lookup_rebind(void *address);

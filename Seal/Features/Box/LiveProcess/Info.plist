@@ -41,6 +41,12 @@
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
+	<key>NSAppleMusicUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSBluetoothPeripheralUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_airplay._tcp</string>
@@ -92,7 +98,19 @@
 	</array>
 	<key>NSCalendarsFullAccessUsageDescription</key>
 	<string>The guest app is requesting for this permission.</string>
+	<key>NSCalendarsUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
 	<key>NSCalendarsWriteOnlyAccessUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSContactsUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSDownloadsFolderUsageDescription</key>
 	<string>The guest app is requesting for this permission.</string>
 	<key>NSExtension</key>
 	<dict>
@@ -110,9 +128,57 @@
 		<key>NSExtensionPrincipalClass</key>
 		<string>BoxLiveProcessHandler</string>
 	</dict>
+	<key>NSFaceIDUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSFileProviderPresenceUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSFocusStatusUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSHealthShareUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSHealthUpdateUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSHomeKitUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSLocationAlwaysUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
 	<key>NSLocationDefaultAccuracyReduced</key>
 	<true/>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSMotionUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSNearbyInteractionUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
 	<key>NSRemindersFullAccessUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSRemindersUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSRemindersWriteOnlyAccessUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSSiriUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSSystemAdministrationUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSUserTrackingUsageDescription</key>
+	<string>The guest app is requesting for this permission.</string>
+	<key>NSVideoSubscriberAccountUsageDescription</key>
 	<string>The guest app is requesting for this permission.</string>
 	<key>SBAppUsesLocalNotifications</key>
 	<integer>1</integer>
@@ -131,6 +197,22 @@
 		<string>nearby-interaction</string>
 		<string>remote-notification</string>
 		<string>voip</string>
+	</array>
+	<key>UIRequiresFullScreen</key>
+	<true/>
+	<key>UISupportedInterfaceOrientations</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationPortraitUpsideDown</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
+	</array>
+	<key>UISupportedInterfaceOrientations~ipad</key>
+	<array>
+		<string>UIInterfaceOrientationPortrait</string>
+		<string>UIInterfaceOrientationPortraitUpsideDown</string>
+		<string>UIInterfaceOrientationLandscapeLeft</string>
+		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
 	<key>XPCService</key>
 	<dict>

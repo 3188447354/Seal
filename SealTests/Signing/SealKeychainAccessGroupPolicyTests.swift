@@ -110,3 +110,66 @@ struct SealKeychainAccessGroupPolicyTests {
         ) == ["TEAM123456.com.mjorb.seal"])
     }
 }
+
+extension SealKeychainAccessGroupPolicyTests {
+    @Test
+    func guestGroupsExcludeBareGroup() {
+        let guests = SealKeychainAccessGroupPolicy.guestGroups(teamIdentifier: team)
+        #expect(guests.count == 127)
+        #expect(guests.first == "TEAM123456.com.mjorb.seal.box.shared.1")
+        #expect(!guests.contains("TEAM123456.com.mjorb.seal.box.shared"))
+    }
+
+    @Test
+    func validatedMergeFailsClosedWhenFirstRunningGroupUnauthorized() {
+        // Narrow profile authorizing only the app-ID group while existing
+        // credentials live in a historical first group: must not sign.
+        #expect(SealKeychainAccessGroupPolicy.validatedMergedGroups(
+            runningGroups: ["TEAM123456.com.mjorb.seal.box.shared", "TEAM123456.com.mjorb.seal"],
+            teamIdentifier: team,
+            authorizedRules: ["TEAM123456.com.mjorb.seal"],
+            defaultGroup: "TEAM123456.com.mjorb.seal"
+        ) == nil)
+    }
+
+    @Test
+    func validatedMergeFiltersLaterUnauthorizedGroupsAndAppendsAuthorizedGuests() {
+        let merged = SealKeychainAccessGroupPolicy.validatedMergedGroups(
+            runningGroups: ["TEAM123456.com.mjorb.seal", "TEAM123456.com.other.legacy"],
+            teamIdentifier: team,
+            authorizedRules: ["TEAM123456.com.mjorb.seal", "TEAM123456.com.mjorb.seal.box.shared.3"],
+            defaultGroup: "TEAM123456.com.mjorb.seal"
+        )
+        #expect(merged == [
+            "TEAM123456.com.mjorb.seal",
+            "TEAM123456.com.mjorb.seal.box.shared.3"
+        ])
+    }
+
+    @Test
+    func validatedMergeAllowsImplicitDefaultGroupWithoutExplicitRule() {
+        let merged = SealKeychainAccessGroupPolicy.validatedMergedGroups(
+            runningGroups: ["TEAM123456.com.mjorb.seal"],
+            teamIdentifier: team,
+            authorizedRules: [],
+            defaultGroup: "TEAM123456.com.mjorb.seal"
+        )
+        #expect(merged == ["TEAM123456.com.mjorb.seal"])
+    }
+
+    @Test
+    func liveProcessCapabilitiesMissingDetectsSeedlessExtension() {
+        let guests = SealKeychainAccessGroupPolicy.guestGroups(teamIdentifier: team)
+        #expect(SealKeychainAccessGroupPolicy.liveProcessCapabilitiesMissing(
+            teamIdentifier: team, keychainGroups: nil, increasedMemoryLimit: false))
+        #expect(SealKeychainAccessGroupPolicy.liveProcessCapabilitiesMissing(
+            teamIdentifier: team, keychainGroups: guests, increasedMemoryLimit: false))
+        #expect(SealKeychainAccessGroupPolicy.liveProcessCapabilitiesMissing(
+            teamIdentifier: team, keychainGroups: Array(guests.dropLast()),
+            increasedMemoryLimit: true))
+        #expect(!SealKeychainAccessGroupPolicy.liveProcessCapabilitiesMissing(
+            teamIdentifier: team,
+            keychainGroups: ["TEAM123456.com.mjorb.seal.BoxLiveProcess"] + guests,
+            increasedMemoryLimit: true))
+    }
+}

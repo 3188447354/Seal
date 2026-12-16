@@ -21,9 +21,20 @@
 @property(nonatomic) int pid;
 @property(nonatomic, weak) id<BoxGuestSceneViewControllerDelegate> delegate;
 @property(nonatomic, readonly) BOOL isAppRunning;
+/// YES once the hosting plumbing (presenter/hosting controller + scene +
+/// content view) exists. The manager waits for this instead of sleeping a
+/// fixed interval before presenting.
+@property(nonatomic, readonly) BOOL isSceneReady;
+/// Raw pid liveness, ignoring extension-state flags. Used to wait for
+/// actual process death before a classic-mode fallback.
+@property(nonatomic, readonly) BOOL isProcessAlive;
 - (instancetype)initWithAppID:(NSString *)appID
                   containerID:(NSString *)containerID
                      delegate:(id<BoxGuestSceneViewControllerDelegate>)delegate;
+/// Idempotent. Safe before the extension request has handed back a pid:
+/// the request is cancelled/killed as soon as it materializes.
 - (void)terminate;
+/// Idempotent scene/presenter teardown (also run from dealloc).
+- (void)invalidateSceneResources;
 - (void)openURLScheme:(NSString *)urlString;
 @end

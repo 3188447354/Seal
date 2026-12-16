@@ -15,6 +15,10 @@ struct BoxHostSigningIdentity: Equatable, Sendable {
     var certificateSerialNumber: String? = nil
     var matchingLocalCertificate: Bool? = nil
     var protectedKeychainGroups: Set<String> = []
+    /// How many of the 127 guest keychain groups the signed host identity
+    /// actually carries (0...127). Below 127 guest keychain isolation is
+    /// degraded; logged at inspect time, never silently assumed.
+    var guestKeychainGroupCoverage: Int = 0
 }
 
 enum BoxSigningError: LocalizedError, Equatable {
@@ -140,9 +144,24 @@ struct BoxSigning: Sendable {
             throw BoxSigningError.guestConversionUnsupported
         }
         try Task.checkCancellation()
-        Self.convertNestedExecutables(in: guest.bundleURL)
+        let nestedFailures = Self.convertNestedExecutables(in: guest.bundleURL)
+        if !nestedFailures.isEmpty {
+            // Phase 1 does not run guest extensions, so a nested bundle
+            // that cannot convert does not block the main guest -- but it
+            // is recorded, never silently dropped.
+            BoxLog.write("nested executable conversion failed count=\(nestedFailures.count) "
+                + nestedFailures.joined(separator: ","))
+        }
         try Task.checkCancellation()
-        Self.fixupMachOFiles(in: guest.bundleURL)
+        let fixupFailures = Self.fixupMachOFiles(in: guest.bundleURL)
+        if fixupFailures.contains(guest.executableURL.standardizedFileURL.path) {
+            throw BoxSigningError.guestConversionUnsupported
+        }
+        if !fixupFailures.isEmpty {
+            BoxLog.write("arm64e fixup failed count=\(fixupFailures.count) "
+                + fixupFailures.map { URL(fileURLWithPath: $0).lastPathComponent }
+                    .joined(separator: ","))
+        }
         try Task.checkCancellation()
         // LCAppInfo.plist (or any caller file) must exist before signing so
         // CodeResources seals its final contents, with flags already known.
@@ -188,7 +207,9 @@ struct BoxSigning: Sendable {
     }
 
     private static func hasEmptyEntitlements(_ parser: CodeSignKit.MachOParser) -> Bool {
-        guard let entitlements = try? parser.entitlements() else { return true }
+        // Fail closed: an entitlements blob that cannot be parsed is not
+        // evidence of empty entitlements.
+        guard let entitlements = try? parser.entitlements() else { return false }
         let trimmed = entitlements.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty { return true }
         // An entitlements blob holding an empty dictionary grants nothing.
@@ -200,21 +221,30 @@ struct BoxSigning: Sendable {
 
     /// Convert appex/xpc main executables without TweakLoader injection.
     /// Phase 1 does not run Guest extensions, so a nested bundle that cannot
-    /// be converted is skipped instead of failing the whole preparation; it
-    /// simply will not load.
-    private static func convertNestedExecutables(in bundleURL: URL) {
+    /// be converted does not fail the whole preparation; it simply will not
+    /// load. Returns the names that failed so the caller can record them.
+    private static func convertNestedExecutables(in bundleURL: URL) -> [String] {
         let fm = FileManager.default
         let keys: [URLResourceKey] = [.isDirectoryKey, .isSymbolicLinkKey]
         guard let enumerator = fm.enumerator(at: bundleURL, includingPropertiesForKeys: keys,
-                                             options: [], errorHandler: { _, _ in true }) else { return }
+                                             options: [], errorHandler: { _, _ in true }) else {
+            return ["<enumeration failed>"]
+        }
+        var failures: [String] = []
         for case let url as URL in enumerator {
-            if Task.isCancelled { return }
+            if Task.isCancelled { return failures }
             guard ["appex", "xpc"].contains(url.pathExtension.lowercased()),
                   let values = try? url.resourceValues(forKeys: Set(keys)),
-                  values.isDirectory == true, values.isSymbolicLink == false,
-                  let executable = nestedExecutable(in: url) else { continue }
-            _ = SealLCConvertGuestExecutableWithInjection(executable, false)
+                  values.isDirectory == true, values.isSymbolicLink == false else { continue }
+            guard let executable = nestedExecutable(in: url) else {
+                failures.append(url.lastPathComponent)
+                continue
+            }
+            if SealLCConvertGuestExecutableWithInjection(executable, false) < 0 {
+                failures.append(url.lastPathComponent)
+            }
         }
+        return failures
     }
 
     private static func nestedExecutable(in bundleURL: URL) -> URL? {
@@ -232,14 +262,18 @@ struct BoxSigning: Sendable {
         return executable
     }
 
-    /// Best-effort ARM64e slice fixup for every Mach-O file in the bundle.
-    /// Only the 4-byte magic is read to classify a file; large binaries are
-    /// never loaded whole.
-    private static func fixupMachOFiles(in bundleURL: URL) {
+    /// ARM64e slice fixup for every Mach-O file in the bundle. Only the
+    /// 4-byte magic is read to classify a file; large binaries are never
+    /// loaded whole. Returns standardized paths whose fixup failed; the
+    /// caller fails preparation when the main executable is among them.
+    private static func fixupMachOFiles(in bundleURL: URL) -> [String] {
         let fm = FileManager.default
         let keys: [URLResourceKey] = [.isRegularFileKey, .isSymbolicLinkKey]
         guard let enumerator = fm.enumerator(at: bundleURL, includingPropertiesForKeys: keys,
-                                             options: [], errorHandler: { _, _ in true }) else { return }
+                                             options: [], errorHandler: { _, _ in true }) else {
+            return [bundleURL.standardizedFileURL.path]
+        }
+        var failures: [String] = []
         // MH_MAGIC_64 / MH_CIGAM_64 and FAT_MAGIC / FAT_CIGAM (+64-bit fat),
         // as stored byte order.
         let magics: Set<[UInt8]> = [
@@ -248,15 +282,42 @@ struct BoxSigning: Sendable {
             [0xca, 0xfe, 0xba, 0xbf], [0xbf, 0xba, 0xfe, 0xca]
         ]
         for case let url as URL in enumerator {
-            if Task.isCancelled { return }
+            if Task.isCancelled { return failures }
             guard let values = try? url.resourceValues(forKeys: Set(keys)),
                   values.isRegularFile == true, values.isSymbolicLink == false,
                   let handle = try? FileHandle(forReadingFrom: url) else { continue }
             let head = try? handle.read(upToCount: 4)
             try? handle.close()
             guard let head, head.count == 4, magics.contains([UInt8](head)) else { continue }
-            _ = SealLCFixupARM64eSlice(url)
+            if !SealLCFixupARM64eSlice(url) {
+                failures.append(url.standardizedFileURL.path)
+            }
         }
+        return failures
+    }
+
+    /// Verify a resident prepared Guest before reuse: kernel signature,
+    /// signed identity (host identifier + team, empty entitlements) and
+    /// converted-image structure must all still hold. Any doubt returns
+    /// false and the caller re-prepares from the original IPA.
+    static func verifyPreparedGuest(executableURL: URL, host: BoxHostSigningIdentity,
+                                    hostBundleIdentifier: String) -> Bool {
+        do {
+            _ = try BoxGuestImageInspector.inspect(executableURL,
+                                                  verifySystemSignature: true,
+                                                  convertedExecutable: true)
+            let parser = try CodeSignKit.MachOParser(url: executableURL)
+            return parser.bundleIdentifier() == hostBundleIdentifier
+                && parser.teamID() == host.teamIdentifier
+                && hasEmptyEntitlements(parser)
+        } catch {
+            return false
+        }
+    }
+
+    /// Expected guest keychain groups for a team, suffixes 1...127.
+    static func expectedGuestKeychainGroups(teamIdentifier: String) -> Set<String> {
+        Set((1...127).map { "\(teamIdentifier).com.mjorb.seal.box.shared.\($0)" })
     }
 
     static func matchesCertificate(_ certificate: Data, host: BoxHostSigningIdentity, now: Date) -> Bool {
@@ -308,11 +369,19 @@ struct BoxSigning: Sendable {
               signedAppID[signedAppID.index(after: separator)...] == target.bundleIdentifier else {
             throw BoxSigningError.hostProfileMismatch
         }
+        let signedGroups = Set((access.keychainAccessGroups ?? []) + [signedAppID])
+        let coverage = expectedGuestKeychainGroups(teamIdentifier: target.teamIdentifier)
+            .intersection(signedGroups).count
+        if coverage < 127 {
+            BoxLog.write("host signed identity carries \(coverage)/127 guest keychain groups; "
+                + "guest keychain isolation may be degraded until Seal is re-signed")
+        }
         return BoxHostSigningIdentity(teamIdentifier: target.teamIdentifier,
                                       certificateSHA256: target.signerCertificateSHA256.lowercased(),
                                       expiresAt: min(target.profileExpirationDate, certificateExpiry),
                                       usesDistributionCertificate: distribution,
                                       certificateSerialNumber: target.signerSerialNumber,
-                                      protectedKeychainGroups: Set((access.keychainAccessGroups ?? []) + [signedAppID]))
+                                      protectedKeychainGroups: signedGroups,
+                                      guestKeychainGroupCoverage: coverage)
     }
 }

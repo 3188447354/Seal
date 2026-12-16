@@ -129,12 +129,15 @@ void initDead10ccFix(void) {
             continue;
         }
 
+        BOOL ignored = NO;
         for (NSString *ignoringPath in ignoring) {
             if ([path hasPrefix:ignoringPath]) {
-                // _rbs_process_log with %{public}@: Ignoring file %{public}@ because it is in an allowed path:  %{public}@
-//                NSLog(@"Ignoring file %@ because it is in an allowed path: %@", path, ignoringPath);
-                continue;
+                ignored = YES;
+                break;
             }
+        }
+        if (ignored) {
+            continue;
         }
 
         if ([path hasSuffix:@"-shm"] || [path hasSuffix:@"-wal"] || [path hasSuffix:@"-journal"]) {
@@ -152,8 +155,12 @@ void initDead10ccFix(void) {
                 continue;
             }
         }
-        int (*_sqlite3_lockstate)(char*, int) = dlsym(RTLD_DEFAULT, "_sqlite3_lockstate");
-        int sqlite_lock = _sqlite3_lockstate(path_c, pid);
+        static int (*_sqlite3_lockstate)(char*, int);
+        static dispatch_once_t lockstateOnce;
+        dispatch_once(&lockstateOnce, ^{
+            _sqlite3_lockstate = dlsym(RTLD_DEFAULT, "_sqlite3_lockstate");
+        });
+        int sqlite_lock = _sqlite3_lockstate ? _sqlite3_lockstate(path_c, pid) : -1;
         if (sqlite_lock == 0) {
             // _rbs_process_log with %{public}@ Ignoring unlocked SQLite database: %{public}@
 //            NSLog(@"Ignoring unlocked SQLite database: %@", path);
@@ -199,8 +206,10 @@ void initDead10ccFix(void) {
         // hack: steal -[UIApplication _handleTaskCompletionAndTerminate:]
         Class class = NSClassFromString(@"UIApplication");
         SEL sel = @selector(_handleTaskCompletionAndTerminate:);
-        Method method = class_getInstanceMethod(class, sel);
-        class_addMethod(Dead10ccFix.class, sel, method_getImplementation(method), method_getTypeEncoding(method));
+        Method method = class ? class_getInstanceMethod(class, sel) : NULL;
+        if(method) {
+            class_addMethod(Dead10ccFix.class, sel, method_getImplementation(method), method_getTypeEncoding(method));
+        }
     }
     // this will call _UIApplicationCallWhenBackgroundTaskCountReachesZero which calls _terminateWithStatus: when no background tasks are left
     [self _handleTaskCompletionAndTerminate:self];

@@ -16,6 +16,8 @@ struct BoxAppRowModel: Identifiable, Equatable {
     var pluginCount: Int? = nil
     var containerPresentation: BoxContainerPresentation? = nil
     var runtimeSettingsPresentation: BoxRuntimeSettingsPresentation? = nil
+    var isRunning: Bool = false
+    var isDamaged: Bool = false
 
     var displayedRuntimeModeTitle: String? {
         runtimeSettingsPresentation == nil ? runtimeModeTitle : runtimeSettingsPresentation?.choices[.mode]?.currentTitle
@@ -53,6 +55,7 @@ struct BoxHomeView: View {
     var onNameSave: ((BoxAppRowModel, String) async -> Bool)? = nil
     var onIconSave: ((BoxAppRowModel, Data?) async -> Bool)? = nil
     var onShowLog: (() -> Void)? = nil
+    var onAppManage: ((BoxAppRowModel) -> Void)? = nil
 
     @State private var query = ""
     @State private var selectedApp: BoxAppRowModel?
@@ -114,7 +117,10 @@ struct BoxHomeView: View {
                         SealAppListCard {
                             ForEach(filteredApps) { app in
                                 BoxHomeRow(app: app,
-                                           onManage: { selectedApp = app },
+                                           onManage: {
+                                               selectedApp = app
+                                               onAppManage?(app)
+                                           },
                                            onLaunch: { if let onLaunch { onLaunch(app) } else { unavailable = .launching } })
                                 if app.id != filteredApps.last?.id { SealAppListDivider() }
                             }
@@ -144,7 +150,12 @@ struct BoxHomeView: View {
                         selectedApp = nil
                         launch(app)
                     } },
-                    onAction: onAppAction.map { action in { action(app, $0) } },
+                    onAction: onAppAction.map { action in { drawerAction in
+                        if drawerAction == .remove || drawerAction == .closeGuest {
+                            selectedApp = nil
+                        }
+                        action(app, drawerAction)
+                    } },
                     onContainerAction: onContainerAction.map { action in { operation, name, backup in try await action(app, operation, name, backup) } },
                     onRuntimeSettingsAction: onRuntimeSettingsAction.map { action in { action(app, $0) } },
                     onNameSave: onNameSave.map { save in { name in await save(app, name) } },
@@ -190,7 +201,9 @@ private struct BoxHomeRow: View {
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
                     }
-                    Text(app.bundleIdentifier)
+                    Text(app.isDamaged ? "记录损坏，可删除"
+                         : app.isRunning ? "运行中 · " + app.bundleIdentifier
+                         : app.bundleIdentifier)
                         .font(.system(.caption, design: .monospaced))
                         .foregroundStyle(Color.sealTextSecondary)
                         .lineLimit(1)
@@ -203,7 +216,7 @@ private struct BoxHomeRow: View {
             .accessibilityIdentifier("box-app-row")
         } accessory: {
             Button(action: onLaunch) {
-                Text("启动")
+                Text(app.isDamaged ? "已损坏" : app.isRunning ? "切回" : "启动")
                     .font(.subheadline.weight(.medium))
                     .lineLimit(1)
                     .foregroundStyle(Color.sealAccent)

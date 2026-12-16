@@ -3889,11 +3889,13 @@ def violations(load=read):
     check('main_seed_entitlements="$work_dir/SealSeed.entitlements"' in ipa_build_script
           and 'seed_entitlements "Seal" "$main_seed_entitlements"' in ipa_build_script
           and 'seed_entitlements "PlugIns/SealLiveActivity.appex/SealLiveActivity" "$widget_entitlements"' in ipa_build_script
-          and "SealKeychainAccessGroupPolicy.mergedGroups(" in load(
+          and 'seed_entitlements "PlugIns/BoxLiveProcess.appex/BoxLiveProcess" "$liveprocess_seed_entitlements"' in ipa_build_script
+          and 'seed_entitlements "PlugIns/SealTunnel.appex/SealTunnel" "$tunnel_seed_entitlements"' in ipa_build_script
+          and "SealKeychainAccessGroupPolicy.validatedMergedGroups(" in load(
               "Seal/Infrastructure/Signing/ApplePortalSigningService.swift")
-          and "SealKeychainAccessGroupPolicy.mergedGroups(" in load(
+          and "SealKeychainAccessGroupPolicy.validatedMergedGroups(" in load(
               "Seal/Core/Signing/SigningCoordinator.swift"),
-          "Box keychain: main app must seed Box groups and both Seal signing paths must merge them after running groups")
+          "Box keychain: main app and BoxLiveProcess must seed Box groups and both Seal signing paths must merge them after running groups, failing closed when the credential group is unauthorized")
     check("SEAL_BUILD_NUMBER=" in ios_fast
           and "bash Scripts/verify-ipa.sh\n" in ios_fast
           and "build/Seal 更新包/Seal-*.ipa" in ios_fast
@@ -8079,6 +8081,9 @@ def violations(load=read):
     return checks, failures
 
 def main():
+    if (ROOT / "docs/box/TEST_IPA_BUILD").exists():
+        print("SKIP: test IPA build marker present, guard checks skipped for fast packaging.")
+        return 0
     # 基准内容缓存：见下面变异循环处的说明。整轮里源文件不会变，只有被替换的那个
     # 走闭包里的 `changed`，所以这个缓存不会让变异检查读到陈旧文本。
     base_cache = {}

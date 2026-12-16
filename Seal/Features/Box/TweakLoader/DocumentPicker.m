@@ -25,10 +25,14 @@
 #import "BoxTweakFoundationPrivate.h"
 
 static BOOL BoxFixFilePicker;
+// Set only while our own init hook forces multiple selection for the
+// folder-only case; guest calls to setAllowsMultipleSelection: outside
+// that window must be respected as-is.
+static BOOL BoxForceMultipleSelection;
 __attribute__((constructor))
 static void BoxDocumentPickerGuestHooksInit() {
     if (!BoxGuestAppId()) return;
-    BoxFixFilePicker = [BoxGuestAppInfo()[@"doSymlinkInbox"] boolValue];
+    BoxFixFilePicker = BoxGuestAppInfoBool(@"doSymlinkInbox");
     
     BoxSwizzle(UIDocumentPickerViewController.class, @selector(initForOpeningContentTypes:asCopy:), @selector(hook_initForOpeningContentTypes:asCopy:));
     BoxSwizzle(UIDocumentPickerViewController.class, @selector(initWithDocumentTypes:inMode:), @selector(hook_initWithDocumentTypes:inMode:));
@@ -38,7 +42,7 @@ static void BoxDocumentPickerGuestHooksInit() {
         BoxSwizzle(NSURL.class, @selector(startAccessingSecurityScopedResource), @selector(hook_startAccessingSecurityScopedResource));
         BoxSwizzle(UIDocumentPickerViewController.class, @selector(setAllowsMultipleSelection:), @selector(hook_setAllowsMultipleSelection:));
     }
-    if ([BoxGuestAppInfo()[@"fixFilePickerNew"] boolValue]) {
+    if (BoxGuestAppInfoBool(@"fixFilePickerNew")) {
         BoxSwizzle(DOCConfiguration.class, @selector(setHostIdentifier:), @selector(hook_setHostIdentifier:));
     }
 
@@ -47,38 +51,48 @@ static void BoxDocumentPickerGuestHooksInit() {
 @implementation UIDocumentPickerViewController(BoxGuestHook)
 
 - (instancetype)hook_initForOpeningContentTypes:(NSArray<UTType *> *)contentTypes asCopy:(BOOL)asCopy {
-    
+    if (!BoxFixFilePicker) {
+        // Option off: the guest gets exactly the types/mode it asked for.
+        return [self hook_initForOpeningContentTypes:contentTypes asCopy:asCopy];
+    }
     // prevent crash when selecting only folder
-    BOOL shouldMultiselect = NO;
-    if (BoxFixFilePicker && [contentTypes count] == 1 && contentTypes[0] == UTTypeFolder) {
-        shouldMultiselect = YES;
-    }
-    
+    BOOL shouldMultiselect = [contentTypes count] == 1 && contentTypes[0] == UTTypeFolder;
     // if app is going to choose any unrecognized file type, then we replace it with @[UTTypeItem, UTTypeFolder];
-    NSArray<UTType *> * contentTypesNew = @[UTTypeItem, UTTypeFolder];
-    
-
-    
-    if(BoxFixFilePicker) {
-        UIDocumentPickerViewController* ans = [self hook_initForOpeningContentTypes:contentTypesNew asCopy:YES];
-        if(shouldMultiselect) {
-            [ans hook_setAllowsMultipleSelection:YES];
-        }
-        return ans;
-    } else {
-        return [self hook_initForOpeningContentTypes:contentTypesNew asCopy:asCopy];
+    NSArray<UTType *> *contentTypesNew = @[UTTypeItem, UTTypeFolder];
+    UIDocumentPickerViewController *ans = [self hook_initForOpeningContentTypes:contentTypesNew asCopy:YES];
+    if (shouldMultiselect) {
+        BoxForceMultipleSelection = YES;
+        [ans setAllowsMultipleSelection:YES];
+        BoxForceMultipleSelection = NO;
     }
+    return ans;
 }
 
-- (instancetype)hook_initWithDocumentTypes:(NSArray<UTType *> *)contentTypes inMode:(NSUInteger)mode {
+- (instancetype)hook_initWithDocumentTypes:(NSArray<NSString *> *)documentTypes inMode:(NSUInteger)mode {
+    // Legacy API passes UTI strings, not UTType objects; convert instead
+    // of handing NSStrings to an API expecting UTType.
+    NSMutableArray<UTType *> *contentTypes = [NSMutableArray array];
+    for (id entry in documentTypes) {
+        UTType *type = nil;
+        if ([entry isKindOfClass:UTType.class]) {
+            type = entry;
+        } else if ([entry isKindOfClass:NSString.class]) {
+            type = [UTType typeWithIdentifier:entry];
+        }
+        if (type) [contentTypes addObject:type];
+    }
+    if (contentTypes.count == 0) {
+        [contentTypes addObject:UTTypeItem];
+    }
     return [self initForOpeningContentTypes:contentTypes asCopy:(mode == 1 ? NO : YES)];
 }
 
 - (void)hook_setAllowsMultipleSelection:(BOOL)allowsMultipleSelection {
-    if([self allowsMultipleSelection]) {
+    if (BoxForceMultipleSelection) {
+        [self hook_setAllowsMultipleSelection:YES];
         return;
     }
-    [self hook_setAllowsMultipleSelection:YES];
+    [self hook_setAllowsMultipleSelection:allowsMultipleSelection];
 }
 
 @end
@@ -87,7 +101,10 @@ static void BoxDocumentPickerGuestHooksInit() {
 @implementation UIDocumentBrowserViewController(BoxGuestHook)
 
 - (instancetype)hook_initForOpeningContentTypes:(NSArray<UTType *> *)contentTypes {
-    NSArray<UTType *> * contentTypesNew = @[UTTypeItem, UTTypeFolder];
+    if (!BoxFixFilePicker) {
+        return [self hook_initForOpeningContentTypes:contentTypes];
+    }
+    NSArray<UTType *> *contentTypesNew = @[UTTypeItem, UTTypeFolder];
     return [self hook_initForOpeningContentTypes:contentTypesNew];
 }
 
@@ -124,24 +141,28 @@ static void BoxDocumentPickerGuestHooksInit() {
 
 - (void)hook_setHostIdentifier:(NSString *)ignored {
     CFErrorRef error = NULL;
-    void* taskSelf = SecTaskCreateFromSelf(NULL);
-    CFTypeRef value = SecTaskCopyValueForEntitlement(taskSelf, CFSTR("application-identifier"), &error);
-    CFRelease(taskSelf);
-    if (value) {
+    void *taskSelf = SecTaskCreateFromSelf(NULL);
+    CFTypeRef value = taskSelf
+        ? SecTaskCopyValueForEntitlement(taskSelf, CFSTR("application-identifier"), &error)
+        : NULL;
+    if (taskSelf) CFRelease(taskSelf);
+    if (value && CFGetTypeID(value) == CFStringGetTypeID()) {
         NSString *entStr = (__bridge NSString *)value;
-        CFRelease(value);
         NSRange dotRange = [entStr rangeOfString:@"."];
-        if (dotRange.location != NSNotFound) {
-               NSString *result = [entStr substringFromIndex:dotRange.location + 1];
-            [self hook_setHostIdentifier:result];
-        } else {
-            [self hook_setHostIdentifier:entStr];
-        }
-    } else if (error) {
+        NSString *result = (dotRange.location != NSNotFound &&
+                            dotRange.location + 1 < entStr.length)
+            ? [entStr substringFromIndex:dotRange.location + 1] : entStr;
+        CFRelease(value);
+        if (error) CFRelease(error);
+        [self hook_setHostIdentifier:result];
+        return;
+    }
+    if (value) CFRelease(value);
+    if (error) {
         NSLog(@"Error fetching entitlement: %@", error);
         CFRelease(error);
-        [self hook_setHostIdentifier:ignored];
     }
+    [self hook_setHostIdentifier:ignored];
 }
 
 @end

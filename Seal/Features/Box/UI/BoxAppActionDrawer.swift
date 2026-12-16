@@ -174,40 +174,75 @@ struct BoxAppActionDrawer: View {
                 }
 
                 SealAppOperationCard {
-                    actionRow(.rename, value: app.name)
-                    divider
-                    actionRow(.icon, value: app.iconStatusTitle)
-                    divider
+                    // Rows whose service is not wired are hidden entirely
+                    // instead of opening editors that can never save.
+                    if onNameSave != nil, !app.isDamaged {
+                        actionRow(.rename, value: app.name)
+                        divider
+                    }
+                    if onIconSave != nil, !app.isDamaged {
+                        actionRow(.icon, value: app.iconStatusTitle)
+                        divider
+                    }
                     SealAppOperationSummaryRow(
-                        title: "Bundle ID", value: app.bundleIdentifier,
+                        title: "Bundle ID",
+                        value: app.isDamaged ? "记录损坏" : app.bundleIdentifier,
                         monospaced: true, scaleToFit: true
                     )
                     .sealCopyableIdentifier(app.bundleIdentifier)
                     .accessibilityIdentifier("box-drawer-bundle-id")
-                    divider
-                    actionRow(.containers, value: app.displayedContainerName ?? "—")
-                    divider
-                    actionRow(.runtime, value: app.displayedRuntimeModeTitle ?? "—")
-                    divider
-                    actionRow(.plugins, value: app.pluginCount.map { "\($0) 个" } ?? "—")
+                    if !app.isDamaged {
+                        divider
+                        actionRow(.containers, value: app.displayedContainerName ?? "—")
+                    }
+                    if onRuntimeSettingsAction != nil, app.runtimeSettingsPresentation != nil,
+                       !app.isDamaged {
+                        divider
+                        actionRow(.runtime, value: app.displayedRuntimeModeTitle ?? "—")
+                    }
+                    if let pluginCount = app.pluginCount, !app.isDamaged {
+                        divider
+                        actionRow(.plugins, value: "\(pluginCount) 个")
+                    }
+                    if app.isRunning {
+                        divider
+                        Button {
+                            onAction?(.closeGuest)
+                        } label: {
+                            SealAppOperationSummaryRow(
+                                title: BoxAppDrawerAction.closeGuest.rawValue,
+                                value: "运行中", showsDisclosure: false)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("box-drawer-close-guest")
+                    }
                 }
             }
             .padding(.bottom, 12)
         } footer: {
             VStack(spacing: 10) {
-                Button("启动应用") {
-                    if let onLaunch { onLaunch() }
-                    else { unavailableTitle = "启动应用" }
+                if !app.isDamaged {
+                    Button(app.isRunning ? "切回应用" : "启动应用") {
+                        if let onLaunch { onLaunch() }
+                        else { unavailableTitle = "启动应用" }
+                    }
+                    .sealPrimaryAction(cornerRadius: SealLayout.primaryActionCornerRadius)
+                    .accessibilityIdentifier("box-drawer-launch")
                 }
-                .sealPrimaryAction(cornerRadius: SealLayout.primaryActionCornerRadius)
-                .accessibilityIdentifier("box-drawer-launch")
 
                 Button("移除应用", role: .destructive) {
-                    if onAction != nil { confirmsRemoval = true }
+                    if app.isRunning {
+                        unavailableTitle = "客应用运行中"
+                    } else if onAction != nil { confirmsRemoval = true }
                     else { unavailableTitle = BoxAppDrawerAction.remove.rawValue }
                 }
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .accessibilityIdentifier("box-drawer-remove")
+                if app.isRunning {
+                    Text("客应用正在运行，先关闭客应用才能移除。")
+                        .font(.footnote)
+                        .foregroundStyle(Color.sealTextSecondary)
+                }
             }
         }
         .alert(unavailableTitle ?? "应用操作", isPresented: Binding(
@@ -216,7 +251,9 @@ struct BoxAppActionDrawer: View {
         )) {
             Button("知道了", role: .cancel) { unavailableTitle = nil }
         } message: {
-            Text("该功能尚未接入。没有修改应用数据或启动应用。")
+            Text(unavailableTitle == "客应用运行中"
+                 ? "请先关闭客应用，再移除应用或修改容器。数据未修改。"
+                 : "该功能尚未接入。没有修改应用数据或启动应用。")
         }
         .confirmationDialog("移除应用及其数据容器？", isPresented: $confirmsRemoval, titleVisibility: .visible) {
             Button("移除应用", role: .destructive) { onAction?(.remove) }

@@ -42,21 +42,75 @@
 
 #define BoxPrivClass(name) ((Class)objc_lookUpClass(#name))
 
+// Installing the same swizzle twice exchanges the implementations back
+// and silently uninstalls the hook (e.g. hook_setDelegate: runs on every
+// delegate assignment), so each triple is installed at most once.
+// Missing class/methods are a logged no-op.
+static inline BOOL BoxSwizzleOnce(Class class, SEL originalAction, SEL swizzledAction, BOOL isClassMethod) {
+    if (!class || !originalAction || !swizzledAction) {
+        NSLog(@"[Box] swizzle skipped: nil class/selector");
+        return NO;
+    }
+    static NSMutableSet<NSString *> *installed;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{ installed = [NSMutableSet set]; });
+    NSString *key = [NSString stringWithFormat:@"%p|%s|%s|%d",
+                     (void *)class, sel_getName(originalAction),
+                     sel_getName(swizzledAction), isClassMethod];
+    @synchronized (installed) {
+        if ([installed containsObject:key]) {
+            return NO;
+        }
+        Method original = isClassMethod ? class_getClassMethod(class, originalAction)
+                                        : class_getInstanceMethod(class, originalAction);
+        Method swizzled = isClassMethod ? class_getClassMethod(class, swizzledAction)
+                                        : class_getInstanceMethod(class, swizzledAction);
+        if (!original || !swizzled) {
+            NSLog(@"[Box] swizzle skipped: %@ %s/%s not found",
+                  NSStringFromClass(class), sel_getName(originalAction),
+                  sel_getName(swizzledAction));
+            return NO;
+        }
+        [installed addObject:key];
+        method_exchangeImplementations(original, swizzled);
+        return YES;
+    }
+}
+
 static inline void BoxSwizzle(Class class, SEL originalAction, SEL swizzledAction) {
-    method_exchangeImplementations(class_getInstanceMethod(class, originalAction),
-                                   class_getInstanceMethod(class, swizzledAction));
+    BoxSwizzleOnce(class, originalAction, swizzledAction, NO);
 }
 
 static inline void BoxSwizzleClassMethod(Class class, SEL originalAction, SEL swizzledAction) {
-    method_exchangeImplementations(class_getClassMethod(class, originalAction),
-                                   class_getClassMethod(class, swizzledAction));
+    BoxSwizzleOnce(class, originalAction, swizzledAction, YES);
 }
 
 /// Guest bundle ID, or nil when this process is not running a guest.
 NSString *BoxGuestAppId(void);
 
+/// Type-checked reads of guest-writable LCAppInfo values: a wrong-typed
+/// value (array/dict) reads as the default instead of crashing.
+static inline BOOL BoxGuestAppInfoBool(NSString *key);
+static inline NSInteger BoxGuestAppInfoInteger(NSString *key);
+
 /// Per-guest option dictionary (upstream guestAppInfo); never nil.
 NSDictionary *BoxGuestAppInfo(void);
+
+static inline BOOL BoxGuestAppInfoBool(NSString *key) {
+    id value = BoxGuestAppInfo()[key];
+    if ([value isKindOfClass:NSNumber.class] || [value isKindOfClass:NSString.class]) {
+        return [value boolValue];
+    }
+    return NO;
+}
+
+static inline NSInteger BoxGuestAppInfoInteger(NSString *key) {
+    id value = BoxGuestAppInfo()[key];
+    if ([value isKindOfClass:NSNumber.class] || [value isKindOfClass:NSString.class]) {
+        return [value integerValue];
+    }
+    return 0;
+}
 
 /// Host (Seal) bundle identifier derived at runtime; may be nil if every
 /// derivation path fails.
@@ -79,6 +133,13 @@ NSString *BoxLaunchURLString(void);
 /// which is required because opening our own scheme from inside the guest
 /// process would just be delivered back to the guest hooks.
 void BoxRelaunchHostWithURL(NSURL *url);
+
+@class UIWindowScene;
+/// The foreground-active window scene, or nil when the guest has none
+/// (background / scene not yet connected). Alert windows must attach to
+/// a real UIWindowScene; connectedScenes.anyObject can be a non-window
+/// scene or a background one.
+UIWindowScene *BoxForegroundWindowScene(void);
 
 /// Return to the Seal UI. Prefers the host-exported BoxReturnToHost symbol
 /// (provided by the Box Runtime; expected signature void BoxReturnToHost(void),

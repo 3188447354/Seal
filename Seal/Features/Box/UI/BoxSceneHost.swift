@@ -50,6 +50,9 @@ import ExtensionFoundation
 import SwiftUI
 import UIKit
 
+/// NOT WIRED (see BoxLiveProcess.swift): production guest scenes are
+/// hosted by BoxGuestSceneViewController. Retained as a protocol sketch.
+///
 /// Host a scene supplied by an authorized, dedicated embedded app extension.
 /// The system owns its remote view and input routing. Never loads Guest code
 /// into Seal itself, and never substitutes a local mock for a remote scene.

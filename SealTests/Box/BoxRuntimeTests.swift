@@ -14,7 +14,7 @@ final class BoxRuntimeTests: XCTestCase {
         }, launch: { launched in
             XCTAssertEqual(launched, ticket)
             XCTAssertEqual(runtime.phase, .preparing(appID, .launchingGuest))
-            return true
+            return .running
         })
         XCTAssertEqual(runtime.phase, .running(appID))
     }
@@ -26,7 +26,7 @@ final class BoxRuntimeTests: XCTestCase {
         do {
             try await runtime.attempt(appID: appID, prepare: {
                 BoxLaunchTicket(appID: appID, containerID: UUID())
-            }, launch: { _ in false })
+            }, launch: { _ in .failed })
             XCTFail("A refused launch request must not be reported as running")
         } catch {
             XCTAssertEqual(error as? BoxRuntimeError, .launchRequestFailed)
@@ -42,7 +42,7 @@ final class BoxRuntimeTests: XCTestCase {
         let appID = UUID()
         do {
             try await runtime.attempt(appID: appID, prepare: { throw CancellationError() },
-                                      launch: { _ in true })
+                                      launch: { _ in .running })
             XCTFail("Expected cancellation")
         } catch is CancellationError {
             XCTAssertEqual(runtime.phase, .cancelled(appID))
@@ -50,7 +50,7 @@ final class BoxRuntimeTests: XCTestCase {
 
         try await runtime.attempt(appID: appID, prepare: {
             BoxLaunchTicket(appID: appID, containerID: UUID())
-        }, launch: { _ in true })
+        }, launch: { _ in .running })
         XCTAssertEqual(runtime.phase, .running(appID))
     }
 }

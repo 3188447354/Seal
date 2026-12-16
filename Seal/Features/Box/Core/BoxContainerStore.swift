@@ -18,11 +18,15 @@ struct BoxContainerIndex: Codable, Equatable, Sendable {
 struct BoxContainerOperationResult: Sendable {
     let presentation: BoxContainerPresentation
     var backupURL: URL? = nil
+    /// User-visible note about a side effect the UI should surface
+    /// (e.g. a clone does not copy keychain credentials).
+    var notice: String? = nil
 }
 
 enum BoxContainerError: LocalizedError {
     case invalidIndex, invalidName, invalidOperation, unsafeData, invalidBackup, insufficientSpace
     case keychainGroupUnavailable
+    case keychainTeamChanged
 
     var code: String? {
         switch self {
@@ -35,6 +39,8 @@ enum BoxContainerError: LocalizedError {
         switch self {
         case .keychainGroupUnavailable:
             "容器过多，已没有可用的钥匙串隔离组，无法启动。请删掉不用的容器后再试。（SEAL-BOX-511）"
+        case .keychainTeamChanged:
+            "Seal 的签名团队已变更，客应用的钥匙串登录态保存在旧团队的隔离组下，无法迁移到新团队。再次启动将以新团队的隔离组运行，客应用需要重新登录。"
         case .invalidIndex: "容器记录不完整，已停止操作并保留数据。"
         case .invalidName: "请输入 1–64 个字符的有效容器名称。"
         case .invalidOperation: "容器不存在、不是当前容器，或不能删除最后一个容器。"
@@ -101,31 +107,37 @@ struct BoxContainerStore {
     static let keychainGroupRange = 1...127
 
     /// Assign a group to every entry that lacks a valid, unique one
-    /// (missing, -1, 0, out of range, or duplicated within this app).
-    /// The starting point is hashed from the container UUID so different
-    /// apps spread across the range instead of all landing on the same
-    /// group, then probes forward avoiding groups used by this app.
+    /// (missing, -1, 0, out of range, duplicated within this app, or
+    /// reserved by another app's container / quarantine). Allocation is
+    /// global: `reserved` carries every group owned outside `entries`,
+    /// so two apps can never be handed the same group. The starting
+    /// point is hashed from the container UUID, then probes forward.
     /// Deterministic: the same index always allocates the same groups,
     /// which keeps recovery and tests reproducible. Entries that cannot
     /// be assigned (range exhausted) keep nil; callers on the launch path
     /// must treat that as an error, never as the bare group.
     /// Returns whether any entry changed.
     @discardableResult
-    static func assignKeychainGroups(to entries: inout [BoxContainerEntry]) -> Bool {
-        var used = Set<Int>()
+    static func assignKeychainGroups(to entries: inout [BoxContainerEntry],
+                                     reserved: Set<Int> = [],
+                                     priorityID: UUID? = nil) -> Bool {
+        var used = reserved.intersection(Set(keychainGroupRange))
         var changed = false
-        // First pass: keep the first holder of each valid group.
-        for index in entries.indices {
+        // The active container is considered first so a dormant container
+        // never keeps the group the launch path needs.
+        let order = entries.indices.sorted { lhs, rhs in
+            (entries[lhs].id == priorityID ? 0 : 1) < (entries[rhs].id == priorityID ? 0 : 1)
+        }
+        // First pass: keep the first holder of each valid, unreserved group.
+        var kept = Set<Int>()
+        for index in order {
             guard let group = entries[index].keychainGroupId,
                   keychainGroupRange.contains(group), !used.contains(group) else { continue }
             used.insert(group)
+            kept.insert(index)
         }
-        for index in entries.indices {
-            if let group = entries[index].keychainGroupId,
-               keychainGroupRange.contains(group),
-               entries.firstIndex(where: { $0.keychainGroupId == group }) == index {
-                continue
-            }
+        for index in order {
+            if kept.contains(index) { continue }
             var assigned: Int?
             let start = keychainGroupRange.lowerBound
                 + Int(Self.groupSeed(entries[index].id) % UInt64(keychainGroupRange.count))
@@ -151,38 +163,178 @@ struct BoxContainerStore {
         return raw.reduce(UInt64(0xcbf29ce484222325)) { ($0 ^ UInt64($1)) &* 0x100000001b3 }
     }
 
+    private var registryStore: BoxKeychainGroupRegistryStore {
+        BoxKeychainGroupRegistryStore(root: appDirectory.deletingLastPathComponent())
+    }
+
+    /// Reconcile the global group registry with every app's container
+    /// index and return the groups reserved outside `entries` plus the
+    /// registry to persist after allocation.
+    ///
+    /// Bootstrap: containers allocated before the registry existed are
+    /// claimed from their indexes (deterministic directory order; a
+    /// legacy cross-app collision keeps the first claimant and the other
+    /// container is reassigned by the caller). Owners whose container no
+    /// longer exists anywhere are quarantined until their items purge.
+    /// An unreadable sibling index blocks pruning/purging (its containers
+    /// may still be alive) but never blocks this app's own allocation
+    /// beyond the groups already registered.
+    private func reconcileRegistry(ownEntries: [BoxContainerEntry]) throws
+        -> (reserved: Set<Int>, registry: BoxKeychainGroupRegistry) {
+        let store = registryStore
+        var registry = try store.load()
+        let root = appDirectory.deletingLastPathComponent()
+        var allContainerIDs = Set(ownEntries.map(\.id))
+        var scanComplete = true
+        let siblings = (try? fm.contentsOfDirectory(atPath: root.path))?.sorted() ?? []
+        for name in siblings {
+            guard let appID = UUID(uuidString: name), appID != record.id else { continue }
+            let indexURL = root.appendingPathComponent(name)
+                .appendingPathComponent("ContainerIndex.json")
+            guard fm.fileExists(atPath: indexURL.path) else { continue }
+            do {
+                let values = try indexURL.resourceValues(
+                    forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+                guard values.isRegularFile == true, values.isSymbolicLink == false,
+                      let size = values.fileSize, size > 0, size <= 2 * 1024 * 1024 else {
+                    scanComplete = false
+                    continue
+                }
+                let sibling = try JSONDecoder().decode(
+                    BoxContainerIndex.self, from: Data(contentsOf: indexURL))
+                for entry in sibling.entries {
+                    allContainerIDs.insert(entry.id)
+                    guard let group = entry.keychainGroupId,
+                          Self.keychainGroupRange.contains(group),
+                          registry.owners[String(group)] == nil,
+                          !registry.quarantinedGroups.contains(group) else { continue }
+                    registry.owners[String(group)] = entry.id
+                }
+            } catch {
+                scanComplete = false
+            }
+        }
+        if scanComplete {
+            // Owners that vanished without a purge (deleted by an older
+            // build) keep their group quarantined, never reusable, until
+            // the leftover items are confirmed deleted.
+            for (key, owner) in registry.owners where !allContainerIDs.contains(owner) {
+                if let group = Int(key), Self.keychainGroupRange.contains(group),
+                   !registry.quarantinedGroups.contains(group) {
+                    registry.quarantinedGroups.append(group)
+                }
+                registry.owners.removeValue(forKey: key)
+            }
+            if let team = BoxKeychainGroups.currentTeamIdentifier() {
+                registry.quarantinedGroups.removeAll {
+                    BoxKeychainGroups.purge(teamIdentifier: team, suffix: $0)
+                }
+            }
+        }
+        let ownIDs = Set(ownEntries.map(\.id))
+        var reserved = Set(registry.quarantinedGroups.filter {
+            Self.keychainGroupRange.contains($0)
+        })
+        for (key, owner) in registry.owners where !ownIDs.contains(owner) {
+            if let group = Int(key), Self.keychainGroupRange.contains(group) {
+                reserved.insert(group)
+            }
+        }
+        return (reserved, registry)
+    }
+
+    /// Persist ownership for `entries` after allocation, releasing any
+    /// group this app's containers no longer hold.
+    private func recordOwnership(_ entries: [BoxContainerEntry],
+                                 registry: inout BoxKeychainGroupRegistry) throws {
+        let ownIDs = Set(entries.map(\.id))
+        registry.owners = registry.owners.filter { !ownIDs.contains($0.value) }
+        for entry in entries {
+            guard let group = entry.keychainGroupId,
+                  Self.keychainGroupRange.contains(group) else { continue }
+            registry.owners[String(group)] = entry.id
+        }
+        try registryStore.save(registry)
+    }
+
+    /// Delete a container's keychain items before its group can be
+    /// reused. Failure quarantines the group instead of freeing it, so a
+    /// later container can never inherit the deleted guest's login state.
+    /// A group registered to a different container (legacy collision) is
+    /// never purged from here: its items may belong to that guest.
+    func purgeKeychainGroup(for entry: BoxContainerEntry) {
+        guard let group = entry.keychainGroupId,
+              Self.keychainGroupRange.contains(group) else { return }
+        guard var registry = try? registryStore.load() else { return }
+        if let owner = registry.owners[String(group)], owner != entry.id { return }
+        let purged = BoxKeychainGroups.currentTeamIdentifier().map {
+            BoxKeychainGroups.purge(teamIdentifier: $0, suffix: group)
+        } ?? false
+        registry.owners.removeValue(forKey: String(group))
+        if !purged, !registry.quarantinedGroups.contains(group) {
+            registry.quarantinedGroups.append(group)
+        }
+        try? registryStore.save(registry)
+    }
+
     /// Rebuild the LC metadata from authoritative records, including after
     /// interruption between an index commit and its derived metadata write.
-    /// Missing/invalid keychain groups are allocated and persisted first.
-    /// When `activeContainerID` is given (launch path), that container must
-    /// end up with a group in 1...127: if none is available this throws
-    /// SEAL-BOX-511 and never writes -1/0 into the active container's
-    /// plist, so a Guest can never fall back to Seal's own bare group.
+    /// Missing/invalid keychain groups are allocated globally (1...127,
+    /// never another container's group, never the bare group) and
+    /// persisted first.
+    ///
+    /// Only the active container's metadata is authoritative for launch:
+    /// a damaged non-active container never blocks a healthy one, and an
+    /// unassigned container's plist is left untouched instead of being
+    /// written the -1 sentinel the runtime used to read as the bare
+    /// group. When `activeContainerID` is given (launch path), that
+    /// container must end up with a group or this throws SEAL-BOX-511;
+    /// a signing-team change since the groups were last used throws
+    /// once with an explicit non-migration notice.
     func synchronizeLCMetadata(_ index: BoxContainerIndex,
                                activeContainerID: UUID? = nil) throws {
+        let launchPath = activeContainerID != nil
+        let reconciled = try reconcileRegistry(ownEntries: index.entries)
+        let reserved = reconciled.reserved
+        var registry = reconciled.registry
+        if launchPath, let team = BoxKeychainGroups.currentTeamIdentifier() {
+            if let last = registry.lastTeamIdentifier, last != team {
+                registry.lastTeamIdentifier = team
+                try registryStore.save(registry)
+                throw BoxContainerError.keychainTeamChanged
+            }
+            if registry.lastTeamIdentifier == nil {
+                registry.lastTeamIdentifier = team
+            }
+        }
         var updated = index
-        if Self.assignKeychainGroups(to: &updated.entries) {
+        if Self.assignKeychainGroups(to: &updated.entries, reserved: reserved,
+                                     priorityID: updated.activeID) {
             try save(updated)
         }
-        var activeUnassigned = false
+        try recordOwnership(updated.entries, registry: &registry)
         for entry in updated.entries {
-            if let group = entry.keychainGroupId, Self.keychainGroupRange.contains(group) {
+            let isActive = entry.id == updated.activeID
+            guard let group = entry.keychainGroupId,
+                  Self.keychainGroupRange.contains(group) else {
+                if isActive, launchPath {
+                    throw BoxContainerError.keychainGroupUnavailable
+                }
+                continue
+            }
+            if isActive {
                 try BoxLCContainerMetadata.write(directory: path(entry.id), name: entry.name,
                                                  appIdentifier: record.bundleIdentifier,
                                                  keychainGroupId: group)
-            } else if entry.id == updated.activeID {
-                // Never write -1/0 into the active container's plist, even
-                // on non-launch paths; only the launch path throws for it.
-                activeUnassigned = entry.id == activeContainerID
             } else {
-                // Non-active containers may carry the -1 unassigned sentinel;
-                // they are allocated before any launch that activates them.
-                try BoxLCContainerMetadata.write(directory: path(entry.id), name: entry.name,
-                                                 appIdentifier: record.bundleIdentifier,
-                                                 keychainGroupId: -1)
+                // Best-effort refresh; a damaged dormant container must
+                // not block the active one. It is rewritten when it
+                // becomes active, before any launch reads it.
+                try? BoxLCContainerMetadata.write(directory: path(entry.id), name: entry.name,
+                                                  appIdentifier: record.bundleIdentifier,
+                                                  keychainGroupId: group)
             }
         }
-        if activeUnassigned { throw BoxContainerError.keychainGroupUnavailable }
     }
 
     static func normalizedName(_ text: String) throws -> String {
@@ -207,9 +359,25 @@ struct BoxContainerStore {
         for case let url as URL in enumerator {
             try Task.checkCancellation()
             let v = try url.resourceValues(forKeys: Set(keys))
-            guard v.isSymbolicLink == false, v.isDirectory == true || v.isRegularFile == true,
-                  url.standardizedFileURL.path.hasPrefix(prefix) else { throw BoxContainerError.unsafeData }
+            guard url.standardizedFileURL.path.hasPrefix(prefix) else { throw BoxContainerError.unsafeData }
             let relative = String(url.standardizedFileURL.path.dropFirst(prefix.count))
+            // Symbolic links are never followed, copied or exported. The
+            // runtime's own <container>/tmp link (to the host temporary
+            // directory) is expected and normalized away; a guest-created
+            // link anywhere else is likewise excluded rather than
+            // bricking delete/clone/export/size for the whole container.
+            // Delete and clear-cache remove the link itself without
+            // touching its target.
+            if v.isSymbolicLink == true {
+                enumerator.skipDescendants()
+                continue
+            }
+            guard v.isDirectory == true || v.isRegularFile == true else {
+                // FIFOs/sockets/devices a guest may create: excluded from
+                // clone/export/size, never a reason to brick the container.
+                enumerator.skipDescendants()
+                continue
+            }
             guard ArchivePathValidator.isSafe(relative), output.count < 200_000 else { throw BoxContainerError.unsafeData }
             output.append((relative, url, v.isDirectory == true, Int64(v.fileSize ?? 0)))
         }
@@ -233,15 +401,57 @@ struct BoxContainerStore {
               free.uint64Value >= bytes else { throw BoxContainerError.insufficientSpace }
     }
 
+    /// Incremental size cache: a full tree walk per container on every
+    /// presentation is the refresh hot path. Sizes are cached per
+    /// container for 30s and invalidated by any mutation through
+    /// perform(); a guest writing while running can stale a size by at
+    /// most that window, which the next refresh after close corrects.
+    private static var sizeCache: [UUID: (at: Date, size: Int64?, cacheSize: Int64?)] = [:]
+    private static let sizeCacheLock = NSLock()
+
+    static func invalidateSizeCache() {
+        sizeCacheLock.lock(); defer { sizeCacheLock.unlock() }
+        sizeCache.removeAll()
+    }
+
+    private func cachedSizes(_ id: UUID) -> (size: Int64?, cacheSize: Int64?) {
+        Self.sizeCacheLock.lock()
+        let hit = Self.sizeCache[id]
+        Self.sizeCacheLock.unlock()
+        if let hit, Date().timeIntervalSince(hit.at) < 30 {
+            return (hit.size, hit.cacheSize)
+        }
+        let items = try? walk(path(id))
+        var size: Int64?
+        var cacheSize: Int64?
+        if let items {
+            // Single pass for total and cache sizes.
+            var total: Int64 = 0
+            var cache: Int64 = 0
+            var overflow = false
+            for item in items where !item.2 {
+                let (sum, bad) = total.addingReportingOverflow(item.3)
+                if bad || item.3 < 0 { overflow = true; break }
+                total = sum
+                if item.0.hasPrefix("Library/Caches/") { cache += item.3 }
+            }
+            if !overflow { size = total; cacheSize = cache }
+        }
+        Self.sizeCacheLock.lock()
+        Self.sizeCache[id] = (Date(), size, cacheSize)
+        Self.sizeCacheLock.unlock()
+        return (size, cacheSize)
+    }
+
     func presentation() throws -> BoxContainerPresentation {
         let index = try load()
         try synchronizeLCMetadata(index)
         return BoxContainerPresentation(containers: index.entries.map { entry in
-            let items = try? walk(path(entry.id))
+            let sizes = cachedSizes(entry.id)
             return BoxContainerRowModel(id: entry.id, name: entry.name,
                 relativePath: "BoxV2/Library/" + record.id.uuidString + "/Containers/" + entry.id.uuidString,
-                size: items.flatMap { try? bytes($0) },
-                cacheSize: items.flatMap { try? bytes($0.filter { $0.0.hasPrefix("Library/Caches/") }) },
+                size: sizes.size,
+                cacheSize: sizes.cacheSize,
                 createdAt: entry.createdAt, isRunning: false)
         }, activeContainerID: index.activeID)
     }
@@ -251,14 +461,31 @@ struct BoxContainerStore {
         var entry = BoxContainerEntry(id: UUID(), name: try Self.normalizedName(name), createdAt: Date())
         // Allocate the keychain group up front (new, cloned and restored
         // containers alike) so the metadata written below already carries
-        // it and the persisted entry matches. No group left: fail clearly
-        // instead of ever using Seal's bare group.
+        // it and the persisted entry matches. Allocation is global: groups
+        // owned by other apps' containers and quarantined groups are
+        // reserved. No group left: fail clearly instead of ever using
+        // Seal's bare group or sharing another guest's group.
+        let reconciled = try reconcileRegistry(ownEntries: index.entries)
+        let reserved = reconciled.reserved
+        var registry = reconciled.registry
         var probe = index.entries + [entry]
-        Self.assignKeychainGroups(to: &probe)
+        Self.assignKeychainGroups(to: &probe, reserved: reserved, priorityID: entry.id)
         guard let group = probe.last?.keychainGroupId else {
             throw BoxContainerError.keychainGroupUnavailable
         }
         entry.keychainGroupId = group
+        // Persist any repair of existing entries the probe performed so
+        // the index and registry never disagree about ownership. Write
+        // the repaired index back now, not only in the final save: if
+        // populate() below fails, the repair must not be lost and then
+        // re-probed differently on the next attempt.
+        let repaired = Array(probe.dropLast())
+        if repaired != index.entries {
+            var repairedIndex = index
+            repairedIndex.entries = repaired
+            try save(repairedIndex)
+        }
+        index.entries = repaired
         let pending = base.appendingPathComponent(".pending-" + entry.id.uuidString, isDirectory: true)
         let final = path(entry.id)
         try fm.createDirectory(at: pending, withIntermediateDirectories: false)
@@ -278,16 +505,22 @@ struct BoxContainerStore {
         index.entries.append(entry)
         index.activeID = entry.id
         try save(index)
+        // The index is committed; ownership recording is rebuilt by
+        // reconcile on the next allocation, so its failure must not
+        // delete a container the index now points at.
         published = false
+        try? recordOwnership(index.entries, registry: &registry)
     }
 
     func perform(_ action: BoxContainerAction, name: String? = nil, backup: URL? = nil) throws -> BoxContainerOperationResult {
+        defer { Self.invalidateSizeCache() }
         var index = try load()
         let current = index.activeID
         func requireCurrent(_ id: UUID) throws {
             guard id == current else { throw BoxContainerError.invalidOperation }
         }
         var exported: URL?
+        var notice: String?
         switch action {
         case .select(let id):
             guard index.entries.contains(where: { $0.id == id }) else { throw BoxContainerError.invalidOperation }
@@ -301,12 +534,31 @@ struct BoxContainerStore {
             let items = try walk(source)
             try space(UInt64(try bytes(items)), at: base)
             try add(&index, name: name ?? "克隆容器") { target in
-                for child in try fm.contentsOfDirectory(at: source, includingPropertiesForKeys: nil) {
+                // Copy from the walk list, not copyItem on top-level
+                // children: walk excludes symbolic links (the runtime
+                // tmp link and any guest-created link) so no link target
+                // outside the container is ever copied in.
+                // LCContainerInfo.plist is copied so spoof/isolate
+                // settings survive; add() rewrites name/app/group while
+                // preserving those fields. Keychain items are not
+                // copied: the clone gets its own group.
+                for item in items {
                     try Task.checkCancellation()
-                    if child.lastPathComponent == BoxLCContainerMetadata.filename { continue }
-                    try fm.copyItem(at: child, to: target.appendingPathComponent(child.lastPathComponent))
+                    let destination = target.appendingPathComponent(item.0)
+                    if item.2 {
+                        try fm.createDirectory(at: destination, withIntermediateDirectories: true)
+                    } else {
+                        try fm.createDirectory(at: destination.deletingLastPathComponent(),
+                                               withIntermediateDirectories: true)
+                        try fm.copyItem(at: item.1, to: destination)
+                    }
+                }
+                let tmp = target.appendingPathComponent("tmp", isDirectory: true)
+                if !fm.fileExists(atPath: tmp.path) {
+                    try fm.createDirectory(at: tmp, withIntermediateDirectories: false)
                 }
             }
+            notice = "克隆完成。钥匙串登录态不随克隆复制，新容器需要重新登录。"
         case .rename(let id):
             try requireCurrent(id)
             guard let i = index.entries.firstIndex(where: { $0.id == id }), let name else { throw BoxContainerError.invalidName }
@@ -315,14 +567,33 @@ struct BoxContainerStore {
         case .delete(let id):
             try requireCurrent(id)
             guard index.entries.count > 1 else { throw BoxContainerError.invalidOperation }
-            _ = try walk(path(id))
+            // No safety walk: a guest-created symlink or special file
+            // must never make its own container undeletable. Removing
+            // the tree removes links themselves, never their targets.
+            // Clear the guest's keychain items before the group returns
+            // to the pool; failure quarantines the group (see
+            // purgeKeychainGroup) so no new container inherits them.
+            if let entry = index.entries.first(where: { $0.id == id }) {
+                purgeKeychainGroup(for: entry)
+            }
             index.entries.removeAll { $0.id == id }
             guard let replacement = index.entries.first else { throw BoxContainerError.invalidIndex }
             index.activeID = replacement.id
-            // Publish valid survivors first; a cleanup failure can leave an
-            // unreferenced directory, never a catalog pointing to deleted data.
-            try save(index)
-            try fm.removeItem(at: path(id))
+            // Atomic from the catalog's point of view: rename the tree
+            // out of the live namespace first, commit the index, then
+            // delete the renamed tree. If the index commit fails the
+            // tree is renamed back untouched; if deletion fails the
+            // .deleted- orphan is retried by the library sweep and is
+            // never referenced by the index.
+            let trash = base.appendingPathComponent(".deleted-" + id.uuidString, isDirectory: true)
+            try fm.moveItem(at: path(id), to: trash)
+            do {
+                try save(index)
+            } catch {
+                try? fm.moveItem(at: trash, to: path(id))
+                throw error
+            }
+            try? fm.removeItem(at: trash)
         case .clearCache(let id):
             try requireCurrent(id)
             let library = path(id).appendingPathComponent("Library", isDirectory: true)
@@ -330,7 +601,8 @@ struct BoxContainerStore {
             try checkedDirectory(library)
             let cache = library.appendingPathComponent("Caches", isDirectory: true)
             guard fm.fileExists(atPath: cache.path) else { break }
-            _ = try walk(cache)
+            // No walk: removing children removes links themselves, and a
+            // guest-created link must not brick cache clearing.
             for child in try fm.contentsOfDirectory(at: cache, includingPropertiesForKeys: nil) {
                 try fm.removeItem(at: child)
             }
@@ -343,7 +615,7 @@ struct BoxContainerStore {
                 try importBackup(backup, into: target)
             }
         }
-        return BoxContainerOperationResult(presentation: try presentation(), backupURL: exported)
+        return BoxContainerOperationResult(presentation: try presentation(), backupURL: exported, notice: notice)
     }
 
     private struct BackupManifest: Codable {

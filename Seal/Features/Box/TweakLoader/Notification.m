@@ -26,7 +26,7 @@
 __attribute__((constructor))
 static void BoxNotificationGuestHooksInit(void) {
     if (!BoxGuestAppId()) return;
-    if ([BoxGuestAppInfo()[@"fixLocalNotification"] boolValue]) {
+    if (BoxGuestAppInfoBool(@"fixLocalNotification")) {
         NSString *hostBundleId = BoxHostBundleIdentifier();
         if (hostBundleId.length > 0) {
             [UNUserNotificationCenter.currentNotificationCenter setBundleIdentifier:hostBundleId];

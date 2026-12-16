@@ -4,6 +4,15 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$repo_root/Scripts/lib/release-config.sh"
 version="$(seal_release_version "$repo_root")"
+build_number="$(seal_build_number "$repo_root")"
+# 显示名期望与打包脚本同一口径：测试包默认「Seal 测试版」，正式包默认
+# 「Seal」，两者都可被对应环境变量覆盖。单独运行本脚本验测试包时须带
+# SEAL_TEST_VERSION（版本号校验本来也依赖它），显示名随之对齐。
+if [[ -n "${SEAL_TEST_VERSION:-}" ]]; then
+  expected_display_name="${SEAL_TEST_DISPLAY_NAME:-Seal 测试版}"
+else
+  expected_display_name="${SEAL_DISPLAY_NAME:-Seal}"
+fi
 
 if [[ $# -gt 1 ]]; then
   echo "用法：bash Scripts/verify-ipa.sh [Seal-${version}-<SHA前12位>.ipa 路径]" >&2
@@ -48,7 +57,24 @@ fi
 
 entries="$(unzip -Z1 "$ipa")"
 
-grep -q '^Payload/Seal.app/Info.plist$' <<<"$entries"
+# plist 字段读取：键缺失时输出空串而不是让 set -e 直接退出，
+# 这样「应为某值」与「应缺失」两种断言都能给出带字段名的报错。
+plist_value() {
+  plutil -extract "$2" raw "$1" 2>/dev/null || true
+}
+require_plist_value() {
+  local label="$1" file="$2" key="$3" expected="$4" actual
+  actual="$(plist_value "$file" "$key")"
+  if [[ "$actual" != "$expected" ]]; then
+    echo "${label} ${key} must be '${expected}'; found '${actual}'" >&2
+    exit 1
+  fi
+}
+
+if ! grep -Fxq 'Payload/Seal.app/Info.plist' <<<"$entries"; then
+  echo "Seal.app is missing Info.plist" >&2
+  exit 1
+fi
 for library in libCoreADI.so libstoreservicescore.so; do
   if ! grep -Fxq "Payload/Seal.app/Anisette/$library" <<<"$entries"; then
     echo "::error::Required Anisette library is missing from IPA: $library" >&2
@@ -59,8 +85,14 @@ done
 # `Seal.app/Frameworks/`，客应用靠它注入运行时钩子；缺了 Box 整体起不来，
 # 而且这种缺失不编译失败、只在真机点开客应用时才暴露 ⇒ 在这里正面要求存在。
 # ⚠️ 这不放宽下面对实验性 BoxProbe framework 的拒绝：放行的只有这一条确切路径。
-if ! grep -Fxq "Payload/Seal.app/Frameworks/TweakLoader.dylib" <<<"$entries"; then
-  echo "::error::Required TweakLoader library is missing from IPA: Frameworks/TweakLoader.dylib" >&2
+# 份数也必须恰好一份（审计 79）：根目录曾同时躺一份副本，外部签名器签的包
+# 两份都在，将来两份版本不一致时排查极难 ⇒ 任何位置的第二份都拒收。
+tweak_loader_count="$(grep -Ec '^Payload/Seal\.app/(.*/)?TweakLoader\.dylib$' <<<"$entries" || true)"
+tweak_loader_count="${tweak_loader_count//[[:space:]]/}"
+if [[ "$tweak_loader_count" != "1" ]] \
+  || ! grep -Fxq "Payload/Seal.app/Frameworks/TweakLoader.dylib" <<<"$entries"; then
+  echo "::error::IPA must contain exactly one TweakLoader.dylib, at Frameworks/TweakLoader.dylib; found ${tweak_loader_count} copies:" >&2
+  grep -E '^Payload/Seal\.app/(.*/)?TweakLoader\.dylib$' <<<"$entries" >&2 || true
   exit 1
 fi
 # 嵌入式扩展：**白名单**，不是「一律不许」。
@@ -76,6 +108,10 @@ fi
 #      那是守卫自己的误报。
 #   ② 放行 `PlugIns/` **只能是精确匹配那一条目录条目**，不能当成前缀 ——
 #      写成前缀会把 `PlugIns/Evil.appex/…` 一起放进来，让守卫比原来更弱。
+#
+# ⚠️ 三个扩展是**无条件必需**（审计 36）：整块检查不得再包在
+# 「PlugIns/ 存在才查」的条件里 —— 整个 PlugIns 目录缺失时条件为假、
+# 三个 appex 的存在性检查被整段跳过，无扩展的包照样通过交付。
 allowed_exact=(
   "Payload/Seal.app/PlugIns/"
   "Payload/Seal.app/PlugIns/SealLiveActivity.appex/"
@@ -87,71 +123,105 @@ allowed_prefixes=(
   "Payload/Seal.app/PlugIns/SealTunnel.appex/"
   "Payload/Seal.app/PlugIns/BoxLiveProcess.appex/"
 )
-if grep -q '^Payload/Seal\.app/PlugIns/' <<<"$entries"; then
-  while IFS= read -r entry; do
-    [[ -z "$entry" ]] && continue
-    allowed=0
-    for exact in "${allowed_exact[@]}"; do
-      [[ "$entry" == "$exact" ]] && { allowed=1; break; }
-    done
-    if [[ "$allowed" -ne 1 ]]; then
-      for prefix in "${allowed_prefixes[@]}"; do
-        if [[ "$entry" == "$prefix"* ]]; then
-          allowed=1
-          break
-        fi
-      done
-    fi
-    if [[ "$allowed" -ne 1 ]]; then
-      echo "Unexpected app extension in Seal IPA: $entry" >&2
-      exit 1
-    fi
-  done < <(grep '^Payload/Seal\.app/PlugIns/' <<<"$entries")
-  for extension in SealLiveActivity SealTunnel BoxLiveProcess; do
-    extension_path="Payload/Seal.app/PlugIns/${extension}.appex"
-    extension_prefix="${extension_path}/"
-    if ! grep -q "^${extension_prefix}" <<<"$entries"; then
-      echo "Seal IPA is missing required extension: ${extension}.appex" >&2
-      exit 1
-    fi
-    if ! grep -Fxq "${extension_path}/Info.plist" <<<"$entries"; then
-      echo "${extension}.appex is missing Info.plist" >&2
-      exit 1
-    fi
-    info_dir="$(mktemp -d)"
-    trap 'rm -rf "$info_dir"' EXIT
-    unzip -p "$ipa" Payload/Seal.app/Info.plist > "$info_dir/main.plist"
-    unzip -p "$ipa" "${extension_path}/Info.plist" > "$info_dir/extension.plist"
-    main_version="$(plutil -extract CFBundleShortVersionString raw "$info_dir/main.plist")"
-    extension_version="$(plutil -extract CFBundleShortVersionString raw "$info_dir/extension.plist")"
-    main_build="$(plutil -extract CFBundleVersion raw "$info_dir/main.plist")"
-    extension_build="$(plutil -extract CFBundleVersion raw "$info_dir/extension.plist")"
-    extension_point="$(plutil -extract NSExtension.NSExtensionPointIdentifier raw "$info_dir/extension.plist")"
-    executable="$(plutil -extract CFBundleExecutable raw "$info_dir/extension.plist")"
-    if [[ "$main_version" != "$extension_version" || "$main_build" != "$extension_build" ]]; then
-      echo "Seal and ${extension} versions must match (main: $main_version/$main_build; extension: $extension_version/$extension_build)" >&2
-      exit 1
-    fi
-    if [[ "$main_version" != "$version" ]]; then
-      echo "IPA version $main_version does not match Config/Version.xcconfig ($version)" >&2
-      exit 1
-    fi
-    if ! grep -Fxq "${extension_path}/${executable}" <<<"$entries"; then
-      echo "${extension}.appex is missing its executable: ${executable}" >&2
-      exit 1
-    fi
-    expected_point="com.apple.widgetkit-extension"
-    [[ "$extension" == "SealTunnel" ]] && expected_point="com.apple.networkextension.packet-tunnel"
-    [[ "$extension" == "BoxLiveProcess" ]] && expected_point="com.apple.ar.viewer"
-    if [[ "$extension_point" != "$expected_point" ]]; then
-      echo "${extension}.appex has an invalid NSExtensionPointIdentifier: $extension_point" >&2
-      exit 1
-    fi
+while IFS= read -r entry; do
+  [[ -z "$entry" ]] && continue
+  allowed=0
+  for exact in "${allowed_exact[@]}"; do
+    [[ "$entry" == "$exact" ]] && { allowed=1; break; }
   done
-  if ! grep -Fxq "Payload/Seal.app/PlugIns/SealLiveActivity.appex/Assets.car" <<<"$entries"; then
-    echo "SealLiveActivity.appex is missing its compiled asset catalog" >&2
+  if [[ "$allowed" -ne 1 ]]; then
+    for prefix in "${allowed_prefixes[@]}"; do
+      if [[ "$entry" == "$prefix"* ]]; then
+        allowed=1
+        break
+      fi
+    done
+  fi
+  if [[ "$allowed" -ne 1 ]]; then
+    echo "Unexpected app extension in Seal IPA: $entry" >&2
     exit 1
   fi
+done < <(grep '^Payload/Seal\.app/PlugIns/' <<<"$entries" || true)
+
+info_dir="$(mktemp -d)"
+trap 'rm -rf "$info_dir"' EXIT
+unzip -p "$ipa" Payload/Seal.app/Info.plist > "$info_dir/main.plist"
+
+# 四包元数据断言（审计 80）：单独运行本脚本也必须查 bundle ID / 显示名 /
+# 版本 / 构建号 / PrincipalClass，不能只靠打包脚本事后补查。bundle ID 必须是
+# 规范 ID —— 带 team 后缀的 appex ID 会让真机多任务静默失败、回退经典模式。
+require_plist_value "Seal.app" "$info_dir/main.plist" CFBundleIdentifier "com.mjorb.seal"
+require_plist_value "Seal.app" "$info_dir/main.plist" SealOriginalBundleIdentifier "com.mjorb.seal"
+require_plist_value "Seal.app" "$info_dir/main.plist" CFBundleName "Seal"
+require_plist_value "Seal.app" "$info_dir/main.plist" CFBundleDisplayName "$expected_display_name"
+require_plist_value "Seal.app" "$info_dir/main.plist" CFBundleExecutable "Seal"
+require_plist_value "Seal.app" "$info_dir/main.plist" CFBundleShortVersionString "$version"
+require_plist_value "Seal.app" "$info_dir/main.plist" CFBundleVersion "$build_number"
+
+for extension in SealLiveActivity SealTunnel BoxLiveProcess; do
+  extension_path="Payload/Seal.app/PlugIns/${extension}.appex"
+  extension_prefix="${extension_path}/"
+  if ! grep -q "^${extension_prefix}" <<<"$entries"; then
+    echo "Seal IPA is missing required extension: ${extension}.appex" >&2
+    exit 1
+  fi
+  if ! grep -Fxq "${extension_path}/Info.plist" <<<"$entries"; then
+    echo "${extension}.appex is missing Info.plist" >&2
+    exit 1
+  fi
+  case "$extension" in
+    SealLiveActivity)
+      expected_id="com.mjorb.seal.LiveActivity"
+      expected_point="com.apple.widgetkit-extension"
+      expected_principal=""
+      expected_extension_display=""
+      ;;
+    SealTunnel)
+      expected_id="com.mjorb.seal.SealTunnel"
+      expected_point="com.apple.networkextension.packet-tunnel"
+      expected_principal="SealTunnel.SealPacketTunnelProvider"
+      expected_extension_display=""
+      ;;
+    BoxLiveProcess)
+      expected_id="com.mjorb.seal.BoxLiveProcess"
+      expected_point="com.apple.ar.viewer"
+      expected_principal="BoxLiveProcessHandler"
+      expected_extension_display="BoxLiveProcess"
+      ;;
+  esac
+  unzip -p "$ipa" "${extension_path}/Info.plist" > "$info_dir/extension.plist"
+  require_plist_value "${extension}.appex" "$info_dir/extension.plist" CFBundleIdentifier "$expected_id"
+  require_plist_value "${extension}.appex" "$info_dir/extension.plist" CFBundleName "$extension"
+  # LiveActivity / SealTunnel 的 Info.plist 没有 CFBundleDisplayName 键，
+  # 显示名回退 CFBundleName（上面已断言）；若将来出现该键，必须与产品名一致。
+  # BoxLiveProcess 显式声明了显示名，要求精确相等。
+  extension_display="$(plist_value "$info_dir/extension.plist" CFBundleDisplayName)"
+  if [[ -n "$expected_extension_display" ]]; then
+    if [[ "$extension_display" != "$expected_extension_display" ]]; then
+      echo "${extension}.appex CFBundleDisplayName must be '${expected_extension_display}'; found '${extension_display}'" >&2
+      exit 1
+    fi
+  elif [[ -n "$extension_display" && "$extension_display" != "$extension" ]]; then
+    echo "${extension}.appex CFBundleDisplayName must be absent or '${extension}'; found '${extension_display}'" >&2
+    exit 1
+  fi
+  require_plist_value "${extension}.appex" "$info_dir/extension.plist" CFBundleExecutable "$extension"
+  require_plist_value "${extension}.appex" "$info_dir/extension.plist" CFBundleShortVersionString "$version"
+  require_plist_value "${extension}.appex" "$info_dir/extension.plist" CFBundleVersion "$build_number"
+  require_plist_value "${extension}.appex" "$info_dir/extension.plist" \
+    NSExtension.NSExtensionPointIdentifier "$expected_point"
+  # PrincipalClass：SealTunnel / BoxLiveProcess 必须精确命中；
+  # LiveActivity 是 widget 扩展、无此键，要求缺失（空串）。
+  require_plist_value "${extension}.appex" "$info_dir/extension.plist" \
+    NSExtension.NSExtensionPrincipalClass "$expected_principal"
+  if ! grep -Fxq "${extension_path}/${extension}" <<<"$entries"; then
+    echo "${extension}.appex is missing its executable: ${extension}" >&2
+    exit 1
+  fi
+done
+if ! grep -Fxq "Payload/Seal.app/PlugIns/SealLiveActivity.appex/Assets.car" <<<"$entries"; then
+  echo "SealLiveActivity.appex is missing its compiled asset catalog" >&2
+  exit 1
 fi
 if grep -Eqi '\.(p12|pfx|p8|key|mobileprovision)$|PairingFile\.plist$|Auth\.json$|SealLoopbackTLS\.json$' <<<"$entries"; then
   echo "Sensitive signing material found in IPA" >&2
@@ -163,10 +233,13 @@ if grep -Eq "^Payload/Seal\\.app/(Extensions/|Frameworks/BoxProbe(Guest|Plugin)\
   exit 1
 fi
 
+# audit 同时查四包 Mach-O 存在性（含 BoxLiveProcess，审计 36）与代码签名里
+# 种子 entitlements 是否齐全（主 App 129 组、BoxLiveProcess 128 组 +
+# increased-memory、SealTunnel packet-tunnel、LiveActivity App Group）。
 python3 "$repo_root/Scripts/audit-release-ipa.py" "$ipa"
 
 mkdir -p "$repo_root/build"
 unzip -p "$ipa" Payload/Seal.app/Info.plist > "$repo_root/build/Seal-Info.plist"
 plutil -lint "$repo_root/build/Seal-Info.plist"
 
-echo "Unsigned IPA verification passed (SealLiveActivity, SealTunnel, TweakLoader.dylib only)."
+echo "Unsigned IPA verification passed (SealLiveActivity, SealTunnel, BoxLiveProcess, TweakLoader.dylib only)."

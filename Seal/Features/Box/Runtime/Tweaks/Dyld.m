@@ -8,9 +8,12 @@
 //  Created by s s on 2025/2/7.
 //
 #include <dlfcn.h>
+#include <pthread.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/mman.h>
 #import "litehook.h"
+#import "BoxDyldCacheFormat.h"
 #import "LCMachOUtils.h"
 #include "mach_excServer.h"
 #import "BoxUtils.h"
@@ -60,13 +63,17 @@ static void ensureBreakpointExceptionHandler(void) {
 
 static void overwriteAppExecutableFileType(void) {
     struct mach_header_64* appImageMachOHeader = (struct mach_header_64*) orig_dyld_get_image_header(appMainImageIndex);
-    kern_return_t kret = builtin_vm_protect(mach_task_self(), (vm_address_t)appImageMachOHeader, sizeof(appImageMachOHeader), false, PROT_READ | PROT_WRITE | VM_PROT_COPY);
+    if(!appImageMachOHeader) {
+        NSLog(@"[Box] guest image header not found, filetype not overwritten");
+        return;
+    }
+    kern_return_t kret = builtin_vm_protect(mach_task_self(), (vm_address_t)appImageMachOHeader, sizeof(*appImageMachOHeader), false, PROT_READ | PROT_WRITE | VM_PROT_COPY);
     if(kret != KERN_SUCCESS) {
         NSLog(@"[LC] failed to change appImageMachOHeader to rw");
     } else {
         NSLog(@"[LC] changed appImageMachOHeader to rw");
         appImageMachOHeader->filetype = MH_EXECUTE;
-        builtin_vm_protect(mach_task_self(), (vm_address_t)appImageMachOHeader, sizeof(appImageMachOHeader), false,  PROT_READ);
+        builtin_vm_protect(mach_task_self(), (vm_address_t)appImageMachOHeader, sizeof(*appImageMachOHeader), false,  PROT_READ);
     }
 }
 
@@ -84,6 +91,9 @@ static inline int translateImageIndex(int origin) {
 }
 
 void* hook_dlsym(void * __handle, const char * __symbol) {
+    if(!__symbol) {
+        return orig_dlsym(__handle, __symbol);
+    }
     if(__handle == (void*)RTLD_MAIN_ONLY) {
         if(strcmp(__symbol, MH_EXECUTE_SYM) == 0) {
             if(!appExecutableFileTypeOverwritten) {
@@ -93,25 +103,25 @@ void* hook_dlsym(void * __handle, const char * __symbol) {
             return (void*)orig_dyld_get_image_header(appMainImageIndex);
         }
         __handle = appExecutableHandle;
-    } else if (__handle != (void*)RTLD_SELF && __handle != (void*)RTLD_NEXT) {
-        void* ans = orig_dlsym(__handle, __symbol);
-        if(!ans) {
-            return 0;
-        }
-        for(int i = 0; i < gRebindCount; i++) {
-            global_rebind rebind = gRebinds[i];
-            if(ans == rebind.replacee) {
-                return rebind.replacement;
-            }
-        }
-        return ans;
     }
-    
-    __attribute__((musttail)) return orig_dlsym(__handle, __symbol);
+    void* ans = orig_dlsym(__handle, __symbol);
+    if(!ans) {
+        return 0;
+    }
+    // RTLD_SELF / RTLD_NEXT / RTLD_DEFAULT used to return the real
+    // function unchecked, bypassing every litehook hook (keychain,
+    // defaults, dlopen). All handles now consult the rebind table.
+    void* replacement = litehook_lookup_rebind(ans);
+    return replacement ?: ans;
 }
 
 uint32_t hook_dyld_image_count(void) {
-    return orig_dyld_image_count() - 1 - (uint32_t)tweakLoaderLoaded;
+    uint32_t count = orig_dyld_image_count();
+    uint32_t hidden = 1 + (uint32_t)tweakLoaderLoaded;
+    if(count <= hidden) {
+        return count ? 1 : 0;
+    }
+    return count - hidden;
 }
 
 const struct mach_header* hook_dyld_get_image_header(uint32_t image_index) {
@@ -128,16 +138,34 @@ const char* hook_dyld_get_image_name(uint32_t image_index) {
 
 void hideLiveContainerImageCallback(const struct mach_header* header, intptr_t vmaddr_slide) {
     Dl_info info;
-    dladdr(header, &info);
-    if(!strncmp(info.dli_fname, boxHostBundlePath, strlen(boxHostBundlePath)) || strstr(info.dli_fname, "/procursus/") != 0) {
+    if(!header || dladdr(header, &info) == 0 || !info.dli_fname) {
+        return;
+    }
+    size_t hostPathLen = boxHostBundlePath ? strlen(boxHostBundlePath) : 0;
+    bool isHostImage = hostPathLen > 0 &&
+        strncmp(info.dli_fname, boxHostBundlePath, hostPathLen) == 0 &&
+        (info.dli_fname[hostPathLen] == '/' || info.dli_fname[hostPathLen] == '\0');
+    if(isHostImage || strstr(info.dli_fname, "/procursus/") != 0) {
         char fakePath[PATH_MAX];
-        snprintf(fakePath, sizeof(fakePath), "/usr/lib/%p.dylib", header);
-        kern_return_t ret = vm_protect(mach_task_self(), (vm_address_t)info.dli_fname, PATH_MAX, false, PROT_READ | PROT_WRITE);
+        int fakeLen = snprintf(fakePath, sizeof(fakePath), "/usr/lib/%p.dylib", header);
+        // The dyld path string is rewritten in place; never write past
+        // the original storage.
+        if(fakeLen < 0 || (size_t)fakeLen >= strlen(info.dli_fname)) {
+            return;
+        }
+        vm_address_t pageStart = (vm_address_t)info.dli_fname & ~(vm_address_t)(PAGE_SIZE - 1);
+        vm_size_t pageLen = ((vm_address_t)info.dli_fname + fakeLen + 1) - pageStart;
+        kern_return_t ret = vm_protect(mach_task_self(), pageStart, pageLen, false, PROT_READ | PROT_WRITE | VM_PROT_COPY);
         if(ret != KERN_SUCCESS) {
+            if(!os_tpro_is_supported()) {
+                return;
+            }
             os_thread_self_restrict_tpro_to_rw();
         }
-        strcpy((char *)info.dli_fname, fakePath);
-        if(ret != KERN_SUCCESS) {
+        memcpy((char *)info.dli_fname, fakePath, (size_t)fakeLen + 1);
+        if(ret == KERN_SUCCESS) {
+            vm_protect(mach_task_self(), pageStart, pageLen, false, PROT_READ);
+        } else {
             os_thread_self_restrict_tpro_to_ro();
         }
     }
@@ -168,24 +196,83 @@ static NSMutableDictionary* boxLoadSymbolOffsetCache(void) {
     return cache ?: [NSMutableDictionary dictionary];
 }
 
+// Extent of the image/cache starting at `header`, used to bound cached
+// symbol offsets. The cache plist lives in the host sandbox, which guest
+// code in classic mode can also write, so a cached offset must never be
+// trusted to point outside the image it claims to belong to.
+static uint64_t boxImageExtent(mach_header_u* header) {
+    if(!header) return 0;
+    if(memcmp(header, "dyld_v", 6) == 0) {
+        struct dyld_cache_header* dsc = (struct dyld_cache_header*)header;
+        if(dsc->sharedRegionSize > 0 && dsc->sharedRegionSize < (64ULL << 30)) {
+            return dsc->sharedRegionSize;
+        }
+        return 0;
+    }
+    if(header->magic != MH_MAGIC_64) return 0;
+    uint64_t base = UINT64_MAX;
+    uint64_t end = 0;
+    uint32_t off = 0;
+    for(uint32_t i = 0; i < header->ncmds && off + sizeof(struct load_command) <= header->sizeofcmds; i++) {
+        struct load_command* lc = (struct load_command*)((uintptr_t)header + sizeof(mach_header_u) + off);
+        if(lc->cmdsize < sizeof(struct load_command) || off + lc->cmdsize > header->sizeofcmds) break;
+        if(lc->cmd == LC_SEGMENT_64 && lc->cmdsize >= sizeof(struct segment_command_64)) {
+            struct segment_command_64* seg = (struct segment_command_64*)lc;
+            if(seg->vmsize > 0) {
+                if(seg->vmaddr < base) base = seg->vmaddr;
+                uint64_t segEnd = seg->vmaddr + seg->vmsize;
+                if(segEnd > end) end = segEnd;
+            }
+        }
+        off += lc->cmdsize;
+    }
+    if(base == UINT64_MAX || end <= base || end - base > (16ULL << 30)) return 0;
+    return end - base;
+}
+
 void* getCachedSymbol(NSString* symbolName, mach_header_u* header) {
-    NSDictionary* symbolOffsetDict = boxLoadSymbolOffsetCache()[symbolName];
-    if(!symbolOffsetDict) {
+    if(!symbolName || !header) {
         return NULL;
     }
-    NSData* cachedSymbolUUID = symbolOffsetDict[@"uuid"];
-    if(!cachedSymbolUUID) {
+    id entry = boxLoadSymbolOffsetCache()[symbolName];
+    if(![entry isKindOfClass:NSDictionary.class]) {
+        return NULL;
+    }
+    NSDictionary* symbolOffsetDict = entry;
+    id cachedUUIDValue = symbolOffsetDict[@"uuid"];
+    id offsetValue = symbolOffsetDict[@"offset"];
+    if(![cachedUUIDValue isKindOfClass:NSData.class] ||
+       ![offsetValue isKindOfClass:NSNumber.class]) {
+        return NULL;
+    }
+    NSData* cachedSymbolUUID = cachedUUIDValue;
+    if(cachedSymbolUUID.length != 16) {
         return NULL;
     }
     const uint8_t* uuid = LCGetMachOUUID(header);
-    if(!uuid || memcmp(uuid, [cachedSymbolUUID bytes], 16)) {
+    if(!uuid || memcmp(uuid, cachedSymbolUUID.bytes, 16)) {
         return NULL;
     }
-
-    return (void*)header + [symbolOffsetDict[@"offset"] unsignedLongLongValue];
+    uint64_t offset = [offsetValue unsignedLongLongValue];
+    uint64_t extent = boxImageExtent(header);
+    if(extent == 0 || offset >= extent) {
+        NSLog(@"[Box] discarding cached symbol %@ offset %llu outside image extent %llu",
+              symbolName, offset, extent);
+        return NULL;
+    }
+    return (void*)header + offset;
 }
 
 void saveCachedSymbol(NSString* symbolName, mach_header_u* header, uint64_t offset) {
+    if(!symbolName || !header) {
+        return;
+    }
+    uint64_t extent = boxImageExtent(header);
+    if(extent == 0 || offset >= extent) {
+        NSLog(@"[Box] not caching symbol %@ offset %llu outside image extent %llu",
+              symbolName, offset, extent);
+        return;
+    }
     const uint8_t* uuid = LCGetMachOUUID(header);
     NSString* path = boxSymbolOffsetCachePath();
     if(!uuid || !path) {
@@ -218,44 +305,62 @@ uint32_t hook_dyld_get_program_sdk_version(void* dyldApiInstancePtr) {
 
 
 bool performHookDyldApi(const char* functionName, uint32_t adrpOffset, void** origFunction, void* hookFunction) {
-    
+    if(!functionName || !origFunction || !hookFunction) {
+        return false;
+    }
     uint32_t* baseAddr = dlsym(RTLD_DEFAULT, functionName);
-    assert(baseAddr != 0);
-    uint32_t* adrpInstPtr = baseAddr + adrpOffset;
+    if(!baseAddr) {
+        NSLog(@"[Box] performHookDyldApi: %s not found", functionName);
+        return false;
+    }
+    uint32_t* scanStart = baseAddr + adrpOffset;
 
-    // find the following instruction pattern: 1 adrp + 2 ldr
+    // Find the following instruction pattern: 1 adrp + 2 ldr
     // adrp    x8, 0x1e6cf0000
     // ldr     x0, [x8, #0x30]  {dyld4::gAPIs}
     // ldr     x16, [x0]
-    
-    static long adrpExtraOffset = -1;
-    if(adrpExtraOffset == -1) {
-        // let't hope the function is not longer than 200 instructions
-        uint32_t* end = baseAddr + 200;
-        for(uint32_t* cur = adrpInstPtr;cur < end;++cur) {
-            if ((*cur & 0x9f000000) != 0x90000000) {
-                continue;
-            }
-            if ((*(cur+1) & 0xFFC00000) != 0xF9400000) {
-                continue;
-            }
-            if ((*(cur+2) & 0xFFC00000) != 0xF9400000) {
-                continue;
-            }
-            adrpExtraOffset = cur - adrpInstPtr;
-            break;
+    // Each function is located independently: the prologue shape differs
+    // per function, and reusing the first function's offset for the next
+    // one computed a wrong vtable slot and wrote a function pointer to
+    // an arbitrary address.
+    uint32_t* adrpInstPtr = NULL;
+    uint32_t* scanEnd = scanStart + 200;
+    for(uint32_t* cur = scanStart; cur + 2 < scanEnd; ++cur) {
+        if ((*cur & 0x9f000000) != 0x90000000) {
+            continue;
         }
-        assert(adrpExtraOffset != -1);
+        if ((*(cur+1) & 0xFFC00000) != 0xF9400000) {
+            continue;
+        }
+        if ((*(cur+2) & 0xFFC00000) != 0xF9400000) {
+            continue;
+        }
+        // Register pairing: ldr1 base == adrp dest, ldr2 base == ldr1 dest.
+        if (((*(cur+1) >> 5) & 0x1F) != (*cur & 0x1F)) {
+            continue;
+        }
+        if (((*(cur+2) >> 5) & 0x1F) != (*(cur+1) & 0x1F)) {
+            continue;
+        }
+        adrpInstPtr = cur;
+        break;
     }
-    
-    adrpInstPtr += adrpExtraOffset;
+    if(!adrpInstPtr) {
+        NSLog(@"[Box] performHookDyldApi: adrp/ldr pattern not found in %s", functionName);
+        return false;
+    }
 
     void* gdyldPtr = (void*)aarch64_emulate_adrp_ldr(*adrpInstPtr, *(adrpInstPtr + 1), (uint64_t)adrpInstPtr);
-    
-    assert(gdyldPtr != 0);
-    assert(*(void**)gdyldPtr != 0);
+    if(!gdyldPtr || !*(void**)gdyldPtr) {
+        NSLog(@"[Box] performHookDyldApi: gAPIs pointer invalid for %s", functionName);
+        return false;
+    }
     void* vtablePtr = **(void***)gdyldPtr;
-    
+    if(!vtablePtr) {
+        NSLog(@"[Box] performHookDyldApi: vtable invalid for %s", functionName);
+        return false;
+    }
+
     void* vtableFunctionPtr = 0;
     uint32_t* movInstPtr = adrpInstPtr + 6;
 
@@ -270,23 +375,31 @@ bool performHookDyldApi(const char* functionName, uint32_t adrpOffset, void** or
     } else {
         // arm64
         uint32_t* ldrInstPtr2 = adrpInstPtr + 3;
-        assert((*ldrInstPtr2 & 0xBFC00000) == 0xB9400000);
+        if((*ldrInstPtr2 & 0xBFC00000) != 0xB9400000) {
+            NSLog(@"[Box] performHookDyldApi: unexpected instruction shape in %s", functionName);
+            return false;
+        }
         uint32_t size2 = (*ldrInstPtr2 & 0xC0000000) >> 30;
         uint32_t imm12_2 = (*ldrInstPtr2 & 0x3FFC00) >> 10;
         vtableFunctionPtr = vtablePtr + (imm12_2 << size2);
     }
+    if(!vtableFunctionPtr || ((uintptr_t)vtableFunctionPtr & (sizeof(void*) - 1)) != 0) {
+        NSLog(@"[Box] performHookDyldApi: vtable slot invalid for %s", functionName);
+        return false;
+    }
 
-    
     kern_return_t ret = builtin_vm_protect(mach_task_self(), (mach_vm_address_t)vtableFunctionPtr, sizeof(uintptr_t), false, PROT_READ | PROT_WRITE | VM_PROT_COPY);
     if(ret != KERN_SUCCESS) {
-        assert(os_tpro_is_supported());
+        if(!os_tpro_is_supported()) {
+            NSLog(@"[Box] performHookDyldApi: cannot make vtable slot writable for %s", functionName);
+            return false;
+        }
         os_thread_self_restrict_tpro_to_rw();
     }
     *origFunction = (void*)*(void**)vtableFunctionPtr;
     *(uint64_t*)vtableFunctionPtr = (uint64_t)hookFunction;
     builtin_vm_protect(mach_task_self(), (mach_vm_address_t)vtableFunctionPtr, sizeof(uintptr_t), false, PROT_READ);
     if(ret != KERN_SUCCESS) {
-        assert(os_tpro_is_supported());
         os_thread_self_restrict_tpro_to_ro();
     }
     return true;
@@ -294,6 +407,7 @@ bool performHookDyldApi(const char* functionName, uint32_t adrpOffset, void** or
 
 bool initGuestSDKVersionInfo(void) {
     void* dyldBase = getDyldBase();
+    if(!dyldBase) return false;
     // it seems Apple is constantly changing findVersionSetEquivalent's signature so we directly search sVersionMap instead
     uint32_t* versionMapPtr = getCachedSymbol(@"__ZN5dyld3L11sVersionMapE", dyldBase);
     // check if the cached pointer is valid in case dyld is swapped by Dopamine. #1454
@@ -309,17 +423,23 @@ bool initGuestSDKVersionInfo(void) {
         } else {
             offset = LCFindSymbolOffset(dyldPath, "__ZN5dyld3L11sVersionMapE");
         }
-        assert(offset);
+        if(!offset) {
+            NSLog(@"[Box] sVersionMap symbol not found; SDK spoof disabled");
+            return false;
+        }
         versionMapPtr = dyldBase + offset;
         saveCachedSymbol(@"__ZN5dyld3L11sVersionMapE", dyldBase, offset);
     }
     
-    assert(versionMapPtr);
+    if(!versionMapPtr) return false;
     // however sVersionMap's struct size is also unknown, but we can figure it out
     // we assume the size is 10K so we won't need to change this line until maybe iOS 40
     uint32_t* versionMapEnd = versionMapPtr + 2560;
     // ensure the first is versionSet and the third is iOS version (5.0.0)
-    assert(versionMapPtr[0] == 0x07db0901 && versionMapPtr[2] == 0x00050000);
+    if(versionMapPtr[0] != 0x07db0901 || versionMapPtr[2] != 0x00050000) {
+        NSLog(@"[Box] sVersionMap shape unexpected; SDK spoof disabled");
+        return false;
+    }
     // get struct size. we assume size is smaller then 128. appearently Apple won't have so many platforms
     uint32_t size = 0;
     for(int i = 1; i < 128; ++i) {
@@ -329,7 +449,10 @@ bool initGuestSDKVersionInfo(void) {
             break;
         }
     }
-    assert(size);
+    if(!size) {
+        NSLog(@"[Box] sVersionMap entry size not found; SDK spoof disabled");
+        return false;
+    }
     
     NSOperatingSystemVersion currentVersion = [[NSProcessInfo processInfo] operatingSystemVersion];
     uint32_t maxVersion = ((uint32_t)currentVersion.majorVersion << 16) | ((uint32_t)currentVersion.minorVersion << 8);
@@ -356,33 +479,52 @@ bool initGuestSDKVersionInfo(void) {
 
 #if TARGET_OS_MACCATALYST || TARGET_OS_SIMULATOR
 void DyldHookLoadableIntoProcess(void) {
-    uint32_t *patchAddr = (uint32_t *)litehook_find_symbol(getDyldBase(), "__ZNK6mach_o6Header19loadableIntoProcessENS_8PlatformE7CStringb");
+    void *dyldBase = getDyldBase();
+    uint32_t *patchAddr = dyldBase
+        ? (uint32_t *)litehook_find_symbol(dyldBase, "__ZNK6mach_o6Header19loadableIntoProcessENS_8PlatformE7CStringb")
+        : NULL;
+    if(!patchAddr) {
+        NSLog(@"[Box] loadableIntoProcess symbol not found; patch skipped");
+        return;
+    }
     size_t patchSize = sizeof(uint32_t[2]);
 
     kern_return_t kret;
     kret = builtin_vm_protect(mach_task_self(), (vm_address_t)patchAddr, patchSize, false, PROT_READ | PROT_WRITE | VM_PROT_COPY);
-    assert(kret == KERN_SUCCESS);
+    if(kret != KERN_SUCCESS) {
+        NSLog(@"[Box] loadableIntoProcess patch: vm_protect failed");
+        return;
+    }
 
     patchAddr[0] = 0xD2800020; // mov x0, #1
     patchAddr[1] = 0xD65F03C0; // ret
 
-    kret = builtin_vm_protect(mach_task_self(), (vm_address_t)patchAddr, patchSize, false, PROT_READ | PROT_EXEC);
-    assert(kret == KERN_SUCCESS);
+    builtin_vm_protect(mach_task_self(), (vm_address_t)patchAddr, patchSize, false, PROT_READ | PROT_EXEC);
 }
 #endif
 
 void DyldHooksInit(bool hideLiveContainer, bool hookDlopen, uint32_t spoofSDKVersion) {
     // iterate through loaded images and find LiveContainer it self
     int imageCount = _dyld_image_count();
+    bool foundHostImage = false;
     for(int i = 0; i < imageCount; ++i) {
         const struct mach_header* currentImageHeader = _dyld_get_image_header(i);
-        if(currentImageHeader->filetype == MH_EXECUTE) {
+        if(currentImageHeader && currentImageHeader->filetype == MH_EXECUTE) {
             lcImageIndex = i;
+            foundHostImage = true;
             break;
         }
     }
+    if(hideLiveContainer && !foundHostImage) {
+        NSLog(@"[Box] host image not found; hide hooks not installed");
+        hideLiveContainer = false;
+    }
     
-    boxHostBundlePath = NSUserDefaults.boxHostBundle.bundlePath.fileSystemRepresentation;
+    // fileSystemRepresentation is autoreleased; own a copy for the
+    // process lifetime (the add-image callback reads it at any time).
+    const char* hostBundlePath = NSUserDefaults.boxHostBundle.bundlePath.fileSystemRepresentation;
+    free((void*)boxHostBundlePath);
+    boxHostBundlePath = hostBundlePath ? strdup(hostBundlePath) : NULL;
     orig_dyld_get_image_header = _dyld_get_image_header;
     
     // hook dlsym to solve RTLD_MAIN_ONLY, hook other functions to hide LiveContainer itself
@@ -426,8 +568,11 @@ void* getGuestAppHeader(void) {
 #else
 #define HOOK_LOCK_1ST_ARG
 #endif
-static void *lockPtrToIgnore;
-static mach_port_t tidToIgnore;
+// Thread-local: the ignore state belongs to the thread performing
+// dlopen_nolock. As globals, a concurrent dlopen on another thread could
+// have its dyld lock ignored (or ignore the wrong lock) and deadlock.
+static _Thread_local void *lockPtrToIgnore;
+static _Thread_local mach_port_t tidToIgnore;
 void hook_libdyld_os_unfair_recursive_lock_lock_with_options(HOOK_LOCK_1ST_ARG void* lock, uint32_t options) {
     if(!lockPtrToIgnore) lockPtrToIgnore = lock;
     if(lock != lockPtrToIgnore || tidToIgnore != mach_thread_self()) {
@@ -449,14 +594,19 @@ bool hook_libdyld_os_unfair_recursive_lock_trylock(HOOK_LOCK_1ST_ARG void* lock)
 }
 
 static void* findDyldSymbolWithCache(NSString* symbolName, void** ptrStorage) {
+    if(!ptrStorage) return NULL;
     if(*ptrStorage) {
         return *ptrStorage;
     }
     void *dyldBase = getDyldBase();
+    if(!dyldBase) return NULL;
     *ptrStorage = getCachedSymbol(symbolName, dyldBase);
     if(!*ptrStorage) {
-        void *dyldBase = getDyldBase();
         uint64_t offset = LCFindSymbolOffset("/usr/lib/dyld", symbolName.UTF8String);
+        if(!offset) {
+            NSLog(@"[Box] dyld symbol %@ not found", symbolName);
+            return NULL;
+        }
         *ptrStorage = dyldBase + offset;
         saveCachedSymbol(symbolName, dyldBase, offset);
     }
@@ -473,11 +623,24 @@ int searchVtable(void** vtable, void *func) {
     return -1;
 }
 
-void *dlopen_nolock(const char *path, int mode) {
+static pthread_mutex_t boxDlopenNolockMutex;
+static pthread_once_t boxDlopenNolockMutexOnce = PTHREAD_ONCE_INIT;
+static void boxInitDlopenNolockMutex(void) {
+    pthread_mutexattr_t attr;
+    pthread_mutexattr_init(&attr);
+    pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_init(&boxDlopenNolockMutex, &attr);
+    pthread_mutexattr_destroy(&attr);
+}
+
+static void *dlopen_nolock_locked(const char *path, int mode) {
     tidToIgnore = mach_thread_self();
     const char *libdyldPath = "/usr/lib/system/libdyld.dylib";
     mach_header_u *libdyldHeader = LCGetLoadedImageHeader(0, libdyldPath);
-    assert(libdyldHeader != NULL);
+    if(!libdyldHeader) {
+        NSLog(@"[Box] libdyld header not found; falling back to plain dlopen");
+        return hookedDlopen ? jitless_hook_dlopen(path, mode) : dlopen(path, mode);
+    }
 #if !TARGET_OS_SIMULATOR
     NSString *lockPtrName = @"dyld4::LibSystemHelpers::os_unfair_recursive_lock_lock_with_options";
     NSString *unlockPtrName = @"dyld4::LibSystemHelpers::os_unfair_recursive_lock_unlock_with_options";
@@ -494,18 +657,28 @@ void *dlopen_nolock(const char *path, int mode) {
     if(!unlockPtr || !lockPtr || (shouldPatchTrylock && !trylockPtr)) {
         void **vtableLibSystemHelpers = litehook_find_dsc_symbol(libdyldPath, "__ZTVN5dyld416LibSystemHelpersE");
         
+        if(!vtableLibSystemHelpers) {
+            NSLog(@"[Box] LibSystemHelpers vtable not found; falling back to plain dlopen");
+            return hookedDlopen ? jitless_hook_dlopen(path, mode) : dlopen(path, mode);
+        }
         if(!lockPtr) {
             void *lockFunc = litehook_find_dsc_symbol(libdyldPath, "__ZNK5dyld416LibSystemHelpers42os_unfair_recursive_lock_lock_with_optionsEP26os_unfair_recursive_lock_s24os_unfair_lock_options_t");
-            int lockOffset = searchVtable(vtableLibSystemHelpers, lockFunc);
-            NSCAssert(lockOffset != -1, @"dyld has changed: lockOffset not found in vtable");
+            int lockOffset = lockFunc ? searchVtable(vtableLibSystemHelpers, lockFunc) : -1;
+            if(lockOffset == -1) {
+                NSLog(@"[Box] dyld lock function not in vtable; falling back to plain dlopen");
+                return hookedDlopen ? jitless_hook_dlopen(path, mode) : dlopen(path, mode);
+            }
             lockPtr = vtableLibSystemHelpers + lockOffset;
             saveCachedSymbol(lockPtrName, libdyldHeader, (uintptr_t)lockPtr - (uintptr_t)libdyldHeader);
         }
-        
+
         if(!unlockPtr) {
             void *unlockFunc = litehook_find_dsc_symbol(libdyldPath, "__ZNK5dyld416LibSystemHelpers31os_unfair_recursive_lock_unlockEP26os_unfair_recursive_lock_s");
-            int unlockOffset = searchVtable(vtableLibSystemHelpers, unlockFunc);
-            NSCAssert(unlockOffset != -1, @"dyld has changed: unlockOffset not found in vtable");
+            int unlockOffset = unlockFunc ? searchVtable(vtableLibSystemHelpers, unlockFunc) : -1;
+            if(unlockOffset == -1) {
+                NSLog(@"[Box] dyld unlock function not in vtable; falling back to plain dlopen");
+                return hookedDlopen ? jitless_hook_dlopen(path, mode) : dlopen(path, mode);
+            }
             unlockPtr = vtableLibSystemHelpers + unlockOffset;
             saveCachedSymbol(unlockPtrName, libdyldHeader, (uintptr_t)unlockPtr - (uintptr_t)libdyldHeader);
         }
@@ -530,8 +703,7 @@ void *dlopen_nolock(const char *path, int mode) {
     mach_vm_address_t vtablePageStart = (mach_vm_address_t)((uint64_t)lockPtr & ~(16384 - 1));
     
     ret = builtin_vm_protect(mach_task_self(), vtablePageStart, 16384, false, PROT_READ | PROT_WRITE | VM_PROT_COPY);
-    if(ret != KERN_SUCCESS) {
-        assert(os_tpro_is_supported());
+    if(ret != KERN_SUCCESS && os_tpro_is_supported()) {
         os_thread_self_restrict_tpro_to_rw();
     }
     void *origLockPtr = *lockPtr, *origUnlockPtr = *unlockPtr, *origTryLockPtr = 0;
@@ -543,11 +715,10 @@ void *dlopen_nolock(const char *path, int mode) {
     }
     
     ret = builtin_vm_protect(mach_task_self(), vtablePageStart, 16384, false, PROT_READ);
-    if(ret != KERN_SUCCESS) {
-        assert(os_tpro_is_supported());
-        os_thread_self_restrict_tpro_to_rw();
+    if(ret != KERN_SUCCESS && os_tpro_is_supported()) {
+        os_thread_self_restrict_tpro_to_ro();
     }
-    
+
     void *result;
     if(hookedDlopen) {
         result = jitless_hook_dlopen(path, mode);
@@ -556,8 +727,7 @@ void *dlopen_nolock(const char *path, int mode) {
     }
     
     ret = builtin_vm_protect(mach_task_self(), vtablePageStart, 16384, false, PROT_READ | PROT_WRITE);
-    if(ret != KERN_SUCCESS) {
-        assert(os_tpro_is_supported());
+    if(ret != KERN_SUCCESS && os_tpro_is_supported()) {
         os_thread_self_restrict_tpro_to_rw();
     }
     *lockPtr = origLockPtr;
@@ -567,9 +737,8 @@ void *dlopen_nolock(const char *path, int mode) {
     }
     
     ret = builtin_vm_protect(mach_task_self(), vtablePageStart, 16384, false, PROT_READ);
-    if(ret != KERN_SUCCESS) {
-        assert(os_tpro_is_supported());
-        os_thread_self_restrict_tpro_to_rw();
+    if(ret != KERN_SUCCESS && os_tpro_is_supported()) {
+        os_thread_self_restrict_tpro_to_ro();
     }
 #else
     litehook_rebind_symbol(libdyldHeader, os_unfair_recursive_lock_lock_with_options, hook_libdyld_os_unfair_recursive_lock_lock_with_options, nil);
@@ -578,6 +747,15 @@ void *dlopen_nolock(const char *path, int mode) {
     litehook_rebind_symbol(libdyldHeader, hook_libdyld_os_unfair_recursive_lock_lock_with_options, os_unfair_recursive_lock_lock_with_options, nil);
     litehook_rebind_symbol(libdyldHeader, hook_libdyld_os_unfair_recursive_lock_unlock, os_unfair_recursive_lock_unlock, nil);
 #endif
+    return result;
+}
+
+void *dlopen_nolock(const char *path, int mode) {
+    pthread_once(&boxDlopenNolockMutexOnce, boxInitDlopenNolockMutex);
+    pthread_mutex_lock(&boxDlopenNolockMutex);
+    void *result = dlopen_nolock_locked(path, mode);
+    tidToIgnore = 0;
+    pthread_mutex_unlock(&boxDlopenNolockMutex);
     return result;
 }
 
@@ -616,7 +794,9 @@ void bypass_linkedit_checks(void (^block)(void)) {
         validLinkeditHandler = excPort;
         thread_get_state(thread, ARM_DEBUG_STATE64, (thread_state_t)&origValidLinkeditDebugState, &(mach_msg_type_number_t){ARM_DEBUG_STATE64_COUNT});
         thread_swap_exception_ports(thread, validLinkeditMask, validLinkeditHandler, validLinkeditBehavior, validLinkeditFlavor, &validLinkeditMask, &validLinkeditMasksCnt, &validLinkeditHandler, &validLinkeditBehavior, &validLinkeditFlavor);
-        assert(validLinkeditMasksCnt == 1);
+        if(validLinkeditMasksCnt != 1) {
+            NSLog(@"[Box] unexpected exception port mask count %u", validLinkeditMasksCnt);
+        }
 
         arm_debug_state64_t hookDebugState = origValidLinkeditDebugState;
         hookDebugState.__bvr[1] = (uint64_t)validLinkedit;
@@ -639,15 +819,20 @@ void bypass_os_variant_has_internal_content(void (^block)(void)) {
     const char *libsystem_darwinPath = "/usr/lib/system/libsystem_darwin.dylib";
     mach_header_u *libsystem_darwinHeader = LCGetLoadedImageHeader(0, libsystem_darwinPath);
     NSString *internalRelTypeName = @"_internal_release_type";
-    uint32_t *internalRelTypePtr = getCachedSymbol(internalRelTypeName, libsystem_darwinHeader);
+    uint32_t *internalRelTypePtr = libsystem_darwinHeader
+        ? getCachedSymbol(internalRelTypeName, libsystem_darwinHeader) : NULL;
     if (!internalRelTypePtr) {
         internalRelTypePtr = litehook_find_dsc_symbol(libsystem_darwinPath, internalRelTypeName.UTF8String);
-        uint64_t offset = (uint64_t)((void*)internalRelTypePtr - (void*)libsystem_darwinHeader);
-        saveCachedSymbol(internalRelTypeName, libsystem_darwinHeader, offset);
+        if (internalRelTypePtr && libsystem_darwinHeader) {
+            uint64_t offset = (uint64_t)((void*)internalRelTypePtr - (void*)libsystem_darwinHeader);
+            saveCachedSymbol(internalRelTypeName, libsystem_darwinHeader, offset);
+        }
     }
-    
-    uint32_t orig = *internalRelTypePtr;
-    *internalRelTypePtr = 3;
+
+    uint32_t orig = internalRelTypePtr ? *internalRelTypePtr : 0;
+    if (internalRelTypePtr) {
+        *internalRelTypePtr = 3;
+    }
 #endif
     
     // Bypass iOS 16's +[SpringBoardUI load] crash
@@ -658,7 +843,9 @@ void bypass_os_variant_has_internal_content(void (^block)(void)) {
     
     if (xctest) objc_disposeClassPair(xctest);
 #if !TARGET_OS_SIMULATOR
-    *internalRelTypePtr = orig;
+    if (internalRelTypePtr) {
+        *internalRelTypePtr = orig;
+    }
 #endif
 }
 
@@ -672,6 +859,9 @@ kern_return_t catch_mach_exception_raise_state( mach_port_t exception_port, exce
         *new_stateCnt = old_stateCnt;
         static char emptyValidLinkeditBuffer[100] = "Box: linkedit check bypassed.";
         void (*ctor)(void* self, char* msg) = (void (*)(void*, char*))findDyldSymbolWithCache(@"__ZN6mach_o5ErrorC1EPKcz", &machoErrorCtor);
+        if(!ctor) {
+            return KERN_FAILURE;
+        }
         ctor((void *)old->__x[8], emptyValidLinkeditBuffer);
         // not sure if this offset will change again
         *(uint8_t *)(((void *)old->__x[8]) + 0xa0) = 0;

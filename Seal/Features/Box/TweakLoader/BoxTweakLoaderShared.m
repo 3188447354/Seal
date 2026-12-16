@@ -200,9 +200,48 @@ NSString *BoxLaunchURLString(void) {
     return launchURL;
 }
 
+UIWindowScene *BoxForegroundWindowScene(void);
+
+// One relaunch attempt at a time: repeated home-button taps while a
+// relaunch is in flight must not stack openApplication calls.
+static BOOL BoxRelaunchInFlight;
+
+static void BoxPresentRelaunchFailure(NSError *error) {
+    // Stay in the guest and say so; the home button remains available to
+    // retry. Killing the guest on a failed relaunch drops the user on
+    // the home screen with no way back into either app state.
+    NSLog(@"[Box] return-to-host relaunch failed: %@", error);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIWindowScene *scene = BoxForegroundWindowScene();
+        UIWindow *window = nil;
+        for (UIWindow *candidate in scene.windows) {
+            if (candidate.isKeyWindow) { window = candidate; break; }
+            if (!window && !candidate.hidden) window = candidate;
+        }
+        UIViewController *presenter = window.rootViewController;
+        while (presenter.presentedViewController) {
+            presenter = presenter.presentedViewController;
+        }
+        if (!presenter || [presenter isKindOfClass:UIAlertController.class]) return;
+        UIAlertController *alert = [UIAlertController
+            alertControllerWithTitle:@"返回 Seal 失败"
+                             message:@"未能拉起 Seal，仍停留在客应用内。点小房子可重试。"
+                      preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"知道了"
+                                                   style:UIAlertActionStyleDefault
+                                                 handler:nil]];
+        [presenter presentViewController:alert animated:YES completion:nil];
+    });
+}
+
 void BoxRelaunchHostWithURL(NSURL *url) {
-    // Record the pending control URL as a belt-and-braces channel in case
-    // the FrontBoard payload option below is unavailable in this process.
+    if (BoxRelaunchInFlight) return;
+    BoxRelaunchInFlight = YES;
+    // Diagnostic record of the pending control URL only: the payload URL
+    // in the FrontBoard options below is the delivery channel, and the
+    // host clears this key when it next appears (it never acts on it, so
+    // a stale value cannot trigger a second launch). It exists so a
+    // failed return leaves evidence of where the user was headed.
     if (url) {
         [NSUserDefaults.standardUserDefaults setObject:url.absoluteString
                                                 forKey:@"boxPendingLaunchURL"];
@@ -224,31 +263,64 @@ void BoxRelaunchHostWithURL(NSURL *url) {
         if (url && payloadKey) {
             configuration.frontBoardOptions = @{payloadKey: url};
         }
-        // Ask the system to bring up a fresh host instance, then kill this
-        // guest process from the completion handler (upstream shape).
+        __block BOOL settled = NO;
         [workspace openApplicationWithBundleIdentifier:hostBundleId
                                          configuration:configuration
                                      completionHandler:^(BOOL success, NSError *error) {
-            (void)success;
-            (void)error;
-            exit(0);
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (settled) return;
+                settled = YES;
+                if (success) {
+                    // Host is coming up; only now may the guest exit.
+                    exit(0);
+                }
+                BoxRelaunchInFlight = NO;
+                BoxPresentRelaunchFailure(error);
+            });
         }];
-        // Safety net: if the completion handler never fires, still hand
-        // the device back instead of leaving a zombie guest in front.
+        // The completion may never fire. An unknown result must not kill
+        // the guest: log the timeout, release the in-flight latch so the
+        // user can retry, and let a late success still exit above.
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.5 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
-            exit(0);
+            if (settled) return;
+            NSLog(@"[Box] return-to-host relaunch completion timed out; staying in guest");
+            BoxRelaunchInFlight = NO;
+            BoxPresentRelaunchFailure(nil);
         });
         return;
     }
-    // No host identity: fall back to opening the control URL and exiting.
-    if (url) {
-        [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+    // No host identity: fall back to opening the control URL, with the
+    // same success-only exit rule.
+    if (!url) {
+        BoxRelaunchInFlight = NO;
+        BoxPresentRelaunchFailure(nil);
+        return;
     }
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
-                   dispatch_get_main_queue(), ^{
-        exit(0);
-    });
+    [UIApplication.sharedApplication openURL:url options:@{}
+                           completionHandler:^(BOOL success) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (success) {
+                exit(0);
+            }
+            BoxRelaunchInFlight = NO;
+            BoxPresentRelaunchFailure(nil);
+        });
+    }];
+}
+
+UIWindowScene *BoxForegroundWindowScene(void) {
+    UIWindowScene *fallback = nil;
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        if (scene.activationState == UISceneActivationStateForegroundActive) {
+            return (UIWindowScene *)scene;
+        }
+        if (!fallback && scene.activationState == UISceneActivationStateForegroundInactive) {
+            fallback = (UIWindowScene *)scene;
+        }
+    }
+    return fallback;
 }
 
 void BoxReturnToHostUI(void) {
@@ -258,9 +330,17 @@ void BoxReturnToHostUI(void) {
     // executable does not export it by default; that fallback killed the
     // guest and read as a crash).
     if (getenv("BOX_LIVEPROCESS")) {
+        // Darwin notifications carry no userInfo, so the container
+        // identity rides in the notification name; the host only hides
+        // the named guest. BOX_CONTAINER_ID is set by the LiveProcess
+        // entry point from the validated extension request.
+        const char *containerID = getenv("BOX_CONTAINER_ID");
+        NSString *name = containerID && containerID[0]
+            ? [NSString stringWithFormat:@"com.mjorb.seal.box.returnToHost.%s", containerID]
+            : @"com.mjorb.seal.box.returnToHost";
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),
-            CFSTR("com.mjorb.seal.box.returnToHost"), NULL, NULL, true);
+            (__bridge CFStringRef)name.lowercaseString, NULL, NULL, true);
         return;
     }
     typedef void (*BoxReturnToHostFn)(void);
