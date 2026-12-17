@@ -46,4 +46,12 @@
 /// Idempotent scene/presenter teardown (also run from dealloc).
 - (void)invalidateSceneResources;
 - (void)openURLScheme:(NSString *)urlString;
+/// Spawn the extension once with an empty request so the system
+/// creates its data container (escape staging needs it to exist),
+/// then cancel whatever is left. Completion runs on the main queue
+/// with NO when the extension lookup itself failed. Lives in ObjC
+/// because begin/cancel are private NSExtension methods declared in
+/// FoundationPrivate.h, invisible to Swift.
++ (void)probeExtensionContainerWithIdentifier:(NSString *)extensionID
+                                   completion:(void (^)(BOOL spawned))completion;
 @end

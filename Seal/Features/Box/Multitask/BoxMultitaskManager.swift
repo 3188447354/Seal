@@ -436,18 +436,17 @@ final class BoxMultitaskManager: NSObject, ObservableObject {
     private func probeExtensionContainer() async {
         guard let hostID = Bundle.main.bundleIdentifier else { return }
         let extensionID = hostID + ".BoxLiveProcess"
-        guard let ext = try? NSExtension(identifier: extensionID) else {
-            BoxLog.write("extension probe: NSExtension lookup failed")
-            return
+        // begin/cancel are private NSExtension methods declared only
+        // in FoundationPrivate.h (ObjC side); Swift cannot see them,
+        // so the probe itself lives on BoxGuestSceneViewController.
+        let spawned: Bool = await withCheckedContinuation { continuation in
+            BoxGuestSceneViewController.probeExtensionContainer(
+                withIdentifier: extensionID
+            ) { spawned in
+                continuation.resume(returning: spawned)
+            }
         }
-        let requestID = ext.beginExtensionRequest(withInputItems: []) { _ in }
-        // The extension entry rejects the empty request and exits;
-        // give it time to spawn (creating its container), then cancel
-        // whatever is left.
-        try? await Task.sleep(nanoseconds: 3_000_000_000)
-        ext.cancelExtensionRequest(withIdentifier: requestID)
-        try? await Task.sleep(nanoseconds: 500_000_000)
-        BoxLog.write("extension probe finished")
+        BoxLog.write("extension probe finished spawned=\(spawned)")
     }
 
     func close(appID: UUID) {

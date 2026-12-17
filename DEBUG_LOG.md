@@ -1,3 +1,10 @@
+# 2026-12-17｜1.1.15 CI 编译红：Swift 调私有 NSExtension 方法
+
+现象：compile-gate 红，BoxMultitaskManager.swift:443 `NSExtension has no member 'beginExtensionRequest'`、:448 `cancelExtensionRequest`。
+根因：逃逸 staging 的扩展探针 spawn 写在 Swift 侧，但 begin/cancel 是私有 API，只在 FoundationPrivate.h（ObjC）声明，Swift 看不见；且 begin 本身返回 void、request ID 经 completion 回传，Swift 侧误当同步返回。正常客启动走 BoxGuestSceneViewController.m 的 ObjC 调用一直没事，只有新探针踩中。
+修复：探针下沉 ObjC——BoxGuestSceneViewController 新增类方法 probeExtensionContainerWithIdentifier:completion:（lookup→空请求 begin→3 秒后 cancel→0.5 秒后 completion，lookup 失败回 NO 并写 box.log）；Swift probeExtensionContainer 改 withCheckedContinuation 调它。全仓扫 Swift 侧 begin/cancel/pidForRequestIdentifier/setRequest*Block/preferredLanguages/extensionWithIdentifier/NSExtension( 同类误用，清零。版本不升（1.1.15 未交付）。
+验证：本地静态自检（无编译器、守卫不本地执行），待 CI compile-gate 过。
+
 # 2026-12-17｜Box+hotd0g 全链审计一次修完（1.1.15）
 
 现象：MJ 下令一次解决所有问题，验收原话「正常打开客运行，正常返回 Seal，全程不需要退出 Seal」，经典回退不算通过。另发第三方插件 -1.3.7.dylib 供对照。

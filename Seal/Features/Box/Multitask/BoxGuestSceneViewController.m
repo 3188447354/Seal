@@ -105,6 +105,35 @@ static void BoxAppendLogLine(NSString *path, NSString *entry) {
     [lock unlock];
 }
 
++ (void)probeExtensionContainerWithIdentifier:(NSString *)extensionID
+                                   completion:(void (^)(BOOL spawned))completion {
+    NSError *error = nil;
+    NSExtension *extension = [NSExtension extensionWithIdentifier:extensionID error:&error];
+    if (error || !extension) {
+        [BoxGuestSceneViewController boxLog:[NSString stringWithFormat:@"extension probe: lookup failed: %@", error]];
+        if (completion) completion(NO);
+        return;
+    }
+    extension.preferredLanguages = @[];
+    __block NSUUID *requestID = nil;
+    // The extension entry rejects the empty request and exits; the
+    // container remains. Give it time to spawn (creating its
+    // container), then cancel whatever is left.
+    [extension beginExtensionRequestWithInputItems:@[] completion:^(NSUUID *identifier) {
+        requestID = identifier;
+    }];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        if (requestID) {
+            [extension cancelExtensionRequestWithIdentifier:requestID];
+        }
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.5 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (completion) completion(YES);
+        });
+    });
+}
+
 - (instancetype)initWithAppID:(NSString *)appID
                   containerID:(NSString *)containerID
                      rootPath:(NSString *)rootPath
