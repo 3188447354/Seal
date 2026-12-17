@@ -83,7 +83,7 @@ struct BoxLaunchURLRequest: Equatable, Sendable {
             containerID = nil
         }
         if appIDText == "ui" {
-            return BoxLaunchURLRequest(appID: nil, containerID: nil, openURL: nil)
+            return BoxLaunchURLRequest(appID: nil, containerID: containerID, openURL: nil)
         }
         guard let appID = UUID(uuidString: appIDText) else { return nil }
         return BoxLaunchURLRequest(appID: appID, containerID: containerID, openURL: openURL)

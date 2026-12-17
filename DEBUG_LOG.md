@@ -1,3 +1,10 @@
+# 2026-12-17｜Box 多任务小房子无法返回（1.1.13）
+
+现象：MJ 真机 1.1.12 多任务已通（box storage resolved app-group=base+team-suffix、multitask guest presented、无 dlopen 失败），客里连点小房子 box.log 只有 home tapped liveprocess=1 posting return notification / posted，宿主侧无任何接收日志，界面不回 Seal。
+根因：通知名收发两侧一致（com.mjorb.seal.box.returnToHost.<containerUUID 小写>，客侧 lowercaseString、宿主 lowercased），宿主观察者在 launchInternal 注册且从不注销——链路唯一断点是扩展沙盒内 CFNotificationCenterPostNotification(Darwin) 到不了宿主进程。上游 LiveContainer 返回不靠 Darwin 通知，靠 URL scheme 拉起宿主（launchToGuestAppWithURL）。
+修复：三路并行，任一到达即隐藏客 scene、客保活。①App Group 标志文件 return-request-<container>.flag（客两处返回入口都写），宿主 0.5 秒轮询可见/期望客的标志，消费即删并写 box.log，启动时清陈旧标志防误触发；②客经 LSApplicationWorkspace 带 payload URL seal://box-launch?app-id=ui&container-id= 拉起宿主（不退出客），宿主 RootTabView 收到 ui 请求调 manager 隐藏命名客并记日志，parse 保留 containerID；③Darwin 通知保留。版本升 1.1.13。
+验证：本地静态自检；本地无 Swift/ObjC 编译器、守卫不本地执行，未编译未真机，待 CI 与真机验：进客点小房子回 Seal 界面、再点启动同一客保活重进、box.log 有 return flag/url received 行。
+
 # 2026-12-17｜Box 回桌面/小房子误报 + QQ 玻璃二次失败 + 微信 QQ 无图标（1.1.12）
 
 现象：MJ 真机 1.1.11 四问题：①启动客直接回桌面、手动开 Seal 才进客；②客里小房子返回报错；③微信玻璃可开关、QQ 成功 1 次后都失败；④微信 QQ 无图标。box.log：多任务扩展 dlopen 客仍在 Application Support 路径被沙盒拦 mmap，SEAL-BOX-512 回退经典 relaunch；经典客返回后 bootstrap selected=ui 紧跟 previous guest launch error 误报。主日志无 Glass 错误原文。

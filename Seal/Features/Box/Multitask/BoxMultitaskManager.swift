@@ -57,12 +57,60 @@ final class BoxMultitaskManager: NSObject, ObservableObject {
     private var launchGenerations: [UUID: UUID] = [:]
     private var cancelledGenerations: Set<UUID> = []
     private var registeredReturnNotifications: Set<UUID> = []
+    private var returnFlagPollTask: Task<Void, Never>?
 
     private override init() {
         super.init()
         NotificationCenter.default.addObserver(
             self, selector: #selector(appDidBecomeActive),
             name: UIApplication.didBecomeActiveNotification, object: nil)
+        // Return-flag poll: Darwin notifications posted from the guest
+        // extension sandbox did not reach the host on device (1.1.12),
+        // so while any guest is visible/desired the host also watches
+        // the App Group flag file the guest writes on home tap.
+        returnFlagPollTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                self?.pollReturnFlags()
+            }
+        }
+    }
+
+    private func returnFlagURL(containerID: UUID) -> URL {
+        BoxStorage.rootURL.appendingPathComponent(
+            "return-request-\(containerID.uuidString.lowercased()).flag")
+    }
+
+    private func pollReturnFlags() {
+        guard let target = desiredVisibleContainerID ?? visibleContainerID
+        else { return }
+        let flag = returnFlagURL(containerID: target)
+        guard FileManager.default.fileExists(atPath: flag.path) else { return }
+        try? FileManager.default.removeItem(at: flag)
+        BoxLog.write("return flag received container=\(target), hiding guest")
+        desiredVisibleContainerID = nil
+        reconcilePresentation()
+    }
+
+    /// Return-to-host via control URL (guest opened seal://box-launch?
+    /// app-id=ui): hide the named guest, or the visible one.
+    func handleReturnToHostRequest(containerID: UUID?) {
+        if let containerID {
+            try? FileManager.default.removeItem(
+                at: returnFlagURL(containerID: containerID))
+            if desiredVisibleContainerID == containerID
+                || visibleContainerID == containerID {
+                BoxLog.write("return url received container=\(containerID), hiding guest")
+                desiredVisibleContainerID = nil
+                reconcilePresentation()
+                return
+            }
+            BoxLog.write("return url received container=\(containerID) "
+                + "but guest not visible, ignored")
+            return
+        }
+        BoxLog.write("return url received (no container), hiding visible guest")
+        hideVisibleGuest()
     }
 
     @objc private func appDidBecomeActive() {
@@ -144,6 +192,9 @@ final class BoxMultitaskManager: NSObject, ObservableObject {
         }
 
         registerReturnNotification(containerID: containerID)
+        // A flag left by a previous session must not hide this launch.
+        try? FileManager.default.removeItem(
+            at: returnFlagURL(containerID: containerID))
         guard let vc = BoxGuestSceneViewController(
             appID: appID.uuidString,
             containerID: containerID.uuidString,

@@ -1103,6 +1103,20 @@ void BoxReturnToHost(void) {
         NSString *name = containerID && containerID[0]
             ? [NSString stringWithFormat:@"com.mjorb.seal.box.returnToHost.%s", containerID]
             : @"com.mjorb.seal.box.returnToHost";
+        // Flag file first: Darwin posts from the extension sandbox did
+        // not reach the host on device (1.1.12); the host polls this
+        // flag while a guest is visible.
+        NSString *root = BoxStorageRootPath();
+        if (root.length && containerID && containerID[0]) {
+            NSString *flag = [root stringByAppendingPathComponent:
+                [NSString stringWithFormat:@"return-request-%s.flag",
+                    [[NSString stringWithUTF8String:containerID]
+                        .lowercaseString UTF8String]]];
+            BOOL wrote = [@"1" writeToFile:flag atomically:YES
+                encoding:NSUTF8StringEncoding error:nil];
+            BoxReturnLog([NSString stringWithFormat:
+                @"return flag write ok=%d", wrote]);
+        }
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),
             (__bridge CFStringRef)name.lowercaseString, NULL, NULL, true);

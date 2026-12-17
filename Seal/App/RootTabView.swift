@@ -425,8 +425,15 @@ struct RootTabView: View {
             // URL. app-id=ui only shows the Box tab; a guest UUID is
             // deposited for the Box library view to launch.
             selection = .box
-            if let request = BoxLaunchURLRequest.parse(url), request.appID != nil {
-                BoxLaunchRequestInbox.deposit(request)
+            if let request = BoxLaunchURLRequest.parse(url) {
+                if request.appID != nil {
+                    BoxLaunchRequestInbox.deposit(request)
+                } else {
+                    // Return-to-host: hide the guest scene, Seal UI is
+                    // underneath; the guest process stays alive.
+                    BoxMultitaskManager.shared.handleReturnToHostRequest(
+                        containerID: request.containerID)
+                }
             }
             Task { handleIncomingURL() }
         } else if Self.isRetiredRenewRequest(url) {

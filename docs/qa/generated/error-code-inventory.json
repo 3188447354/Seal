@@ -11105,7 +11105,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 521,
+          "line": 528,
           "path": "Seal/App/RootTabView.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -11231,7 +11231,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 534,
+          "line": 541,
           "path": "Seal/App/RootTabView.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -11240,7 +11240,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 544,
+          "line": 551,
           "path": "Seal/App/RootTabView.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],

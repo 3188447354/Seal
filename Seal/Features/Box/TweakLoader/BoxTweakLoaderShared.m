@@ -411,10 +411,56 @@ void BoxReturnToHostUI(void) {
         BoxTweakLog([NSString stringWithFormat:
             @"home tapped liveprocess=1 container=%s posting return notification",
             containerID ?: "(missing)"]);
+        // Channel 1: App Group flag file. Darwin notifications posted
+        // from the extension sandbox did not reach the host on device
+        // (1.1.12: posted repeatedly, host never received), so the flag
+        // the host polls while a guest is visible is the guarantee.
+        NSString *root = BoxEnvString(@"BOX_ROOT_PATH");
+        if (root.length && containerID && containerID[0]) {
+            NSString *flag = [root stringByAppendingPathComponent:
+                [NSString stringWithFormat:@"return-request-%s.flag",
+                    [[NSString stringWithUTF8String:containerID]
+                        .lowercaseString UTF8String]]];
+            BOOL wrote = [@"1" writeToFile:flag atomically:YES
+                encoding:NSUTF8StringEncoding error:nil];
+            BoxTweakLog([NSString stringWithFormat:
+                @"return flag write ok=%d", wrote]);
+        }
+        // Channel 2: Darwin notification (kept; harmless if dropped).
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),
             (__bridge CFStringRef)name.lowercaseString, NULL, NULL, true);
         BoxTweakLog(@"liveprocess return notification posted");
+        // Channel 3: bring the host forward with the control URL (the
+        // upstream LiveContainer return path). No exit: the guest stays
+        // alive for re-entry; the host hides its scene on receipt.
+        NSString *hostBundleId = BoxHostBundleIdentifier();
+        LSApplicationWorkspace *workspace =
+            [BoxPrivClass(LSApplicationWorkspace) defaultWorkspace];
+        if (hostBundleId.length > 0 && workspace &&
+            [workspace respondsToSelector:
+                @selector(openApplicationWithBundleIdentifier:configuration:completionHandler:)]) {
+            _LSOpenConfiguration *configuration =
+                [BoxPrivClass(_LSOpenConfiguration) new];
+            NSString *payloadKey = nil;
+            NSString *const *payloadKeyPtr = (NSString *const *)
+                dlsym(RTLD_DEFAULT, "FBSOpenApplicationOptionKeyPayloadURL");
+            if (payloadKeyPtr) payloadKey = *payloadKeyPtr;
+            if (payloadKey && containerID && containerID[0]) {
+                NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:
+                    @"seal://box-launch?app-id=ui&container-id=%s", containerID]];
+                configuration.frontBoardOptions = @{payloadKey: url};
+            }
+            [workspace openApplicationWithBundleIdentifier:hostBundleId
+                                             configuration:configuration
+                                         completionHandler:^(BOOL success, NSError *error) {
+                BoxTweakLog([NSString stringWithFormat:
+                    @"return open host success=%d error=%@",
+                    success, error.localizedDescription ?: @"(null)"]);
+            }];
+        } else {
+            BoxTweakLog(@"return open host unavailable, flag channel only");
+        }
         return;
     }
     typedef void (*BoxReturnToHostFn)(void);
