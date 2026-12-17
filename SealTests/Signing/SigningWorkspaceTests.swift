@@ -58,6 +58,35 @@ struct SigningWorkspaceTests {
         #expect(FileManager.default.fileExists(atPath: app.appendingPathComponent("Demo").path))
     }
 
+    @Test
+    func unpacksGuestUnderSymlinkedParentWithDotFirstEntry() throws {
+        // Device regression (1.1.16/1.1.17): the guest workspace lives
+        // in the App Group container, whose standardized root resolves
+        // symlinks (/private/var vs /var) while a not-yet-created child
+        // does not, so the prefix check rejected the first entry
+        // (Payload/.) as escaping. Reproduce with a symlinked parent.
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let real = root.appendingPathComponent("Real", isDirectory: true)
+        try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let link = root.appendingPathComponent("Link", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: real)
+        let archiveURL = root.appendingPathComponent("Guest.ipa")
+        let archive = try Archive(url: archiveURL, accessMode: .create)
+        try archive.addEntry(with: "Payload/.", type: .directory, uncompressedSize: Int64(0)) { _, _ in Data() }
+        let plist = try PropertyListSerialization.data(
+            fromPropertyList: ["CFBundleExecutable": "Demo"], format: .binary, options: 0)
+        try archive.addEntry(
+            with: "Payload/Demo.app/Info.plist", type: .file,
+            uncompressedSize: Int64(plist.count)
+        ) { position, count in plist.subdata(in: Int(position)..<(Int(position) + count)) }
+        let staging = link.appendingPathComponent("Staging", isDirectory: true)
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
+        try SigningWorkspace().unpackGuestWorkspace(from: archiveURL, to: staging)
+        #expect(FileManager.default.fileExists(
+            atPath: real.appendingPathComponent("Staging/Payload/Demo.app/Info.plist").path))
+    }
+
     @Test(arguments: ["../evil", "Payload/../evil", "/Payload/evil"])
     func unpackGuestRejectsEscapingEntries(path: String) throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

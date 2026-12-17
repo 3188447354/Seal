@@ -1,3 +1,10 @@
+# 2026-12-18｜1.1.17 真机仍 SEAL-SIGN-403 Payload/.（1.1.18）
+
+现象：MJ 真机日志 prepare guest failed stage=unpack error=无法签名：IPA 路径超出解压目录：Payload/。(SEAL-SIGN-403)，两客全灭，含 1.1.16+ 新日志行。
+根因：拒绝点全仓只有 SigningWorkspace.extractSigningArchive 的 targetURL.path.hasPrefix(rootPrefix) 一处。1.1.17 规范化后 path=Payload 本应通过；不对称在 standardizedFileURL——已存在的解压根（共享容器 /private/var 与 /var 形态）标准化时解析符号链接，尚不存在的子路径不解析，前缀比对失败，首条目必拒。1.1.15 截图同错、1.1.17 规范化未触及此点，故三版同灭；新增单测在 CI swift-regression 既有红里未被单独核对。
+修复：目标路径从标准化根目录词法派生（path 已规范化、无点/越界/绝对，词法派生不可能逃逸），不再单独标准化子路径；客符号链接目标改词法组件解析判逃逸；BoxContainerStore 备份导入同形态一并改。错误原因补规范化路径便于归因。单测新增符号链接父目录 + Payload/. 首条目走 unpackGuestWorkspace 全链。
+验证：本地静态自检+打包前硬检查清单，无编译器、守卫不本地执行，待 CI 与真机验三客启动。
+
 # 2026-12-17｜1.1.15 真机弹窗 SEAL-SIGN-403：Payload/. 点条目误拒（1.1.17）
 
 现象：MJ 截图弹窗「无法签名：IPA 路径超出解压目录：Payload/。(SEAL-SIGN-403)」，三客启动全灭。

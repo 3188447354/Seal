@@ -710,7 +710,11 @@ struct BoxContainerStore {
             return a.1.count < b.1.count
         }) {
             try Task.checkCancellation()
-            let destination = target.appendingPathComponent(relative).standardizedFileURL
+            // Lexical derivation from the standardized target root;
+            // standardizing a not-yet-created child separately can
+            // resolve symlinks asymmetrically and reject valid entries.
+            let destination = URL(fileURLWithPath: target.standardizedFileURL.path, isDirectory: true)
+                .appendingPathComponent(relative)
             guard destination.path.hasPrefix(prefix) else { throw BoxContainerError.invalidBackup }
             if entry.type == .directory && fm.fileExists(atPath: destination.path) {
                 try checkedDirectory(destination)

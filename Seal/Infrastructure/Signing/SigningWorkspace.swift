@@ -549,10 +549,19 @@ struct SigningWorkspace: Sendable {
             }
             // Finder 的资源分叉和目录缓存不属于应用内容，签名前即可丢弃。
             guard !IPAArchivePathPolicy.isPackagingMetadata(path) else { continue }
-            let targetURL = destinationURL.appendingPathComponent(path).standardizedFileURL
+            // Derive the target lexically from the standardized root.
+            // standardizedFileURL resolves symlinks (e.g. /private/var
+            // vs /var in the App Group container) for the existing root
+            // but not for a not-yet-created child, so standardizing the
+            // child separately made the prefix check reject the very
+            // first entry (Payload/. on device) in both 1.1.16/1.1.17.
+            // `path` is already normalized (no dot/dotdot/absolute), so
+            // lexical derivation cannot escape the root.
+            let targetURL = URL(fileURLWithPath: rootPath, isDirectory: true)
+                .appendingPathComponent(path)
             guard targetURL.path.hasPrefix(rootPrefix) else {
                 throw Self.signingFailure(
-                    reason: "IPA 路径超出解压目录：\(rawPath)。",
+                    reason: "IPA 路径超出解压目录：\(rawPath)（规范化：\(path)）。",
                     code: "SEAL-SIGN-403"
                 )
             }
@@ -600,9 +609,20 @@ struct SigningWorkspace: Sendable {
                         code: "SEAL-SIGN-403"
                     )
                 }
-                let resolved = targetURL.deletingLastPathComponent()
-                    .appendingPathComponent(linkTarget).standardizedFileURL
-                guard resolved.path == rootPath || resolved.path.hasPrefix(rootPrefix) else {
+                // Lexical resolution, same asymmetry as above: walk
+                // components from the link's parent inside the root.
+                var resolvedComponents = Array(path.split(separator: "/").dropLast())
+                var escapes = false
+                for component in linkTarget.split(separator: "/", omittingEmptySubsequences: true) {
+                    if component == "." { continue }
+                    if component == ".." {
+                        if resolvedComponents.isEmpty { escapes = true; break }
+                        resolvedComponents.removeLast()
+                    } else {
+                        resolvedComponents.append(component)
+                    }
+                }
+                guard escapes == false else {
                     throw Self.signingFailure(
                         reason: "IPA 符号链接指向解压目录之外：\(path)。",
                         code: "SEAL-SIGN-403"
