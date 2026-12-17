@@ -10254,7 +10254,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 577,
+          "line": 662,
           "path": "Seal/Features/Apps/AppsRootView.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -17074,7 +17074,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 1005,
+          "line": 1090,
           "path": "Seal/Features/Apps/AppsRootView.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
