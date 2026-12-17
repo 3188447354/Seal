@@ -7,7 +7,7 @@ import Foundation
 /// 不堵 UI；ObjC 结果对象不跨并发边界，只把值类型字段带回来。
 enum SealGlassService {
     /// 核心层结果的值类型快照（Sendable，可跨任务传递）。
-    private struct CoreOutcome: Sendable {
+    private struct CoreOutcome: Sendable, Error {
         let ok: Bool
         let message: String
         let diagnostic: String

@@ -8,7 +8,8 @@
 #import "WCSandbox.h"
 #include <sys/stat.h>
 #include <sys/mount.h>
-#include <sys/fsgetpath.h>
+// sys/fsgetpath.h 未必在 iOS SDK 公开头目录，手动声明（fsid_t 由 sys/mount.h 提供）
+int fsgetpath(char *, size_t, fsid_t *, uint64_t);
 #include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
