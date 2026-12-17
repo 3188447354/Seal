@@ -1,3 +1,10 @@
+# 2026-12-17｜Box 客又走旧路径黑屏（1.1.14）
+
+现象：MJ 真机 1.1.13 日志 launch trying multitask → bookmark …/Application Support/Seal/BoxV2 stale=1 → dlopen Application Support…/Runner 被沙盒拦 mmap → guest exited，presented 与 launch 同秒，无经典回退行。1.1.12 同机曾解析 app-group=base+team-suffix 且多任务通。
+根因：本次安装组容器解析回退旧私有根（containerURL 对全部候选 nil，签名 profile/组名与 1.1.12 安装不一致时发生），而启动链无预检：照样起多任务、呈现死 scene；存活窗口靠 isAppRunning 判活，扩展死亡信号滞后时窗口放行，presented 后客死无回退。解析行只在迁移入口写，启动路径不保证出现。
+修复：launchInternal 启动前先迁移旧客并强制写解析行；非组容器直接跳过多任务返回失败走经典回退（日志 multitask skipped legacy-private-root）；客 dlopen 成功后写 guest-ready-<container>.flag，宿主等到标志才呈现（5 秒上限），等不到判启动失败回退经典。版本升 1.1.14。
+验证：本地静态自检；无编译器、守卫不本地执行，待 CI 与真机验：组解析成功直接进客；解析失败走经典不黑屏；box.log 有解析行与 skipped/never ready 行。
+
 # 2026-12-17｜Box 多任务小房子无法返回（1.1.13）
 
 现象：MJ 真机 1.1.12 多任务已通（box storage resolved app-group=base+team-suffix、multitask guest presented、无 dlopen 失败），客里连点小房子 box.log 只有 home tapped liveprocess=1 posting return notification / posted，宿主侧无任何接收日志，界面不回 Seal。

@@ -81,6 +81,11 @@ final class BoxMultitaskManager: NSObject, ObservableObject {
             "return-request-\(containerID.uuidString.lowercased()).flag")
     }
 
+    private func guestReadyFlagURL(containerID: UUID) -> URL {
+        BoxStorage.rootURL.appendingPathComponent(
+            "guest-ready-\(containerID.uuidString.lowercased()).flag")
+    }
+
     private func pollReturnFlags() {
         guard let target = desiredVisibleContainerID ?? visibleContainerID
         else { return }
@@ -191,6 +196,18 @@ final class BoxMultitaskManager: NSObject, ObservableObject {
             discard(containerID: containerID, vc: existing)
         }
 
+        // Storage preflight: migrate legacy guests into the group
+        // container first; if no group container resolved this install
+        // (signing profile without the group), the extension sandbox
+        // will block guest mmap, so skip multitask entirely and let
+        // the caller fall back to classic instead of black-screening.
+        BoxStorage.migrateLegacyDataIfNeeded()
+        BoxStorage.logResolutionIfNeeded()
+        guard BoxStorage.isUsingAppGroup else {
+            BoxLog.write("multitask skipped legacy-private-root container=\(containerID), falling back to classic")
+            return .failed
+        }
+        try? FileManager.default.removeItem(at: guestReadyFlagURL(containerID: containerID))
         registerReturnNotification(containerID: containerID)
         // A flag left by a previous session must not hide this launch.
         try? FileManager.default.removeItem(
@@ -257,7 +274,7 @@ final class BoxMultitaskManager: NSObject, ObservableObject {
         // black screen. Hold presentation for a short survival
         // window: a guest that dies here is a startup failure and
         // falls back to classic mode instead of hanging black.
-        let survivalDeadline = Date().addingTimeInterval(2)
+        let survivalDeadline = Date().addingTimeInterval(5)
         while Date() < survivalDeadline {
             if isCancelled(generation) {
                 terminateAndTrack(containerID: containerID, vc: vc)
@@ -268,11 +285,21 @@ final class BoxMultitaskManager: NSObject, ObservableObject {
                 await failAndWaitForDeath(containerID: containerID, vc: vc)
                 return .failed
             }
+            if FileManager.default.fileExists(
+                atPath: guestReadyFlagURL(containerID: containerID).path) {
+                break
+            }
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
         if isCancelled(generation) {
             terminateAndTrack(containerID: containerID, vc: vc)
             return .cancelled
+        }
+        guard FileManager.default.fileExists(
+            atPath: guestReadyFlagURL(containerID: containerID).path) else {
+            BoxLog.write("multitask guest never ready container=\(containerID), falling back to classic")
+            await failAndWaitForDeath(containerID: containerID, vc: vc)
+            return .failed
         }
         desiredVisibleContainerID = containerID
         reconcilePresentation()

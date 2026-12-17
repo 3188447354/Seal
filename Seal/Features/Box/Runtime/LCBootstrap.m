@@ -786,6 +786,15 @@ static NSString *invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     }
     appMainImageIndex = guestImageIndex;
     tweakLoaderLoaded = BoxTweakLoaderImageLoaded();
+    // Ready marker for the host: dlopen of the guest executable
+    // succeeded, so presenting the scene will not black-screen.
+    // The host waits for this file before presenting and falls back
+    // to classic mode when it never appears.
+    if (getenv("BOX_ROOT_PATH") && selectedContainer.length) {
+        NSString *flag = [NSString stringWithFormat:@"%s/guest-ready-%@.flag",
+            getenv("BOX_ROOT_PATH"), selectedContainer.lowercaseString];
+        [NSData.data writeToFile:flag atomically:YES];
+    }
 
     if (dontInjectTweakLoader && !dontLoadTweakLoader) {
         void *tweakHandle = dlopen(tweakLoaderTarget.UTF8String, RTLD_LAZY | RTLD_GLOBAL);
