@@ -14,9 +14,15 @@
 
 #import <objc/message.h>
 #import <dlfcn.h>
-// iPhoneOS SDK 不带 xpc/xpc.h（只有 macOS SDK 有）；xpc_object_t 已由
-// Foundation 定义，只手写函数声明。
-xpc_object_t xpc_string_create(const char *);
+// iPhoneOS SDK 不带 xpc/xpc.h，xpc_string_create 也不在 libSystem 桩表里，
+// 直接声明调用会链接失败；dlsym 动态取（xpc_object_t 已由 Foundation 定义）。
+static xpc_object_t SGXPCStringCreate(const char *value) {
+    typedef xpc_object_t (*fn)(const char *);
+    static fn impl;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ impl = (fn)dlsym(RTLD_DEFAULT, "xpc_string_create"); });
+    return impl ? impl(value) : NULL;
+}
 #import <sys/stat.h>
 #import <fcntl.h>
 #import <unistd.h>
@@ -309,7 +315,7 @@ static NSString *_Nullable SGContainerFromQuery(NSString *bundleID) {
         void *q = create();
         if (!q) continue;
         setClass(q, cls);
-        setIDs(q, xpc_string_create(bundleID.UTF8String));
+        setIDs(q, SGXPCStringCreate(bundleID.UTF8String));
         setFlags(q, 0x100000000ULL);
         void *obj = getOne(q);
         const char *raw = obj ? getPath(obj) : NULL;

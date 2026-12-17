@@ -9,6 +9,7 @@
 #import "WCSandbox.h"
 
 #include <fcntl.h>
+#include <string.h>
 #include <unistd.h>
 #include <sys/stat.h>
 #include <errno.h>

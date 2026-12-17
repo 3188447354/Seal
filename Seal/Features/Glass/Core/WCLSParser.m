@@ -4,6 +4,8 @@
 // Read-only CSStore reader. Record layout facts were checked against WQ Files;
 // the parser and its bounds checks are independently implemented here.
 #import "WCLSParser.h"
+#include <string.h>
+#include <stdlib.h>
 
 @implementation WCLSSnapshot
 @end

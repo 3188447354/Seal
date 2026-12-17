@@ -8,8 +8,17 @@
 #import "WCSandbox.h"
 #include <sys/stat.h>
 #include <sys/mount.h>
-// sys/fsgetpath.h 未必在 iOS SDK 公开头目录，手动声明（fsid_t 由 sys/mount.h 提供）
-ssize_t fsgetpath(char *, size_t, fsid_t *, uint64_t);
+#include <dlfcn.h>
+#include <string.h>
+// fsgetpath 不在 iPhoneOS SDK 公开头与 libSystem 桩表里，直接声明调用会链接失败；
+// dlsym 动态取（fsid_t 由 sys/mount.h 提供）。
+static ssize_t WCLSFSGetPath(char *buffer, size_t size, fsid_t *fsid, uint64_t inode) {
+    typedef ssize_t (*fn)(char *, size_t, fsid_t *, uint64_t);
+    static fn impl;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ impl = (fn)dlsym(RTLD_DEFAULT, "fsgetpath"); });
+    return impl ? impl(buffer, size, fsid, inode) : -1;
+}
 #include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
@@ -72,7 +81,7 @@ static NSString *_Nullable WCLSFindStore(void) {
     char buffer[4096];
     for (uint64_t inode = upper; inode > 0; inode--) {
         if (!(inode % 1024) && CFAbsoluteTimeGetCurrent() > deadline) break;
-        if (fsgetpath(buffer, sizeof(buffer), &volume.f_fsid, inode) <= 0) continue;
+        if (WCLSFSGetPath(buffer, sizeof(buffer), &volume.f_fsid, inode) <= 0) continue;
         const char *file = strrchr(buffer, '/');
         if (!file || strncmp(file + 1, "com.apple.LaunchServices-", 25)) continue;
         NSString *path = WCLSNormalized([NSString stringWithUTF8String:buffer]);
