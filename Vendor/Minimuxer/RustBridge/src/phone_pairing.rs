@@ -248,36 +248,16 @@ async fn run(
         .port();
     log::info!("RPPairing: listening on port {port}");
 
-    // Reuse the host identity (key pair and altIRK) across pairings:
-    //
-    // - The Bonjour `authTag` is derived from `alt_irk`; a new one each run
-    //   means an already-paired device won't recognize this host.
-    // - Pairing files already written into other apps (SideStore, Feather,
-    //   StikDebug) use this Ed25519 key pair. A new key would invalidate them.
-    //
-    // Re-pairing with the same key works like a Mac re-pairing: the device
-    // replaces its record for this identifier, and existing files stay valid.
-    let mut pairing_file = match RpPairingFile::read_from_file(&out_path).await {
-        Ok(mut existing) => {
-            // Clear the previous device's altIRK so pairing with a different
-            // iPhone doesn't inherit it.
-            existing.alt_irk = None;
-            log::info!(
-                "RPPairing: reusing the host key pair from {out_path} — files already placed in other apps stay valid"
-            );
-            existing
-        }
-        Err(_) => {
-            log::info!("RPPairing: no reusable host key pair at {out_path}; generating one");
-            RpPairingFile::generate(&name)
-        }
-    };
+    // Swift seeds this per-run file from the installation's protected host identity.
+    // Never derive a host ID from the shared display name or replace a key on read error.
+    let mut pairing_file = RpPairingFile::read_from_file(&out_path)
+        .await
+        .map_err(|_| HostRunError::Failed("Could not read the local pairing identity".into()))?;
+    pairing_file.alt_irk = None; // Peer discovery material belongs to the completed run.
+    let host_alt_irk = saved_alt_irk
+        .ok_or_else(|| HostRunError::Failed("Missing local discovery identity".into()))?;
     let mut host_info = PairableHostInfo::generate(&name, &model);
-    if let Some(alt_irk) = saved_alt_irk {
-        host_info.alt_irk = alt_irk;
-        log::info!("RPPairing: reusing this host's stored altIRK, so the device knows us");
-    }
-    let host_alt_irk = host_info.alt_irk;
+    host_info.alt_irk = host_alt_irk;
     let service_identifier = pairing_file.identifier.clone();
 
     log::info!("RPPairing: advertising service {service_identifier}");

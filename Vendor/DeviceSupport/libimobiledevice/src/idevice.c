@@ -61,6 +61,7 @@
 #include <libimobiledevice-glue/thread.h>
 
 #include "idevice.h"
+#include "seal_network_endpoint.h"
 #include "lockdown.h"
 #include "common/userpref.h"
 #include "common/debug.h"
@@ -568,9 +569,11 @@ LIBIMOBILEDEVICE_API idevice_error_t idevice_connect(idevice_t device, uint16_t 
 			debug_info("Failed to convert network address: %d (%s)", errno, strerror(errno));
 		}
 
-		debug_info("Connecting to %s port %d...", addrtxt, port);
+		struct sockaddr_storage destination;
+		uint16_t destination_port = seal_network_connection_endpoint(saddr, port, &destination);
+		debug_info("Connecting to %s port %d (requested %d)...", addrtxt, destination_port, port);
 
-		int sfd = socket_connect_addr(saddr, port);
+		int sfd = socket_connect_addr((struct sockaddr *)&destination, destination_port);
 		if (sfd < 0) {
 			int result = errno;
 			debug_info("ERROR: Connecting to network device failed: %d (%s)", result, strerror(result));

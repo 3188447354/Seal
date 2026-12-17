@@ -1027,5 +1027,43 @@ private actor FakeSelfReplacing: SelfReplacing {
 
     func requireRecovery(reason: String) async throws {}
 
-    func finishCleanup(_ summary: ProfileCleanupSummary) async throws {}
+    func confirmInstalled(transactionID: UUID, cleanupRequestedAt: Date?) async throws {}
+    func pendingProfileCleanup() async throws -> SelfReplacementTransaction? { nil }
+    func recordProfileCleanup(transactionID: UUID, summary: String, retry: Bool) async throws {}
+}
+
+extension SelfAppRegistrarTests {
+    @Test
+    func externalSealIdentifiersSurviveRegistrationAndRenewal() throws {
+        for current in ["TEAM123456.com.mjorb.seal", "com.mjorb.seal-123", "org.Custom.Installed", "com.mjorb.seal.TEAM123456"] {
+            var record = AppRecord(originalBundleIdentifier: current, name: "Seal", version: "1",
+                buildNumber: "1", size: 1, state: .installed, ipaRelativePath: "self.ipa",
+                isSeal: true, importedAt: .now)
+            #expect(try BundleIDPolicy.targetBundleIdentifier(for: record,
+                requestedBundleIdentifier: "com.mjorb.seal", currentSealBundleIdentifier: current) == current)
+            record.mappedBundleIdentifier = current.lowercased()
+            record.preferredBundleIdentifier = "other.copy"
+            #expect(try BundleIDPolicy.targetBundleIdentifier(for: record,
+                currentSealBundleIdentifier: current) == current)
+            #expect(SelfAppRecordSelection.preferredExistingSealRecord(in: [record],
+                currentBundleIdentifier: "other.copy") == nil)
+            let context = InstalledRecordRecoveryPolicy.context(records: [], accountTeamIdentifiers: [],
+                dismissedBundleIdentifiers: [], sealCanonicalBundleIdentifier: "com.mjorb.seal",
+                runningSealBundleIdentifier: current)
+            #expect(context.knownBundleIdentifiers.contains(current.lowercased()))
+            #expect(!context.knownBundleIdentifiers.contains("other.copy"))
+        }
+    }
+
+    @Test
+    func externalSealKeepsBoundAccountOnlyWithinVerifiedTeam() {
+        let accounts = ["A", "A", "B"].map { team in
+            AppleAccountRecord(maskedEmail: "a@example.com", accountIdentifier: UUID().uuidString,
+                teamID: team, teamName: team, lastVerifiedAt: .now)
+        }
+        #expect(SelfAppAccountBinding.resolvedAccountID(teamIdentifier: "a", accounts: accounts,
+            fallbackAccountID: accounts[1].id) == accounts[1].id)
+        #expect(SelfAppAccountBinding.resolvedAccountID(teamIdentifier: "B", accounts: accounts,
+            fallbackAccountID: accounts[1].id) == accounts[2].id)
+    }
 }

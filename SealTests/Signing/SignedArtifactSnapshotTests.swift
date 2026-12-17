@@ -7,6 +7,40 @@ import Testing
 /// 一旦签名阶段就推进顶层 profile 字段，安装失败时界面会显示设备上并不存在的日期。
 struct SignedArtifactSnapshotTests {
 
+    @Test
+    func publicInstallWaitsForConfirmationExceptDuringSelfReplacement() {
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        func waiting(_ seconds: Double, selfUpdate: Bool = false) -> Bool {
+            SignedArtifactSnapshot.waitForPublicInstall(
+                isSelf: selfUpdate, submittedAt: start, now: start.addingTimeInterval(seconds)
+            )
+        }
+        #expect(waiting(0))
+        #expect(waiting(169))
+        #expect(!waiting(170))
+        #expect(!waiting(0, selfUpdate: true))
+        #expect(!SignedArtifactSnapshot.waitForPublicInstall(isSelf: false, submittedAt: nil, now: start))
+    }
+
+    @Test
+    func onlyMatchingCommittedPackageCompletesInstallation() {
+        var expected = makeApp(targets: [], profileUUID: "profile")
+        expected.signedIPASHA256 = String(repeating: "a", count: 64)
+        expected.signedArtifactStatus = .awaitingVerification
+        var installed = expected
+        #expect(!SignedArtifactSnapshot.confirmsInstalledOTA(installed, expected: expected))
+        installed.signedArtifactStatus = .installed
+        #expect(SignedArtifactSnapshot.confirmsInstalledOTA(installed, expected: expected))
+        installed.mappedBundleIdentifier = "com.example.other"
+        #expect(!SignedArtifactSnapshot.confirmsInstalledOTA(installed, expected: expected))
+        installed.mappedBundleIdentifier = expected.mappedBundleIdentifier
+        installed.signedIPASHA256 = String(repeating: "b", count: 64)
+        #expect(!SignedArtifactSnapshot.confirmsInstalledOTA(installed, expected: expected))
+        installed.signedIPASHA256 = nil
+        expected.signedIPASHA256 = nil
+        #expect(!SignedArtifactSnapshot.confirmsInstalledOTA(installed, expected: expected))
+    }
+
     // MARK: - 签名完成时的产物状态
 
     /// 已安装的第三方应用重签后，产物**还没装上** —— 不能声称「已安装」。

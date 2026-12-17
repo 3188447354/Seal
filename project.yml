@@ -4,10 +4,10 @@ options:
   developmentLanguage: zh-Hans
   # ⚠️ 最低支持 = iOS 17.4（2026-09-24 用户指令：「16.0-17.3.1 禁止使用」）。
   #    17.4 是 Apple 引入 `CoreDeviceProxy`（远程配对）的那一版 ⇒ 这是**唯一**一条
-  #    不依赖电脑配对的安装链路。部署目标在本文件的 8 个声明位置必须同步：
-  #    根配置 + 7 个 target；另有 `Config/Base.xcconfig` 与三份 workflow 断言
-  #    需要同步（R69 检查全部位置）。
-  #    ⚠️ 漏改 workflow 断言 ⇒ `build-package` 直接红；守卫 R69 已钉住一致性。
+  #    不依赖电脑配对的安装链路。部署目标在本文件的 9 个声明位置必须同步：
+  #    根配置 + 8 个 target（含 Box 的 TweakLoader / BoxLiveProcess）；
+  #    另有 `Config/Base.xcconfig` 需要同步（Scripts/verify-box-config.py
+  #    检查本文件全部位置与 Base.xcconfig）。
   #    ⚠️ 配对助手的「< 17.4 ⇒ Lockdown」分流**刻意保留**（Lockdown 代码不删）。
   deploymentTarget:
     iOS: "17.4"
@@ -57,6 +57,9 @@ targets:
       - path: Seal
         excludes:
           - "Resources/Anisette/*.so"
+          - "Resources/SealCellularInstallDNS.mobileconfig"
+          - "Resources/RenewalShortcuts"
+          - "Resources/LoopbackConfigs"
           # TweakLoader 是独立 dylib target（见下方 TweakLoader）的源码，
           # 必须从主 App 排除：它靠注入客进程运行，编进宿主二进制既会与
           # dylib 重复定义符号，也会让钩子 constructor 在 Seal 本体里跑。
@@ -64,8 +67,16 @@ targets:
           # LiveProcess 是独立扩展 target（见下方 BoxLiveProcess）的入口，
           # 含假 UIApplicationMain/NSExtensionMain，绝不能编进宿主二进制。
           - "Features/Box/LiveProcess/**"
+      - path: Seal/Resources/RenewalShortcuts
+        type: folder
+        buildPhase: resources
+      - path: Seal/Resources/LoopbackConfigs
+        type: folder
+        buildPhase: resources
       # 与 Live Activity 扩展共享的属性定义。放在 `Shared/` 而不是 `Seal/` 下，
       # 是为了将来启用扩展时两个 target 都能引用同一个文件、且扩展不必用 `../` 跨出仓库根。
+      - path: Seal/Resources/SealCellularInstallDNS.mobileconfig
+        buildPhase: resources
       - path: Shared
       - path: Vendor/StikDebugScripts
         type: folder
@@ -144,7 +155,7 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         SealOriginalBundleIdentifier: com.mjorb.seal
         # 液态玻璃指定名单探测：只查微信/QQ 是否装了 App Store 版，
-        # 与 SealGlassAppKind.probeScheme 一致（守卫 R149 钉住）。
+        # 与 SealGlassAppKind.probeScheme 一致（verify-box-config.py 钉住）。
         LSApplicationQueriesSchemes:
           - weixin
           - mqq
@@ -215,6 +226,8 @@ targets:
         UILaunchScreen: {}
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
         UISupportedInterfaceOrientations~ipad:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationPortraitUpsideDown

@@ -29,38 +29,24 @@ final class RootNavigationUITests: XCTestCase {
     }
 
     @MainActor
-    func testBoxUsesNativeTabAndEmptyLibrary() {
+    func testGuideOffersShortcutOnFirstScreen() {
         let app = XCUIApplication()
         app.launchArguments = ["--ui-testing-empty", "--ui-testing-agreement-accepted"]
         app.launch()
-        let box = tabButton(identifier: "root-tab-box", title: "Box", in: app)
-        XCTAssertTrue(box.waitForExistence(timeout: 10))
-        box.tap()
-        XCTAssertTrue(app.textFields["box-app-search"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["容器应用"].exists)
-        XCTAssertTrue(app.staticTexts["暂无容器应用"].exists)
-        let importButton = app.buttons["box-import-toolbar-button"]
-        XCTAssertTrue(importButton.exists)
-        // Import is wired to the real document picker now (phase 1);
-        // the old "not yet available" alert no longer appears.
-        // The picker covers the screen; its cancel/close label varies by
-        // OS version, so accept either that button or the import button
-        // becoming non-hittable under the presented picker.
-        let pickerCancel = app.buttons
-            .matching(NSPredicate(format: "label IN %@", ["取消", "Cancel", "关闭", "Close"]))
-            .firstMatch
-        importButton.tap()
-        let deadline = Date().addingTimeInterval(10)
-        var pickerShown = false
-        while Date() < deadline, !pickerShown {
-            pickerShown = pickerCancel.exists || !importButton.isHittable
-            if !pickerShown { Thread.sleep(forTimeInterval: 0.5) }
+        let settings = tabButton(identifier: "root-tab-settings", title: "我的", in: app)
+        guard settings.waitForExistence(timeout: 10) else { return XCTFail("找不到「我的」") }
+        settings.tap()
+        let guide = app.buttons["使用指南"].firstMatch
+        guard guide.waitForExistence(timeout: 5) else { return XCTFail("找不到「使用指南」") }
+        for _ in 0..<3 {
+            if guide.isHittable { break }
+            app.scrollViews.firstMatch.swipeUp()
         }
-        XCTAssertTrue(pickerShown)
-        let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        attachment.name = "Box UI - empty library"
-        attachment.lifetime = .keepAlways
-        add(attachment)
+        guide.tap()
+        let add = app.buttons["guide-add-renewal-shortcut"]
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        XCTAssertTrue(add.isHittable)
+        XCTAssertEqual(add.label, "添加快捷指令续签")
     }
 
     @MainActor

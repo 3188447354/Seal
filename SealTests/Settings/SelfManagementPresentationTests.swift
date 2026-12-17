@@ -60,6 +60,13 @@ struct SelfManagementPresentationTests {
 }
 
 struct SelfSigningBootstrapPolicyTests {
+    @Test func restoredProfileMustBelongToTheRunningSigner() {
+        #expect(SelfSigningBootstrapPolicy.matchesPreparedSigner(current: "00aB12", prepared: "AB12"))
+        #expect(!SelfSigningBootstrapPolicy.matchesPreparedSigner(current: "AB12", prepared: "AB13"))
+        #expect(!SelfSigningBootstrapPolicy.matchesPreparedSigner(current: "", prepared: ""))
+        #expect(!SelfSigningBootstrapPolicy.matchesPreparedSigner(current: "00", prepared: ""))
+    }
+
     @Test
     func keylessSealSignerRequiresOneFullResign() {
         #expect(SelfSigningBootstrapPolicy.requiresFullResign(

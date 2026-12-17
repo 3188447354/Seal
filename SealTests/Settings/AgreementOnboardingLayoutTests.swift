@@ -16,6 +16,20 @@ final class AgreementOnboardingLayoutTests: XCTestCase {
         XCTAssertEqual(AgreementOnboardingLayout.consentTitle, "欢迎使用")
     }
 
+    func testWelcomeBrandStaysOnTheWindowCenterlineAboveTheDrawer() {
+        for size in [CGSize(width: 320, height: 568), CGSize(width: 375, height: 667),
+                     CGSize(width: 393, height: 852), CGSize(width: 430, height: 932),
+                     CGSize(width: 768, height: 1024), CGSize(width: 852, height: 393)] {
+            let center = AgreementOnboardingLayout.brandCenter(in: size)
+            XCTAssertEqual(center.x, size.width / 2)
+            if size.height > 500 {
+                let drawerTop = size.height - AgreementOnboardingLayout.drawerHeight(maximum: size.height)
+                XCTAssertEqual(center.y, drawerTop / 2)
+                XCTAssertLessThan(center.y + 100, drawerTop)
+            }
+        }
+    }
+
     func testAcknowledgingDeclineRestoresTheConsentDrawerAfterTheAlertDismisses() {
         var state = AgreementOnboardingPresentationState()
         state.decline()

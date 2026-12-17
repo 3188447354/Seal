@@ -376,3 +376,302 @@ struct SigningCertificateSelectionPolicyTests {
         )
     }
 }
+
+struct ImportedCertificateInventoryTests {
+    private func record(_ serial: String, team: String = "TEAM", key: UInt8 = 1,
+                        profiles: [Data] = []) -> ImportedSigningCertificate {
+        ImportedSigningCertificate(certificate: Data([key]), privateKey: Data([key, 2]),
+                                   profiles: profiles, name: "Distribution", serial: serial,
+                                   team: team, expires: .distantFuture)
+    }
+
+    private func profile(_ uuid: String, revision: Int = 1) throws -> Data {
+        try PropertyListSerialization.data(fromPropertyList: ["UUID": uuid, "Revision": revision],
+                                            format: .xml, options: 0)
+    }
+
+    @Test func uninstalledCertificateAppCanRestoreTheImportedIdentifier() throws {
+        let certificate = record("AA")
+        let original = "com.example.original.TEAM000001", fixed = "com.example.paid"
+        var app = AppRecord(originalBundleIdentifier: original, name: "示例",
+                            version: "1", buildNumber: "1", size: 1, state: .installed,
+                            ipaRelativePath: "Apps/Original.ipa", importedAt: Date())
+        app.certificateBundleIDDraft = fixed
+        app.mappedBundleIdentifier = fixed
+        app.preferredBundleIdentifier = fixed
+        app.capabilityValidationStatus = AppRecord.importedCertificateValidationStatus
+        app.markMissingOnDevice()
+        #expect(BundleIDPolicy.isEditable(app))
+        var draft = BundleIDEditorDraft(try certificate.targetBundleID(for: app))
+        #expect(draft.value == fixed)
+        let restored = try #require(draft.originalIDOption(for: app, certificateIDs: [fixed]))
+        draft.text = restored
+        #expect(draft.value == original)
+        #expect(try certificate.targetBundleID(for: app) == fixed)
+        app.certificateBundleIDDraft = draft.trimmed
+        #expect(try certificate.targetBundleID(for: app) == original)
+        #expect(app.preferredBundleIdentifier == nil)
+    }
+
+    @Test func explicitCertificateBundleIDIsSeparateFromTheAccountAndLockedUpdates() throws {
+        let certificate = record("AA")
+        var app = AppRecord(originalBundleIdentifier: "com.example.original", name: "Example",
+                            version: "1", buildNumber: "1", size: 1, state: .imported,
+                            ipaRelativePath: "Apps/example.ipa", importedAt: Date())
+        #expect(try certificate.targetBundleID(for: app) == "com.example.original")
+        app.preferredBundleIdentifier = "com.example.account"
+        #expect(try certificate.targetBundleID(for: app) == "com.example.original")
+        app.certificateBundleIDDraft = "com.example.paid"
+        #expect(try certificate.targetBundleID(for: app) == "com.example.paid")
+        #expect(try certificate.targetBundleID(for: app, requested: "com.example.new") == "com.example.new")
+        #expect(try certificate.targetBundleID(for: app, requested: app.certificateBundleIDDraft) == "com.example.paid")
+        #expect(try BundleIDPolicy.targetBundleIdentifier(for: app) == "com.example.account")
+        app.mappedBundleIdentifier = "com.example.installed"
+        app.replacesInstalledAppID = UUID()
+        #expect(!BundleIDPolicy.isEditable(app))
+        #expect(try certificate.targetBundleID(for: app, requested: app.certificateBundleIDDraft) == "com.example.installed")
+    }
+
+    @Test func pendingCertificatePackageKeepsItsSignedIDUntilExplicitlyEdited() throws {
+        let certificate = record("AA")
+        var app = AppRecord(originalBundleIdentifier: "com.example.original", name: "Example",
+                            version: "1", buildNumber: "1", size: 1, state: .imported,
+                            ipaRelativePath: "Apps/example.ipa", importedAt: Date())
+        app.preferredBundleIdentifier = "com.example.account"
+        app.mappedBundleIdentifier = "com.example.signed"
+        app.signedIPARelativePath = "Signed/example.ipa"
+        app.signedIPASHA256 = "test"
+        app.signedArtifactStatus = .available
+        #expect(app.belongsInSignedList)
+        #expect(try certificate.targetBundleID(for: app) == "com.example.original")
+        app.capabilityValidationStatus = AppRecord.importedCertificateValidationStatus
+        #expect(try certificate.targetBundleID(for: app) == "com.example.signed")
+        app.certificateBundleIDDraft = "com.example.edited"
+        #expect(try certificate.targetBundleID(for: app) == "com.example.edited")
+    }
+
+    @Test func differentSerialWithSameNameAndSuffixStaysDistinct() throws {
+        let old = record("11ABCDEF")
+        let new = record("22ABCDEF", key: 2)
+        var inventory = [old]
+        let change = try new.merging(into: &inventory)
+        #expect(change == .inserted)
+        #expect(inventory.count == 2)
+        #expect(old.displayName(in: inventory) != new.displayName(in: inventory))
+        #expect(old.displayName(in: [old]) == old.name)
+        let restored = try JSONDecoder().decode([ImportedSigningCertificate].self, from: JSONEncoder().encode(inventory))
+        #expect(ImportedSigningCertificate.preferred(in: restored, selectedID: new.id)?.certificate == new.certificate)
+        #expect(ImportedSigningCertificate.preferred(in: restored, selectedID: old.id)?.id == old.id)
+        #expect(ImportedSigningCertificate.preferred(in: [old], selectedID: new.id)?.id == old.id)
+        #expect(ImportedSigningCertificate.preferred(in: [], selectedID: old.id) == nil)
+        #expect(ImportedSigningCertificate.matching(team: old.team, serial: old.serial, in: restored)?.id == old.id)
+    }
+
+    @Test func packageIdentityIgnoresOrderDuplicatesAndAlias() throws {
+        let primary = try profile("A")
+        let other = try profile("B")
+        var original = record("00AA", profiles: [primary, other])
+        original.name = "Personal"
+        var inventory = [original]
+        let reordered = record("aa", profiles: [other, primary, other])
+        #expect(original.id == reordered.id)
+        let result = try reordered.merging(into: &inventory)
+        #expect(result == .unchanged)
+        #expect(inventory.count == 1)
+        #expect(inventory[0].profiles == [primary, other])
+        #expect(inventory[0].name == "Personal")
+        #expect(ImportedSigningCertificate.preferred(in: inventory, selectedID: "TEAM:AA")?.id == original.id)
+    }
+
+    @Test func sameCertificateWithDifferentProfilesStaysSeparate() throws {
+        let first = record("00AA", profiles: [try profile("A")])
+        let second = record("AA", profiles: [try profile("B")])
+        let anotherRevision = record("aa", profiles: [try profile("A", revision: 2)])
+        var inventory = [first]
+        let change = try second.merging(into: &inventory)
+        let next = try anotherRevision.merging(into: &inventory)
+        #expect(change == .inserted)
+        #expect(next == .inserted)
+        #expect(inventory.count == 3)
+        #expect(Set(inventory.map(\.id)).count == 3)
+        #expect(Set(inventory.map { $0.displayName(in: inventory) }).count == 3)
+        #expect(inventory[0].profiles == first.profiles)
+        #expect(inventory[1].profiles == second.profiles)
+        let saved = try JSONEncoder().encode(inventory)
+        let restored = try JSONDecoder().decode([ImportedSigningCertificate].self, from: saved)
+        #expect(ImportedSigningCertificate.preferred(in: restored, selectedID: second.id)?.profiles == second.profiles)
+        #expect(ImportedSigningCertificate.matchingPackage(in: restored, profileUUIDs: ["b"], savedID: nil)?.id == second.id)
+        #expect(ImportedSigningCertificate.matchingPackage(in: restored, profileUUIDs: ["a"], savedID: nil) == nil)
+        #expect(ImportedSigningCertificate.matchingPackage(in: restored, profileUUIDs: ["a"], savedID: first.id)?.id == first.id)
+        #expect(ImportedSigningCertificate.matchingPackage(in: [anotherRevision], profileUUIDs: ["a"], savedID: first.id) == nil)
+    }
+
+    @Test func extensionProfilesAndOlderCombinedRecordsRemainIsolated() throws {
+        let main = try profile("main")
+        let variant = record("02", profiles: [main])
+        let combined = record("02", profiles: [main, try profile("extension")])
+        var inventory = [combined]
+        let result = try variant.merging(into: &inventory)
+        #expect(result == .inserted)
+        #expect(inventory[0].profiles.count == 2)
+        #expect(ImportedSigningCertificate.matchingPackage(in: inventory, profileUUIDs: ["main"], savedID: nil)?.id == variant.id)
+        #expect(ImportedSigningCertificate.matchingPackage(in: inventory, profileUUIDs: ["main", "extension"], savedID: nil)?.id == combined.id)
+        #expect(ImportedSigningCertificate.matchingPackage(in: inventory, profileUUIDs: ["main"], savedID: combined.id)?.id == combined.id)
+        #expect(ImportedSigningCertificate.matchingPackage(in: inventory, profileUUIDs: [], savedID: nil) == nil)
+        #expect(ImportedSigningCertificate.matchingPackage(in: inventory, profileUUIDs: ["missing"], savedID: nil) == nil)
+    }
+
+    @Test func identityCollisionCannotReplaceExistingKey() throws {
+        let old = record("AAA")
+        var inventory = [old]
+        #expect(throws: (any Error).self) { _ = try record("0AAA", key: 2).merging(into: &inventory) }
+        #expect(inventory[0].privateKey == old.privateKey)
+        let otherTeam = record("AAA", team: "OTHER", key: 3)
+        let change = try otherTeam.merging(into: &inventory)
+        #expect(change == .inserted)
+        #expect(inventory.count == 2)
+        #expect(old.displayName(in: inventory) != otherTeam.displayName(in: inventory))
+    }
+}
+
+struct ImportedIPADrawerTests {
+    @Test func choices() {
+        #expect(ImportedIPACredentialChoice(accounts: 0, certificates: 0) == .addAccount)
+        #expect(ImportedIPACredentialChoice(accounts: 1, certificates: 0) == .singleAccount)
+        #expect(ImportedIPACredentialChoice(accounts: 0, certificates: 1) == .singleCertificate)
+        #expect(ImportedIPACredentialChoice(accounts: 2, certificates: 0).prompt == "请选择签名账号")
+        #expect(ImportedIPACredentialChoice(accounts: 0, certificates: 2).prompt == "请选择签名证书")
+        #expect(ImportedIPACredentialChoice(accounts: 1, certificates: 1).prompt == "请选择签名账号或证书")
+    }
+
+    @Test func onlyDistinctFixedIDsFromActiveProfilesAreSuggested() {
+        let now = Date(timeIntervalSince1970: 100)
+        let check = PaidCertificateCheck(starts: .distantPast, expires: .distantFuture, profiles: [
+            .init(pattern: "com.example.beta", expires: .distantFuture),
+            .init(pattern: "com.example.app", expires: .distantFuture),
+            .init(pattern: "com.example.beta", expires: .distantFuture),
+            .init(pattern: "com.example.expired", expires: now),
+            .init(pattern: "com.example.*", expires: .distantFuture),
+            .init(pattern: "*", expires: .distantFuture),
+            .init(pattern: "com..invalid", expires: .distantFuture),
+            .init(pattern: "com.example.space ", expires: .distantFuture)
+        ], revocation: .verified)
+        #expect(check.fixedBundleIDs(now: now) == ["com.example.app", "com.example.beta"])
+        #expect(check.status(bundleID: "com.example.unlisted", now: now) == .valid)
+    }
+
+    @Test func noSuggestionsFromUnavailableOrWildcardOnlyCertificates() {
+        let now = Date(timeIntervalSince1970: 100)
+        func ids(_ pattern: String, revocation: ImportedSigningCertificate.RevocationStatus = .verified,
+                 starts: Date = .distantPast, expires: Date = .distantFuture) -> [String] {
+            PaidCertificateCheck(starts: starts, expires: expires, profiles: [
+                .init(pattern: pattern, expires: .distantFuture)
+            ], revocation: revocation).fixedBundleIDs(now: now)
+        }
+        #expect(ids("com.example.app", revocation: .revoked).isEmpty)
+        #expect(ids("com.example.app", starts: .distantFuture).isEmpty)
+        #expect(ids("com.example.app", expires: now).isEmpty)
+        #expect(ids("*").isEmpty)
+        #expect(ids("com.example.*").isEmpty)
+    }
+
+    @Test func originalIDOptionOnlyAppearsForADifferentSelectedCertificateID() {
+        let app = AppRecord(originalBundleIdentifier: "com.example.original", name: "示例",
+                            version: "1", buildNumber: "1", size: 1, state: .imported,
+                            ipaRelativePath: "Apps/Original.ipa", importedAt: Date())
+        let fixed = "com.example.fixed"
+        let ids = [fixed, app.originalBundleIdentifier]
+        var draft = BundleIDEditorDraft("  " + fixed + " ")
+        #expect(draft.originalIDOption(for: app, certificateIDs: ids) == app.originalBundleIdentifier)
+        #expect(draft.originalIDOption(for: app, certificateIDs: []) == nil)
+        #expect(draft.originalIDOption(for: app, certificateIDs: ["com.example.other"]) == nil)
+        draft.text = app.originalBundleIdentifier
+        #expect(draft.originalIDOption(for: app, certificateIDs: ids) == nil)
+        draft.text = "com.example.custom"
+        #expect(draft.originalIDOption(for: app, certificateIDs: ids) == nil)
+    }
+
+    @Test func certificateFillIsExplicitReversibleAndBoundToTheCurrentPackage() {
+        let other = "com.example.other", id = "com.example.app"
+        let check = PaidCertificateCheck(starts: .distantPast, expires: .distantFuture, profiles: [
+            .init(pattern: id, expires: .distantFuture)
+        ], revocation: .verified)
+        var draft = BundleIDEditorDraft("com.example.original")
+        #expect(check.fixedBundleIDs() == [id])
+        #expect(draft.value == "com.example.original")
+        draft.text = "com.custom."
+        draft.fill(id, from: nil)
+        draft.fill(other, from: check)
+        #expect(draft.value == "com.custom.")
+        draft.fill(id, from: check)
+        #expect(draft.value == id)
+        draft.fill(id, from: check)
+        draft.undo()
+        #expect(draft.value == "com.custom.")
+        #expect(draft.previous == nil)
+        draft.fill(id, from: check)
+        draft.text = other
+        draft.undo()
+        #expect(draft.value == other)
+        #expect(draft.previous == nil)
+    }
+
+    @Test func aMismatchedDraftCanChooseAnotherFixedIDWithoutBypassingValidation() {
+        let check = PaidCertificateCheck(starts: .distantPast, expires: .distantFuture, profiles: [
+            .init(pattern: "org.example.first", expires: .distantFuture),
+            .init(pattern: "org.example.second", expires: .distantFuture)
+        ], revocation: .verified)
+        var draft = BundleIDEditorDraft("org.example.original")
+        #expect(!check.status(bundleID: draft.value).permitsSigning)
+        #expect(check.fixedBundleIDs().count == 2)
+        draft.fill("org.example.second", from: check)
+        #expect(check.status(bundleID: draft.value).permitsSigning)
+        draft.fill("org.example.first", from: check)
+        draft.undo()
+        #expect(draft.value == "org.example.second")
+    }
+
+    @Test func singleProfileSystemVerification() {
+        let now = Date(timeIntervalSince1970: 100)
+        func status(_ result: ImportedSigningCertificate.RevocationStatus,
+                    profileExpiry: Date = .distantFuture, expiry: Date = .distantFuture,
+                    start: Date = .distantPast, target: String = "com.new.app") -> PaidCertificateCheck.Status {
+            PaidCertificateCheck(starts: start, expires: expiry, profiles: [
+                .init(pattern: "com.old.*", expires: profileExpiry)
+            ], revocation: result).status(bundleID: target, now: now)
+        }
+        #expect(status(.verified) == .systemVerification)
+        #expect(status(.verified).permitsSigning)
+        #expect(status(.verified).action == nil)
+        #expect(status(.verified, target: "com.old.app") == .valid)
+        #expect(status(.verified, profileExpiry: now) == .expired)
+        #expect(status(.verified, expiry: now) == .expired)
+        #expect(status(.verified, start: .distantFuture) == .future)
+        #expect(status(.revoked) == .revoked)
+        #expect(status(.unknown) == .unknown)
+        #expect(!status(.unknown).permitsSigning)
+        #expect(!status(.revoked).permitsSigning)
+        #expect(!PaidCertificateCheck.Status.mismatch.permitsSigning)
+        #expect(ImportedSigningCertificate.profileCandidates(["com.old"], bundleID: "com.new", pattern: { $0 }) == ["com.old"])
+        #expect(ImportedSigningCertificate.profileCandidates(["com.old", "com.other"], bundleID: "com.new", pattern: { $0 }).isEmpty)
+    }
+
+    @Test func certificateStates() {
+        let now = Date(timeIntervalSince1970: 100)
+        func check(_ result: ImportedSigningCertificate.RevocationStatus,
+                   starts: Date = .distantPast, expires: Date = .distantFuture) -> PaidCertificateCheck {
+            .init(starts: starts, expires: expires, profiles: [
+                .init(pattern: "com.old", expires: now),
+                .init(pattern: "com.new.*", expires: .distantFuture)
+            ], revocation: result)
+        }
+        #expect(check(.revoked).status(now: now) == .revoked)
+        #expect(check(.revoked, expires: now).status(now: now) == .revoked)
+        #expect(check(.unknown).status(now: now).action == "重新检测证书")
+        #expect(check(.verified, starts: .distantFuture).status(now: now) == .future)
+        #expect(check(.verified, expires: now).status(now: now) == .expired)
+        #expect(check(.verified).status(bundleID: "com.old", now: now) == .expired)
+        #expect(check(.verified).status(bundleID: "com.new.app", now: now) == .valid)
+        #expect(check(.verified).status(bundleID: "com.other", now: now) == .mismatch)
+    }
+}

@@ -19,6 +19,7 @@ public final class NetworkObserver {
     private var started = false
     private var automaticallySelectsEndpoint = true
     private var revision: UInt64 = 0
+    private var lastPath: NWPath?
     private let lock = NSLock()
 
     public var pathRevision: UInt64 {
@@ -39,7 +40,7 @@ public final class NetworkObserver {
         }
 
         monitor.pathUpdateHandler = { [weak self] path in
-            self?.recordPathChange()
+            guard self?.recordPathChange(path) == true else { return }
             print("[minimuxer] [net] path changed, status:", path.status)
             guard path.status == .satisfied else { return }
             self?.refreshEndpoint()
@@ -51,10 +52,13 @@ public final class NetworkObserver {
         return true
     }
 
-    private func recordPathChange() {
+    private func recordPathChange(_ path: NWPath) -> Bool {
         lock.lock()
+        defer { lock.unlock() }
+        guard lastPath != path else { return false }
+        lastPath = path
         revision &+= 1
-        lock.unlock()
+        return true
     }
     
     public func refreshEndpoint() {

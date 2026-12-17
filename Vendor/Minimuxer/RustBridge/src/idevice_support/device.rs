@@ -1,4 +1,4 @@
-use crate::idevice_support::rsd::connect_to_rsd_services;
+use crate::idevice_support::rsd::{connect_to_rsd_services, with_rsd_service_timeout};
 use ::idevice::lockdown::LockdownClient;
 use idevice::IdeviceError;
 use std::time::Duration;
@@ -20,14 +20,16 @@ pub fn test_device_connection() -> bool {
 }
 
 pub async fn fetch_udid_rppairing() -> Result<String, IdeviceError> {
-    let mut lockdown_client = connect_to_rsd_services::<LockdownClient>().await?;
+    with_rsd_service_timeout(async {
+        let mut lockdown_client = connect_to_rsd_services::<LockdownClient>().await?;
 
-    let udid_val = lockdown_client
-        .get_value(Some("UniqueDeviceID"), None)
-        .await?;
+        let udid_val = lockdown_client
+            .get_value(Some("UniqueDeviceID"), None)
+            .await?;
 
-    match udid_val.as_string() {
-        Some(s) => Ok(s.to_string()),
-        None => Err(IdeviceError::InvalidArgument),
-    }
+        match udid_val.as_string() {
+            Some(s) => Ok(s.to_string()),
+            None => Err(IdeviceError::InvalidArgument),
+        }
+    }).await
 }

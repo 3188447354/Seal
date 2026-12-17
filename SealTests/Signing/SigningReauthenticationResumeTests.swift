@@ -10,6 +10,15 @@ import Testing
 /// 这次失败必须是「双重认证没走完」—— 错误码或结构化动作任一命中。
 struct SigningReauthenticationResumeTests {
     @Test
+    func expiredSessionResumesOnlyWhenTheAccountMustBeReverified() {
+        for action in [FailureAction.reauthenticateAccount, .waitThenRetry] {
+            let failure = ImportFailure(title: "t", reason: "r", recovery: "r",
+                                        code: "SEAL-AUTH-107", action: action)
+            #expect(failure.isTwoFactorInterruption == (action == .reauthenticateAccount))
+        }
+    }
+
+    @Test
     func twoFactorCodeIsAnInterruption() {
         let failure = ImportFailure(
             title: "Apple ID 需要双重认证",

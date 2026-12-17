@@ -2,11 +2,7 @@
 
 use std::collections::HashMap;
 use std::io::Cursor;
-use std::sync::{
-    atomic::{AtomicU64, Ordering},
-    Mutex, OnceLock,
-};
-use std::time::{SystemTime, UNIX_EPOCH};
+use crate::staging::{self, FILE as IPA_STAGING_NAME, ROOT as STAGING_DIR};
 
 use idevice::{
     afc::{errors::AfcError, opcode::AfcFopenMode, AfcClient},
@@ -18,45 +14,11 @@ use tokio::io::AsyncWriteExt;
 
 use crate::idevice_support::rsd::{connect_to_rsd_services, with_rsd_service_timeout};
 
-/// AFC 暂存根目录（相对 AFC jail 根）。
-const STAGING_DIR: &str = "PublicStaging";
-
-/// 首次使用固定 ASCII 名。installd 通过 PackagePath 读取实际上传的文件。
-const IPA_STAGING_NAME: &str = "app.ipa";
-const RECOVERY_STAGING_PREFIX: &str = "seal-upload-";
-static STAGING_SEQUENCE: AtomicU64 = AtomicU64::new(0);
-
 /// 哨兵进度值（>100）：上传已结束、预检完成，**installd 安装命令即将下发**。
 /// Swift 层据此在自更新场景触发回主屏，使「回主屏」与「正在安装」对齐，
 /// 避免在「上传完成=100」就回屏（自进程仍要跑 lookup / afcd 预检的 1-3 秒）
 /// 造成主屏上先空转再出现安装图标的空档。
 const INSTALL_ISSUED_PCT: u64 = 101;
-
-/// 暂存布局：`PublicStaging/<bundleId>/app.ipa`——与经典 lockdown 通道完全一致。
-/// 本设备 PublicStaging 里留有 bundleId 目录（历史成功安装的痕迹），对齐它最稳。
-
-/// yeet / install 两次独立 FFI 之间传递暂存信息（文件名+字节数）的进程内缓存。
-///
-/// 背景：jas 的 `install_ipa` 在同一个函数内完成签名→打包→AFC 上传→installd 安装，
-/// ipa_name 已知，install 从不做 AFC `list_dir` 回读。Seal 因 FFI 边界把 yeet（上传）
-/// 与 install（触发安装）拆成两次调用，install 只收 `bundle_id`，此前被迫 list_dir 回读
-/// ——而 RSD / CoreDevice 隧道下 AFC `list_dir` 在部分设备上不可靠。此处用进程内缓存
-/// 传递文件名与期望大小（install 阶段校验文件仍在且大小一致），list_dir 仅作 fallback。
-static IPA_NAME_CACHE: OnceLock<Mutex<HashMap<String, (String, usize)>>> = OnceLock::new();
-
-fn cache_ipa_name(bundle_id: &str, ipa_name: &str, size: usize) {
-    let map = IPA_NAME_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Ok(mut guard) = map.lock() {
-        guard.insert(bundle_id.to_string(), (ipa_name.to_string(), size));
-    }
-}
-
-fn cached_ipa(bundle_id: &str) -> Option<(String, usize)> {
-    let map = IPA_NAME_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    map.lock()
-        .ok()
-        .and_then(|guard| guard.get(bundle_id).cloned())
-}
 
 /// 构造 InstallationProxy 的 ClientOptions（RSD / CoreDevice 通道）。
 ///
@@ -72,10 +34,19 @@ fn developer_client_options() -> Value {
 /// 其余错误照常上抛。
 async fn mkdir_idempotent(afc: &mut AfcClient, path: &str) -> Result<(), IdeviceError> {
     match afc.mk_dir(path.to_string()).await {
-        Ok(()) => Ok(()),
-        Err(IdeviceError::Afc(AfcError::ObjectExists)) => Ok(()),
-        Err(other) => Err(other),
+        Ok(()) | Err(IdeviceError::Afc(AfcError::ObjectExists)) => (),
+        Err(other) => return Err(other),
     }
+    let info = afc.get_file_info(path.to_string()).await?;
+    if info.st_ifmt != "S_IFDIR" || info.st_link_target.is_some() {
+        return Err(IdeviceError::UnexpectedResponse("AFCUnsafeStaging".into()));
+    }
+    Ok(())
+}
+
+fn staging_directory(bundle_id: &str) -> Result<String, IdeviceError> {
+    staging::directory(bundle_id)
+        .ok_or_else(|| IdeviceError::UnexpectedResponse("AFCUnsafeStaging".into()))
 }
 
 fn zip_error(error: zip::result::ZipError) -> IdeviceError {
@@ -83,7 +54,7 @@ fn zip_error(error: zip::result::ZipError) -> IdeviceError {
 }
 
 /// 从 IPA（内存字节）定位唯一主程序目录 `Payload/<Name>.app/`，返回 `<Name>.app`。
-/// 用于派生设备端暂存文件名 `<Name>.ipa`（对齐 jas：app_name.trim_end(".app") + ".ipa"）。
+/// 仅检查包结构。设备端文件名始终固定，与归档名无关。
 fn detect_application_name(ipa_bytes: &[u8]) -> Result<String, IdeviceError> {
     let mut archive = zip::ZipArchive::new(Cursor::new(ipa_bytes)).map_err(zip_error)?;
     for index in 0..archive.len() {
@@ -117,9 +88,7 @@ pub async fn yeet_app_afc_rppairing(
     let mut afc = connect_to_rsd_services::<AfcClient>()
         .await
         .map_err(|e| ctx(e, "yeet/连接AFC"))?;
-    let file_name = stage_via_afc(&mut afc, &bundle_id, ipa_bytes, &mut |_| {}).await?;
-    cache_ipa_name(&bundle_id, &file_name, ipa_bytes.len());
-    Ok(())
+    stage_via_afc(&mut afc, &bundle_id, ipa_bytes, &mut |_| {}).await
 }
 
 /// 上传 + 安装合并调用：**安装主链路（唯一路径）**。
@@ -141,24 +110,23 @@ where
     let mut afc = connect_to_rsd_services::<AfcClient>()
         .await
         .map_err(|e| ctx(e, "yeet/连接AFC"))?;
-    let file_name = stage_via_afc(&mut afc, &bundle_id, ipa_bytes, &mut upload_cb).await?;
+    stage_via_afc(&mut afc, &bundle_id, ipa_bytes, &mut upload_cb).await?;
     drop(afc);
-    install_staged_ipa(&bundle_id, &file_name, &mut upload_cb).await
+    install_staged_ipa(&bundle_id, &mut upload_cb).await
 }
 
-/// Validate and upload the IPA on the same AFC connection. A path-specific open
-/// failure can recover without disturbing any existing file or application.
+/// Both transports use only the fixed, verified staging file. Fail closed on AFC errors.
 async fn stage_via_afc<F>(
     afc: &mut AfcClient,
     bundle_id: &str,
     ipa_bytes: &[u8],
     upload_cb: &mut F,
-) -> Result<String, IdeviceError>
+) -> Result<(), IdeviceError>
 where
     F: FnMut(u64),
 {
+    let staged_dir = staging_directory(bundle_id)?;
     detect_application_name(ipa_bytes)?;
-    let staged_dir = format!("{STAGING_DIR}/{bundle_id}");
     mkdir_idempotent(afc, STAGING_DIR)
         .await
         .map_err(|e| ctx(e, "yeet/建PublicStaging目录"))?;
@@ -167,52 +135,14 @@ where
         .map_err(|e| ctx(e, "yeet/建暂存子目录"))?;
 
     let path = format!("{staged_dir}/{IPA_STAGING_NAME}");
-    match upload_staged_ipa(afc, &path, ipa_bytes, upload_cb).await {
-        Ok(()) => Ok(IPA_STAGING_NAME.to_string()),
-        Err(
-            first @ IdeviceError::Afc(
-                AfcError::InternalError | AfcError::ObjectBusy | AfcError::ObjectIsDir,
-            ),
-        ) => {
-            let timestamp = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos();
-            let sequence = STAGING_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-            let name = format!("{RECOVERY_STAGING_PREFIX}{timestamp:x}-{sequence:x}.ipa");
-            let path = format!("{staged_dir}/{name}");
-            log::warn!("AFC could not open {IPA_STAGING_NAME}: {first:?}; retrying with {name}");
-            if let Err(second) = upload_staged_ipa(afc, &path, ipa_bytes, upload_cb).await {
-                remove_recovery_upload(afc, &path).await;
-                return Err(IdeviceError::UnexpectedResponse(format!(
-                    "yeet/打开原暂存包: {first:?}；改用新暂存文件后: {second:?}"
-                )));
-            }
-            Ok(name)
-        }
-        Err(error @ IdeviceError::Afc(_)) => Err(ctx(error, "yeet/打开暂存包")),
-        Err(error) => Err(error),
+    match afc.get_file_info(path.clone()).await {
+        Ok(info) if staging::regular_file(&info.st_ifmt, &info.st_nlink, info.st_link_target.is_some()) => (),
+        Ok(_) => return Err(IdeviceError::UnexpectedResponse("AFCUnsafeStaging".into())),
+        Err(IdeviceError::Afc(AfcError::ObjectNotFound)) => (),
+        Err(error) => return Err(ctx(error, "yeet/检查暂存包")),
     }
-}
-
-async fn upload_staged_ipa<F>(
-    afc: &mut AfcClient,
-    afc_path: &str,
-    ipa_bytes: &[u8],
-    upload_cb: &mut F,
-) -> Result<(), IdeviceError>
-where
-    F: FnMut(u64),
-{
-    // Preserve AFC status codes from open. Later failures carry their stage,
-    // so the alternate filename is used only when the original could not open.
-    let mut handle =
-        afc.open(afc_path, AfcFopenMode::WrOnly)
-            .await
-            .map_err(|error| match error {
-                error @ IdeviceError::Afc(_) => error,
-                error => ctx(error, "yeet/打开暂存包"),
-            })?;
+    let mut handle = afc.open(&path, AfcFopenMode::WrOnly)
+        .await.map_err(|error| ctx(error, "yeet/打开暂存包"))?;
 
     if !ipa_bytes.is_empty() {
         // 对齐上游 jas install_ipa：分块写入并在每块后按已写字节折算为 0-100 上报。
@@ -250,12 +180,15 @@ where
 
     // 上传后同连接回读校验：文件必须存在且大小与源字节一致。
     let info = afc
-        .get_file_info(afc_path)
+        .get_file_info(path)
         .await
         .map_err(|e| ctx(e, "yeet/回读校验暂存包"))?;
+    if !staging::regular_file(&info.st_ifmt, &info.st_nlink, info.st_link_target.is_some()) {
+        return Err(IdeviceError::UnexpectedResponse("AFCUnsafeStaging".into()));
+    }
     if info.size != ipa_bytes.len() {
         return Err(IdeviceError::UnexpectedResponse(format!(
-            "yeet/暂存包大小校验失败：{afc_path} 设备上 {} 字节，期望 {} 字节",
+            "yeet/暂存包大小校验失败：设备上 {} 字节，期望 {} 字节",
             info.size,
             ipa_bytes.len()
         )));
@@ -325,49 +258,18 @@ pub async fn install_ipa_rppairing<F>(
 where
     F: FnMut(u64),
 {
-    // 优先用 yeet 阶段缓存的暂存文件名（同一进程内已知，无需回读）。
-    let file_name = match cached_ipa(&bundle_id) {
-        Some((name, _expected_size)) => name,
-        None => {
-            // fallback（跨进程重启场景）：列暂存子目录回读 .ipa 文件。
-            let staged_dir = format!("{STAGING_DIR}/{bundle_id}");
-            let mut afc = connect_to_rsd_services::<AfcClient>()
-                .await
-                .map_err(|e| ctx(e, "install/连接AFC"))?;
-            let entries: Vec<String> = afc
-                .list_dir(staged_dir.clone())
-                .await
-                .map_err(|e| ctx(e, &format!("install/回读暂存目录（{staged_dir}）")))?;
-            let name = entries
-                .iter()
-                .map(|name| name.trim_end_matches('/').to_string())
-                .find(|name| name.ends_with(".ipa") && !name.starts_with(RECOVERY_STAGING_PREFIX))
-                .ok_or_else(|| {
-                    IdeviceError::UnexpectedResponse(format!(
-                        "install/暂存目录 {staged_dir} 下未找到 .ipa 安装包（实际条目: {:?}）",
-                        entries
-                    ))
-                })?;
-            name
-        }
-    };
-
-    install_staged_ipa(&bundle_id, &file_name, on_install_issued).await
-}
-
-async fn remove_recovery_upload(afc: &mut AfcClient, path: &str) {
-    // Only callers that own a unique recovery upload may remove it here.
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), afc.remove(path)).await;
+    install_staged_ipa(&bundle_id, on_install_issued).await
 }
 
 async fn install_staged_ipa<F>(
     bundle_id: &str,
-    file_name: &str,
     on_install_issued: &mut F,
 ) -> Result<(), IdeviceError>
 where
     F: FnMut(u64),
 {
+    staging_directory(bundle_id)?;
+    let file_name = IPA_STAGING_NAME;
     // 对齐 jas 第 670-673 行：InstallationProxyClient::connect_rsd
     // （不做安装前 AFC 预校验：隧道抖动时预校验自身的 socket 错误会把安装
     //   挡死在 installd 之前，上传校验已由 yeet 的同连接回读完成。）
@@ -375,22 +277,9 @@ where
         Ok(mut inst_client) => {
             run_install_chain(&mut inst_client, bundle_id, file_name, on_install_issued).await
         }
-        Err(error) => {
-            if file_name.starts_with(RECOVERY_STAGING_PREFIX) {
-                remove_staged_recovery_upload(bundle_id, file_name).await;
-            }
-            return Err(ctx(error, "install/连接instproxy"));
-        }
+        Err(error) => return Err(ctx(error, "install/连接instproxy")),
     };
-    let safe_to_remove = match &result {
-        Ok(())
-        | Err(IdeviceError::InstallationProxy(InstallationProxyError::OperationFailed(_))) => true,
-        Err(IdeviceError::UnexpectedResponse(detail)) => {
-            detail.starts_with("install/installd 在所有候选组合")
-        }
-        _ => false,
-    };
-    let result = match result {
+    match result {
         Err(IdeviceError::UnexpectedResponse(msg))
             if msg.starts_with("install/installd 在所有候选组合") =>
         {
@@ -414,22 +303,6 @@ where
             )))
         }
         result => result,
-    };
-    if safe_to_remove && file_name.starts_with(RECOVERY_STAGING_PREFIX) {
-        remove_staged_recovery_upload(bundle_id, file_name).await;
-    }
-    result
-}
-
-async fn remove_staged_recovery_upload(bundle_id: &str, file_name: &str) {
-    let path = format!("{STAGING_DIR}/{bundle_id}/{file_name}");
-    if let Ok(Ok(mut afc)) = tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        connect_to_rsd_services::<AfcClient>(),
-    )
-    .await
-    {
-        remove_recovery_upload(&mut afc, &path).await;
     }
 }
 
@@ -727,7 +600,7 @@ mod tests {
 
     #[test]
     fn staging_dir_is_public_staging_root() {
-        // 对齐 jas：暂存包直接放 PublicStaging/<Name>.ipa 根目录单层，不建 <bid> 子目录。
+        assert_eq!(staging_directory("org.example").ok().as_deref(), Some("PublicStaging/org.example"));
         assert_eq!(STAGING_DIR, "PublicStaging");
     }
 

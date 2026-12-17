@@ -770,6 +770,15 @@ static int32_t _sockaddr_in6_scope_id(struct sockaddr_in6* addr)
 		return addr_scope;
 	}
 
+	/* Seal: a numeric scoped endpoint explicitly selected on this host already
+	 * identifies the interface. Do not replace it with another VPN's scope. */
+	if (addr->sin6_scope_id != 0) {
+		char interface_name[IF_NAMESIZE];
+		if (if_indextoname(addr->sin6_scope_id, interface_name) != NULL) {
+			return addr->sin6_scope_id;
+		}
+	}
+
 	/* get interfaces */
 	if (getifaddrs(&ifaddr) == -1) {
 		perror("getifaddrs");

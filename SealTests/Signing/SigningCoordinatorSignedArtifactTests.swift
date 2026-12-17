@@ -5,6 +5,82 @@ import ZIPFoundation
 
 struct SigningCoordinatorSignedArtifactTests {
     @Test
+    func selfOTARequiresNewProcessAndMatchingSignedArtifact() throws {
+        let marker = SealInstalledAppMarker.artifactPrefix + UUID().uuidString
+        let target = SignedTargetIdentity(
+            kind: .mainApp, bundleIdentifier: "com.example.demo", teamIdentifier: "TEAM000001",
+            applicationIdentifier: "TEAM000001.com.example.demo", profileUUID: UUID().uuidString,
+            profileExpirationDate: .distantFuture, signerSerialNumber: "00AB",
+            signerCertificateSHA256: "abcdef", status: .complete
+        )
+        let identity = InstalledIdentity(bundleURL: URL(fileURLWithPath: "/Demo.app"), version: "1.0",
+                                         buildNumber: "1", targets: [target], readErrors: [])
+        var entry = InstallRecoveryJournalEntry(
+            attemptID: UUID(), appRecordID: UUID(), replacesInstalledRecordID: nil,
+            bundleIdentifier: target.bundleIdentifier, relatedBundleIdentifiers: [target.bundleIdentifier],
+            expectedVersion: "1.0", expectedBuildNumber: "1", teamIdentifier: target.teamIdentifier,
+            markerVersion: 2, artifactMarker: marker, canReconcileFromInventory: true, pendingSnapshot: nil,
+            expiryDate: .distantFuture, wasInstalledBeforeAttempt: true, startedAt: Date()
+        )
+        #expect(!entry.confirmsRunningSeal(identity, marker: marker))
+        entry.selfOTASubmitter = InstallRecoveryJournalEntry.processToken
+        #expect(!entry.confirmsRunningSeal(identity, marker: marker))
+        entry.selfOTASubmitter = UUID()
+        let reopened = try JSONDecoder().decode(InstallRecoveryJournalEntry.self, from: JSONEncoder().encode(entry))
+        #expect(reopened.confirmsRunningSeal(identity, marker: marker))
+        #expect(!reopened.confirmsRunningSeal(identity, marker: nil))
+        #expect(!reopened.confirmsRunningSeal(identity, marker: marker + "0"))
+        let previous = InstalledIdentity(bundleURL: identity.bundleURL, version: "0.9",
+                                         buildNumber: "1", targets: [target], readErrors: [])
+        #expect(!reopened.confirmsRunningSeal(previous, marker: marker))
+        entry.phase = .prepared
+        #expect(!entry.confirmsRunningSeal(identity, marker: marker))
+    }
+
+    @Test
+    func selfOTAWithoutMarkerRequiresVersionChangeAndMatchingSigningIdentity() {
+        let target = SignedTargetIdentity(
+            kind: .mainApp, bundleIdentifier: "com.example.demo", teamIdentifier: "TEAM000001",
+            applicationIdentifier: "TEAM000001.com.example.demo", profileUUID: UUID().uuidString,
+            profileExpirationDate: .distantFuture, signerSerialNumber: "00AB",
+            signerCertificateSHA256: "abcdef", status: .complete
+        )
+        let identity = InstalledIdentity(bundleURL: URL(fileURLWithPath: "/Demo.app"), version: "1.0",
+                                         buildNumber: "1", targets: [target], readErrors: [])
+        func receipt(team: String, serial: String, profile: String, changed: Bool) -> InstallRecoveryJournalEntry {
+            let snapshot = PendingSignedSnapshot(
+                expiryDate: nil, provisioningProfileUUID: profile, provisioningProfileName: nil,
+                provisioningProfileCreationDate: nil, provisioningProfileExpirationDate: nil,
+                certificateSerialNumber: serial, signingTargets: [], extensionSnapshots: []
+            )
+            return InstallRecoveryJournalEntry(
+                attemptID: UUID(), appRecordID: UUID(), replacesInstalledRecordID: nil,
+                bundleIdentifier: target.bundleIdentifier, relatedBundleIdentifiers: [target.bundleIdentifier],
+                expectedVersion: "1.0", expectedBuildNumber: "1", teamIdentifier: team, markerVersion: 2,
+                selfOTASubmitter: UUID(), canConfirmVersionFromInventory: changed, canReconcileFromInventory: changed,
+                pendingSnapshot: snapshot, expiryDate: nil, wasInstalledBeforeAttempt: true, startedAt: Date()
+            )
+        }
+        let team = target.teamIdentifier
+        let profile = target.profileUUID
+        #expect(receipt(team: team, serial: "ab", profile: profile, changed: true).confirmsRunningSeal(identity, marker: nil))
+        #expect(!receipt(team: team, serial: "ab", profile: profile, changed: false).confirmsRunningSeal(identity, marker: nil))
+        #expect(!receipt(team: team, serial: "bc", profile: profile, changed: true).confirmsRunningSeal(identity, marker: nil))
+        #expect(!receipt(team: team, serial: "ab", profile: UUID().uuidString, changed: true).confirmsRunningSeal(identity, marker: nil))
+        #expect(!receipt(team: "TEAM000002", serial: "ab", profile: profile, changed: true).confirmsRunningSeal(identity, marker: nil))
+    }
+
+    @Test
+    func oldSnapshotsRemainInstallableWithoutInheritingANewRenewal() throws {
+        let old = Data(#"{"signingTargets":[],"extensionSnapshots":[]}"#.utf8)
+        var snapshot = try JSONDecoder().decode(PendingSignedSnapshot.self, from: old)
+        #expect(snapshot.renewalRoundID == nil)
+        snapshot.renewalRoundID = UUID()
+        let encoded = try JSONEncoder().encode(snapshot)
+        #expect(try JSONDecoder().decode(PendingSignedSnapshot.self, from: encoded) == snapshot)
+    }
+
+    @Test
     func recoveryClaimsOnlyOneSubmissionAndStopsAfterCancellation() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "SealInstall-\(UUID())")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -28,6 +104,11 @@ struct SigningCoordinatorSignedArtifactTests {
         let outcomes = try await (firstClaim, secondClaim)
         #expect(outcomes.0 != outcomes.1)
         #expect(try await reopened.removeUnconfirmedOrphan(saved) == false)
+
+        var extra = retry
+        extra.submissionIndex = 2
+        let restarted = InstallRecoveryJournalStore(fileURL: url)
+        #expect(try await restarted.beginRetry(extra, after: retry) == false)
 
         try await reopened.stopAutomaticRecovery(attemptID: saved.attemptID)
         let cancelled = try #require(try await reopened.entries().first)
@@ -494,6 +575,75 @@ struct SigningCoordinatorSignedArtifactTests {
         #expect(validation.failureCode == "SEAL-INSTALL-730")
     }
 
+    @Test(arguments: ["1", "2", "3", "SEAL-INSTALL-702c", "SEAL-INSTALL-702i"])
+    func pairedCertificateReplacementCommitsOnlyAfterVerification(_ scenario: String) async throws {
+        let rejection = scenario.hasPrefix("SEAL-")
+        #if !targetEnvironment(simulator)
+        // A fake channel cannot register the IPA's random marker with LaunchServices.
+        guard rejection else { return }
+        #endif
+        let environment = try makeEnvironment()
+        defer { try? FileManager.default.removeItem(at: environment.root) }
+        let version = rejection ? "2" : scenario
+        let bundle = "org.example.certificatefixture"
+        let original = AppRecord(
+            originalBundleIdentifier: bundle, mappedBundleIdentifier: bundle, name: "Demo",
+            version: "2", buildNumber: "1", size: 18, state: .installed, signingTeamID: "TEAM",
+            capabilityValidationStatus: AppRecord.importedCertificateValidationStatus,
+            ipaRelativePath: "old.ipa", importedAt: Date()
+        )
+        let id = UUID()
+        let source = environment.root.appending(path: "Signed.ipa")
+        try Self.makeMinimalValidIPA(
+            at: source, bundleID: bundle, executableName: "Demo",
+            extraInfoPlistEntries: [
+                "CFBundleShortVersionString": version, "CFBundleVersion": "1",
+                "UTExportedTypeDeclarations": [["UTTypeIdentifier": SealInstalledAppMarker.artifactPrefix + UUID().uuidString]]
+            ]
+        )
+        let path = try await environment.fileStore.storeSignedIPA(sourceURL: source, appID: id)
+        let hash = try await environment.fileStore.sha256(relativePath: path)
+        var draft = AppRecord(
+            id: id, originalBundleIdentifier: bundle, mappedBundleIdentifier: bundle, name: "Demo",
+            version: version, buildNumber: "1", size: 18, state: .signed, expiryDate: .distantFuture,
+            signingTeamID: "TEAM", certificateSerialNumber: "AB", signedDeviceIdentifier: "DEVICE-1",
+            capabilityValidationStatus: AppRecord.importedCertificateValidationStatus,
+            signingTargets: [.init(
+                bundleIdentifier: bundle, profileUUID: "UUID", profileName: nil, profileCreationDate: nil,
+                profileExpirationDate: .distantFuture, teamIdentifier: "TEAM", certificateSerialNumbers: ["AB"],
+                deviceIdentifiers: ["DEVICE-1"]
+            )],
+            ipaRelativePath: path, signedIPARelativePath: path, signedIPASHA256: hash,
+            signedArtifactStatus: .available, importedAt: Date(), replacesInstalledAppID: original.id
+        )
+        SignedArtifactSnapshot.ensureInstallSnapshot(in: &draft)
+        draft.pendingSignedSnapshot?.installedPluginPaths = []
+        try await environment.appStore.save(original)
+        try await environment.appStore.save(draft)
+        await environment.installChannel.enablePairing()
+        if rejection { await environment.installChannel.rejectInstall(code: scenario) }
+        let journal = InstallRecoveryJournalStore(fileURL: environment.root.appending(path: "journal.json"))
+        let coordinator = SigningCoordinator(
+            appStore: environment.appStore, accountRepository: environment.accountRepository,
+            keychain: KeychainVault(), fileStore: environment.fileStore,
+            installChannel: environment.installChannel, installRecoveryJournal: journal
+        )
+        do {
+            let result = try await coordinator.installSignedArtifact(appID: id) { _ in }
+            #expect(!rejection)
+            #expect(result.id == id && result.version == version)
+            #expect(result.replacesInstalledAppID == nil)
+            #expect(await environment.installChannel.verifyCount == 1)
+        } catch let failure as ImportFailure {
+            #expect(rejection)
+            #expect(failure.code == scenario)
+            if scenario == "SEAL-INSTALL-702i" { #expect(failure.title == "无法覆盖安装") }
+        }
+        #expect(await environment.installChannel.installCount == 1)
+        let installed = try await environment.appStore.fetchAll().filter(\.belongsInInstalledList)
+        #expect(installed.map(\.id) == [rejection ? original.id : id])
+    }
+
     private func makeEnvironment() throws -> Environment {
         let root = FileManager.default.temporaryDirectory.appending(
             path: "SealSignedArtifactTests-\(UUID().uuidString)",
@@ -581,7 +731,9 @@ private actor RecordingSelfReplacement: SelfReplacing {
 
     func requireRecovery(reason: String) async throws {}
 
-    func finishCleanup(_ summary: ProfileCleanupSummary) async throws {}
+    func confirmInstalled(transactionID: UUID, cleanupRequestedAt: Date?) async throws {}
+    func pendingProfileCleanup() async throws -> SelfReplacementTransaction? { nil }
+    func recordProfileCleanup(transactionID: UUID, summary: String, retry: Bool) async throws {}
 }
 
 private actor SignedArtifactInstallChannel: InstallChannel {
@@ -592,6 +744,15 @@ private actor SignedArtifactInstallChannel: InstallChannel {
     private(set) var pushCount = 0
     private(set) var pushedInstallCount = 0
     private var installFailure: ImportFailure?
+    private var paired = false
+
+    func enablePairing() { paired = true }
+    func verifiedConnectionSnapshot() async -> VerifiedDeviceConnection? {
+        guard paired else { return nil }
+        return .init(deviceIdentifier: "DEVICE-1", usesTunnel: true, usesLocalLoopback: false,
+                     usedCellularRoute: false, needsRecheck: false)
+    }
+    func verifiedDeviceIdentifier() async -> String? { paired ? "DEVICE-1" : nil }
 
     func rejectInstall(code: String) {
         installFailure = ImportFailure(title: "安装失败", reason: "fixture rejection", recovery: "人工处理", code: code)

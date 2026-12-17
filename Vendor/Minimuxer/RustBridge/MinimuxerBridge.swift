@@ -57,17 +57,11 @@ internal func _rust_bridge_lockdown_get_value(_ client: UnsafeMutableRawPointer?
 @_silgen_name("rust_bridge_afc_new")
 internal func _rust_bridge_afc_new(_ device: UnsafeMutableRawPointer?, _ label: UnsafePointer<Int8>?) -> UnsafeMutableRawPointer?
 
-@_silgen_name("rust_bridge_afc_remove")
-internal func _rust_bridge_afc_remove(_ client: UnsafeMutableRawPointer?, _ path: UnsafePointer<Int8>?) -> Bool
-
-@_silgen_name("rust_bridge_afc_mkdir")
-internal func _rust_bridge_afc_mkdir(_ client: UnsafeMutableRawPointer?, _ path: UnsafePointer<Int8>?) -> Bool
+@_silgen_name("rust_bridge_afc_stage_ipa")
+internal func _rust_bridge_afc_stage_ipa(_ client: UnsafeMutableRawPointer?, _ bundle: UnsafePointer<Int8>, _ data: UnsafePointer<UInt8>?, _ size: UInt32) -> Bool
 
 @_silgen_name("rust_bridge_afc_file_open")
 internal func _rust_bridge_afc_file_open(_ client: UnsafeMutableRawPointer?, _ path: UnsafePointer<Int8>?, _ mode: UnsafePointer<Int8>?) -> UInt64
-
-@_silgen_name("rust_bridge_afc_file_write")
-internal func _rust_bridge_afc_file_write(_ client: UnsafeMutableRawPointer?, _ handle: UInt64, _ data: UnsafePointer<UInt8>?, _ size: UInt32) -> Bool
 
 @_silgen_name("rust_bridge_afc_file_read")
 internal func _rust_bridge_afc_file_read(_ client: UnsafeMutableRawPointer?, _ handle: UInt64, _ size: UInt32, _ outLen: UnsafeMutablePointer<UInt32>?) -> UnsafeMutablePointer<UInt8>?
@@ -202,20 +196,16 @@ public final class RustAfc {
         guard let p = _rust_bridge_afc_new(device.ptr, label) else { return nil }
         return RustAfc(ptr: p, device: device)
     }
-    public func remove(path: String) -> Bool {
-        return _rust_bridge_afc_remove(ptr, path)
-    }
-    public func mkdir(path: String) -> Bool {
-        return _rust_bridge_afc_mkdir(ptr, path)
+    public func stageIPA(bundleID: String, data: Data) -> Bool {
+        guard !bundleID.utf8.contains(0), !data.isEmpty, let size = UInt32(exactly: data.count) else { return false }
+        return bundleID.withCString { bundle in
+            data.withUnsafeBytes { bytes in
+                _rust_bridge_afc_stage_ipa(ptr, bundle, bytes.bindMemory(to: UInt8.self).baseAddress, size)
+            }
+        }
     }
     public func fileOpen(path: String, mode: String) -> UInt64 {
         return _rust_bridge_afc_file_open(ptr, path, mode)
-    }
-    public func fileWrite(handle: UInt64, data: Data) -> Bool {
-        guard let size = UInt32(exactly: data.count) else { return false }
-        return data.withUnsafeBytes { buf in
-            _rust_bridge_afc_file_write(ptr, handle, buf.bindMemory(to: UInt8.self).baseAddress, size)
-        }
     }
     public func fileRead(handle: UInt64, size: UInt32) -> Data? {
         var outLen: UInt32 = 0
@@ -226,12 +216,6 @@ public final class RustAfc {
     }
     public func fileClose(handle: UInt64) {
         _rust_bridge_afc_file_close(ptr, handle)
-    }
-    public func writeFile(path: String, data: Data) -> Bool {
-        let handle = fileOpen(path: path, mode: "w")
-        guard handle != 0 else { return false }
-        defer { fileClose(handle: handle) }
-        return fileWrite(handle: handle, data: data)
     }
     public func getFileInfo(path: String) -> [String: String]? {
         guard let p = _rust_bridge_afc_get_file_info(ptr, path) else { return nil }

@@ -6,6 +6,39 @@ struct SigningCertificateMaterialPolicyTests {
     private let now = Date(timeIntervalSince1970: 1_800_000_000)
 
     @Test
+    func anotherSealMayHoldTheKeyEvenWithoutLocalReferences() {
+        func snapshot(_ days: Double?, local: Bool = false) -> ApplePortalCertificateSnapshot {
+            ApplePortalCertificateSnapshot(
+                serialNumber: "001ABC", certificateName: "Apple Development", machineName: "Seal",
+                machineIdentifier: nil, hasLocalPrivateKey: local,
+                expirationDate: days.map { now.addingTimeInterval($0 * 86400) }
+            )
+        }
+        for certificate in [snapshot(nil), snapshot(30), snapshot(7), snapshot(1), snapshot(-1, local: true)] {
+            #expect(!SigningCertificateMaterialPolicy.permitsAutomaticCleanup(certificate, now: now))
+        }
+        #expect(SigningCertificateMaterialPolicy.permitsAutomaticCleanup(snapshot(-1), now: now))
+        #expect(SigningCertificateMaterialPolicy.canImport(snapshot(8), now: now))
+        #expect(SigningCertificateMaterialPolicy.canImport(snapshot(nil), now: now))
+        #expect(!SigningCertificateMaterialPolicy.canImport(snapshot(7), now: now))
+        #expect(!SigningCertificateMaterialPolicy.canImport(snapshot(15, local: true), now: now))
+    }
+
+    @Test
+    func importingDevelopmentCertificatePreservesPreviousKeysAndSession() {
+        var secret = AccountSecret(email: "test@example.invalid", accountIdentifier: "test", dsid: "test",
+                                   authToken: "session", password: nil)
+        secret.storeCertificateMaterial(p12: Data([1]), serialNumber: "001a", machineIdentifier: "first")
+        secret.storeCertificateMaterial(p12: Data([2]), serialNumber: "02b", machineIdentifier: "second")
+        #expect(secret.p12(for: "1A") == Data([1]))
+        #expect(secret.machineIdentifier(for: "1A") == "first")
+        #expect(secret.p12(for: "2B") == Data([2]))
+        #expect(secret.machineIdentifier(for: "2B") == "second")
+        #expect(secret.authToken == "session")
+        #expect(secret.password == nil)
+    }
+
+    @Test
     func externalSealCanEstablishNewIdentityOnlyForItsRunningTeam() {
         #expect(SigningCertificateMaterialPolicy.externalSealSerial(
             isSeal: true, teamID: "TEAM", runningTeamID: "TEAM", runningSerials: ["0AA11"], remoteSerials: ["AA11"], localPrivateKeySerials: [], expectedSerialNumber: "AA11"
@@ -176,5 +209,120 @@ struct SigningCertificateMaterialPolicyTests {
         #expect(refreshed.password == "stored-password")
         #expect(refreshed.p12(for: "AA11") == Data([1]))
         #expect(refreshed.p12(for: "BB22") == Data([2]))
+    }
+}
+
+struct SigningMaterialQueueTests {
+    private actor Material {
+        var requests = 0
+        var ready = false
+
+        func prepare() async throws {
+            if ready { return }
+            requests += 1
+            try await Task.sleep(for: .milliseconds(10))
+            ready = true
+        }
+    }
+
+    @Test
+    func onlyConfirmedRejectionAllowsANewCreationAttempt() async {
+        let round = RenewalCertificateRound()
+        let granted = await withTaskGroup(of: Bool.self, returning: Int.self) { group in
+            for _ in 0..<20 { group.addTask { await round.beginCreation(team: "TEAM1") } }
+            var count = 0
+            for await result in group where result { count += 1 }
+            return count
+        }
+        #expect(granted == 1)
+        #expect(await round.beginCreation(team: "TEAM2"))
+        #expect(await round.beginCreation(team: "TEAM1") == false)
+        await round.rejectedCreation(team: "TEAM1")
+        #expect(await round.beginCreation(team: "TEAM1"))
+        #expect(await round.beginCreation(team: "TEAM2") == false)
+    }
+
+    @Test
+    func cancelledWaiterCannotStartSigningOrBlockTheNextTask() async throws {
+        let queue = SigningMaterialQueue()
+        let id = UUID()
+        let waiting = try await queue.withAccess(id) {
+            let task = Task { try await queue.withAccess(id) { 1 } }
+            try await Task.sleep(for: .milliseconds(10))
+            task.cancel()
+            return task
+        }
+        do {
+            _ = try await waiting.value
+            Issue.record("取消后仍然开始签名")
+        } catch is CancellationError {}
+        let next = try await queue.withAccess(id) { 2 }
+        #expect(next == 2)
+    }
+
+    @Test
+    func simultaneousFallbacksShareOneCreation() async throws {
+        let queue = SigningMaterialQueue()
+        let material = Material()
+        let id = UUID()
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            for _ in 0..<12 {
+                group.addTask {
+                    try await queue.withAccess(id) { try await material.prepare() }
+                }
+            }
+            try await group.waitForAll()
+        }
+        #expect(await material.requests == 1)
+    }
+
+    @Test
+    func capacityErrorsDoNotCrossAccountsOrRounds() async throws {
+        let queue = SigningMaterialQueue()
+        let id = UUID()
+        let other = UUID()
+        try await RenewalCertificateRound.$current.withValue(RenewalCertificateRound()) {
+            for _ in 0..<2 {
+                do {
+                    try await queue.withAccess(id) {
+                        if await RenewalCertificateRound.current?.limit(for: id) != nil {
+                            Issue.record("重复申请")
+                        }
+                        throw ImportFailure(title: "额度", reason: "额度", recovery: "好", code: "SEAL-CERT-204b")
+                    }
+                } catch let failure as ImportFailure {
+                    #expect(failure.code == "SEAL-CERT-204b")
+                }
+            }
+            let result = try await queue.withAccess(other) { 7 }
+            #expect(result == 7)
+        }
+        let result = try await RenewalCertificateRound.$current.withValue(RenewalCertificateRound()) {
+            try await queue.withAccess(id) { 8 }
+        }
+        #expect(result == 8)
+    }
+
+    @Test
+    func unknownCreationResultBlocksFurtherWritesButAppErrorsDoNot() async {
+        let round = RenewalCertificateRound()
+        let id = UUID()
+        for code in ["SEAL-PROFILE-335", "SEAL-CERT-209d"] {
+            await round.record(ImportFailure(title: "", reason: "", recovery: "", code: code), for: id)
+            let failure = await round.limit(for: id)
+            #expect((failure != nil) == (code == "SEAL-CERT-209d"))
+        }
+    }
+
+    @Test
+    func missingKeysAndOtherInstancesNeverAuthorizeDirectRotation() {
+        for own in [false, true] {
+            for reason in [SigningCertificateRotationReason.missingPrivateKey, .invalidValidity, .insufficientLifetime] {
+                let candidate = SigningCertificateRotationCandidate(
+                    serialNumber: "ABCD", reason: reason, isRunningSealCertificate: own
+                )
+                #expect(candidate.permitsDirectRotation == (own && reason != .missingPrivateKey))
+            }
+        }
     }
 }

@@ -167,18 +167,53 @@ pub extern "C" fn rust_bridge_afc_new(
     }
 }
 
-#[no_mangle]
-pub extern "C" fn rust_bridge_afc_remove(client: *mut AfcWrapper, path: *const c_char) -> bool {
-    let Some(c) = (unsafe { client.as_ref() }) else { return false; };
-    let Some(path) = c_string_arg(path) else { return false; };
-    c.0.remove_path_and_contents(&path).is_ok()
+// The dependency's metadata methods pass String::as_ptr() directly to C.
+// Keep a NUL-terminated allocation alive for the entire synchronous query.
+fn afc_info(client: &AfcClient<'_>, path: &str)
+    -> Result<std::collections::HashMap<String, String>, rusty_libimobiledevice::error::AfcError>
+{
+    client.get_file_info(format!("{path}\0"))
 }
 
+// No arbitrary path, unlink or recursive cleanup operation is exposed to Swift.
 #[no_mangle]
-pub extern "C" fn rust_bridge_afc_mkdir(client: *mut AfcWrapper, path: *const c_char) -> bool {
+pub extern "C" fn rust_bridge_afc_stage_ipa(
+    client: *mut AfcWrapper, bundle: *const c_char, data: *const u8, size: u32,
+) -> bool {
+    use crate::staging;
+    use rusty_libimobiledevice::error::AfcError;
     let Some(c) = (unsafe { client.as_ref() }) else { return false; };
-    let Some(path) = c_string_arg(path) else { return false; };
-    c.0.make_directory(&path).is_ok()
+    let Some(dir) = c_string_arg(bundle).and_then(|id| staging::directory(&id)) else { return false; };
+    let Some(bytes) = bytes_arg(data, size).filter(|b| !b.is_empty()) else { return false; };
+    let afc = &c.0;
+    for folder in [staging::ROOT, dir.as_str()] {
+        if !matches!(afc.make_directory(folder), Ok(()) | Err(AfcError::ObjectExists)) {
+            return false;
+        }
+        let Ok(info) = afc_info(afc, folder) else { return false; };
+        if info.get("st_ifmt").map(String::as_str) != Some("S_IFDIR") || info.contains_key("st_link_target") {
+            return false;
+        }
+    }
+    let path = format!("{dir}/{}", staging::FILE);
+    let regular = |info: &std::collections::HashMap<String, String>| {
+        staging::regular_file(
+            info.get("st_ifmt").map(String::as_str).unwrap_or_default(),
+            info.get("st_nlink").map(String::as_str).unwrap_or_default(),
+            info.contains_key("st_link_target"),
+        )
+    };
+    match afc_info(afc, &path) {
+        Ok(info) if regular(&info) => (),
+        Err(AfcError::ObjectNotFound) => (),
+        _ => return false,
+    }
+    // AFC_FOPEN_WRONLY truncates. Never remove a file or retry a failed write.
+    let Ok(handle) = afc.file_open(&path, AfcFileMode::WriteOnly) else { return false; };
+    let written = bytes.chunks(1024 * 1024).all(|chunk| afc.file_write(handle, chunk.to_vec()).is_ok());
+    if afc.file_close(handle).is_err() || !written { return false; }
+    afc_info(afc, &path).is_ok_and(|info| regular(&info)
+        && info.get("st_size").and_then(|v| v.parse::<usize>().ok()) == Some(bytes.len()))
 }
 
 #[no_mangle]
@@ -192,26 +227,12 @@ pub extern "C" fn rust_bridge_afc_file_open(
     let Some(mode_str) = c_string_arg(mode) else { return 0; };
     let mode = match mode_str.as_str() {
         "r" | "rdonly" => AfcFileMode::ReadOnly,
-        "w" | "wronly" => AfcFileMode::WriteOnly,
-        "rw" | "rdwr" => AfcFileMode::ReadWrite,
         _ => return 0,
     };
     match c.0.file_open(&path, mode) {
         Ok(handle) => handle,
         Err(_) => 0,
     }
-}
-
-#[no_mangle]
-pub extern "C" fn rust_bridge_afc_file_write(
-    client: *mut AfcWrapper,
-    handle: u64,
-    data: *const u8,
-    size: u32,
-) -> bool {
-    let Some(c) = (unsafe { client.as_ref() }) else { return false; };
-    let Some(data) = bytes_arg(data, size) else { return false; };
-    c.0.file_write(handle, data.to_vec()).is_ok()
 }
 
 #[no_mangle]
@@ -272,7 +293,7 @@ pub extern "C" fn rust_bridge_afc_get_file_info(
 ) -> *mut c_char {
     let Some(c) = (unsafe { client.as_ref() }) else { return std::ptr::null_mut(); };
     let Some(path) = c_string_arg(path) else { return std::ptr::null_mut(); };
-    match c.0.get_file_info(&path) {
+    match afc_info(&c.0, &path) {
         Ok(info) => match serde_json::to_string(&info) {
             Ok(json) => to_char(json),
             Err(_) => std::ptr::null_mut(),
@@ -288,7 +309,7 @@ pub extern "C" fn rust_bridge_afc_read_directory(
 ) -> *mut c_char {
     let Some(c) = (unsafe { client.as_ref() }) else { return std::ptr::null_mut(); };
     let Some(path) = c_string_arg(path) else { return std::ptr::null_mut(); };
-    match c.0.read_directory(&path) {
+    match c.0.read_directory(format!("{path}\0")) {
         Ok(entries) => match serde_json::to_string(&entries) {
             Ok(json) => to_char(json),
             Err(_) => std::ptr::null_mut(),

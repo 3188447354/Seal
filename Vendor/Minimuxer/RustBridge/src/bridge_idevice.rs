@@ -153,6 +153,18 @@ pub extern "C" fn rust_bridge_idevice_test_device_connection() -> bool {
 pub extern "C" fn rust_bridge_idevice_fetch_udid(
     udid_out: *mut *mut c_char,
 ) -> *mut IdeviceFfiError {
+    fetch_identity(udid_out, None)
+}
+
+#[no_mangle]
+pub extern "C" fn rust_bridge_idevice_verify_phone_identity(
+    udid_out: *mut *mut c_char,
+    budget_ms: u32,
+) -> *mut IdeviceFfiError {
+    fetch_identity(udid_out, Some(budget_ms))
+}
+
+fn fetch_identity(udid_out: *mut *mut c_char, budget_ms: Option<u32>) -> *mut IdeviceFfiError {
     if udid_out.is_null() {
         return invalid_argument_error();
     }
@@ -165,7 +177,13 @@ pub extern "C" fn rust_bridge_idevice_fetch_udid(
         return runtime_error();
     };
 
-    match runtime.block_on(fetch_udid_rppairing()) {
+    let result = match budget_ms {
+        Some(ms) => runtime.block_on(crate::idevice_support::rsd::with_phone_probe_timeout(
+            ms, fetch_udid_rppairing(),
+        )),
+        None => runtime.block_on(fetch_udid_rppairing()),
+    };
+    match result {
         Ok(udid) => {
             let pointer = to_char(udid);
             if pointer.is_null() {

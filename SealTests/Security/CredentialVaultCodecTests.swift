@@ -139,3 +139,26 @@ struct CredentialVaultCodecTests {
         #expect(CredentialMigrationPlanner.plan(keyedSecrets: stale).count == 1)
     }
 }
+
+extension CredentialVaultCodecTests {
+    @Test
+    func missingKeyDoesNotReplaceBackupDuringRecovery() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let url = root.appending(path: "CredentialVault.json")
+        let key = SymmetricKey(size: .bits256)
+        let original = CredentialVaultFileStore(fileURL: url) { key }
+        let id = UUID()
+        _ = try await original.upsert(secret(), accountID: id)
+        let encrypted = try Data(contentsOf: url)
+        let unavailable = CredentialVaultFileStore(fileURL: url) {
+            throw CredentialVaultFileStoreError.missingEncryptionKey
+        }
+        do {
+            _ = try await unavailable.upsert(secret(authToken: "replacement"), accountID: id)
+            Issue.record("缺失钥匙时不应覆盖原备份")
+        } catch CredentialVaultFileStoreError.missingEncryptionKey {}
+        #expect(try Data(contentsOf: url) == encrypted)
+        #expect(try await original.secret(forAccountID: id) == secret())
+    }
+}

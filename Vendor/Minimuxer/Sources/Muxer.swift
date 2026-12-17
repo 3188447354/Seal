@@ -308,7 +308,7 @@ public class Muxer {
             throw MinimuxerError.PairingFile
         }
 
-        let networkAddr = convertIp(deviceIP)
+        let networkAddr = try convertIp(deviceIP, port: isrppairing ? 0 : Minimuxer.lockdownPort)
         var payload: [String: Any] = [
             "DeviceID": 420,
             "Properties": [
@@ -468,16 +468,24 @@ public class Muxer {
         return (currentDeviceIP, currentEvent)
     }
 
-    private static func convertIp(_ ip: String) -> [UInt8] {
+    static func convertIp(_ ip: String, port: UInt16 = 0) throws -> [UInt8] {
         var data = [UInt8](repeating: 0, count: 152)
-        var addr = in_addr()
-        guard inet_pton(AF_INET, ip, &addr) == 1 else { return data }
-        data[0] = 10
-        data[1] = 0x02
-        let ipBytes = withUnsafeBytes(of: &addr.s_addr) { Array($0) }
-        for (index, byte) in ipBytes.enumerated() {
-            data[4 + index] = byte
+        var hints = addrinfo()
+        hints.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV
+        hints.ai_family = AF_UNSPEC
+        hints.ai_socktype = SOCK_STREAM
+        var addresses: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(ip, String(port), &hints, &addresses) == 0, let addresses else {
+            throw MinimuxerError.NoConnection
         }
+        defer { freeaddrinfo(addresses) }
+        let info = addresses.pointee
+        guard let address = info.ai_addr,
+              info.ai_family == AF_INET || info.ai_family == AF_INET6,
+              Int(info.ai_addrlen) <= data.count else { throw MinimuxerError.NoConnection }
+        // usbmuxd carries a Darwin sockaddr (including IPv6 scope), padded to 152 bytes.
+        let bytes = UnsafeRawBufferPointer(start: address, count: Int(info.ai_addrlen))
+        data.replaceSubrange(0..<bytes.count, with: bytes)
         return data
     }
 }

@@ -70,19 +70,7 @@ public class LockDownInstall: InstallProvider {
         }
         print("[minimuxer] AFC: client created successfully")
 
-        let pkg = MuxerConstants.pkgPath
-        // 经典 lockdown 通道（非 RSD）沿用 SideStore minimuxer 真机验证过的布局：
-        // PublicStaging/<bundleId>/app.ipa，按 Bundle ID 建子目录。这与 RSD 通道的固定
-        // 单文件 PublicStaging/idevice.ipa 是两套不同约定，不能混用。路径不带 "./" 前缀
-        // （Swift port 已验证可行的形态，规避历史 mkdirP 空段问题）。
-        let appDir = "\(pkg)/\(bundleId)"
-        mkdirP(appDir, afc: afc)
-        let stagedPath = "\(appDir)/app.ipa"
-        // 覆盖前删除旧包，避免「w」打开不截断导致旧包尾部残留成损坏 zip。
-        _ = afc.remove(path: stagedPath)
-
-        if !afc.writeFile(path: stagedPath, data: ipaBytes) {
-            print("[minimuxer] ERROR: Unable to write IPA to device")
+        guard afc.stageIPA(bundleID: bundleId, data: ipaBytes) else {
             throw MinimuxerError.RwAfc
         }
         print("[minimuxer] Successfully staged IPA")
@@ -97,19 +85,14 @@ public class LockDownInstall: InstallProvider {
         return result.isEmpty == false
     }
 
-    private func mkdirP(_ path: String, afc: RustAfc) {
-        var current = ""
-        for part in path.split(separator: "/") where !part.isEmpty {
-            current = current.isEmpty ? String(part) : "\(current)/\(part)"
-            _ = afc.mkdir(path: current)
-        }
-    }
-
     public func installIpa(bundleId: String) throws {
         try installIpa(bundleId: bundleId, onInstallIssued: {})
     }
 
     func installIpa(bundleId: String, onInstallIssued: () -> Void) throws {
+        guard !bundleId.isEmpty, bundleId != ".", bundleId != "..", bundleId.utf8.count <= 255,
+              !bundleId.contains(where: { $0 == "/" || $0 == "\\" || $0 == ":" || $0.isWhitespace }),
+              bundleId.rangeOfCharacter(from: .controlCharacters) == nil else { throw MinimuxerError.RwAfc }
         print("[minimuxer] Installing app for bundle ID: \(bundleId)")
         let device = try Device.getFirstDevice()
         guard let inst = RustInstProxy.connect(device: device.internalInstance, label: "ideviceinstaller") else {

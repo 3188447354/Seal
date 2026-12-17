@@ -26,27 +26,6 @@ public class AfcFileManager {
         return afc
     }
 
-    public static func remove(path: String) throws {
-        let client = try getClient()
-        if !client.remove(path: path) {
-            throw MinimuxerError.RwAfc
-        }
-    }
-
-    public static func createDirectory(path: String) throws {
-        let client = try getClient()
-        if !client.mkdir(path: path) {
-            throw MinimuxerError.RwAfc
-        }
-    }
-
-    public static func writeFile(to path: String, bytes: Data) throws {
-        let client = try getClient()
-        if !client.writeFile(path: path, data: bytes) {
-            throw MinimuxerError.RwAfc
-        }
-    }
-
     public static func copyFileOutsideAfc(from sourcePath: String, to destPath: String) throws {
         let client = try getClient()
         let dest = destPath.hasPrefix("file://") ? String(destPath.dropFirst(7)) : destPath

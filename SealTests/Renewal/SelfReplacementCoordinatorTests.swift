@@ -75,26 +75,51 @@ struct SelfReplacementCoordinatorTests {
     }
 
     @Test
-    func finishCleanupConfirmsTransactionWithAuditSummary() async throws {
+    func confirmationPrecedesCleanupAndRetainsAuditSummary() async throws {
         let running = InstalledIdentity.fixtureMain()
         let fixture = try await CoordinatorFixture.make(
             channel: CountingInstallChannel(),
             running: running,
             candidate: .matching(running, transactionID: UUID())
         )
-        _ = try await fixture.coordinator.settle()
-
+        let settled = try await fixture.coordinator.settle()
+        try await fixture.coordinator.confirmInstalled(
+            transactionID: settled.transactionID, cleanupRequestedAt: settled.installedIdentityReadAt
+        )
+        #expect(try await fixture.store.loadPending() == nil)
+        #expect(try await fixture.coordinator.pendingProfileCleanup()?.id == settled.transactionID)
         var summary = ProfileCleanupSummary()
         summary.scanned = 3
         summary.matched = 2
         summary.removed = 1
-        try await fixture.coordinator.finishCleanup(summary)
+        try await fixture.coordinator.recordProfileCleanup(
+            transactionID: settled.transactionID, summary: summary.logMessage, retry: false
+        )
+        #expect(try await fixture.coordinator.pendingProfileCleanup() == nil)
 
         #expect(try await fixture.store.loadPending() == nil)
         let persisted = try #require(try await fixture.store.loadAny())
         #expect(persisted.phase == .confirmed)
         #expect(persisted.settledAt != nil)
         #expect(persisted.cleanupSummary == summary.logMessage)
+    }
+
+    @Test
+    func lateCleanupCannotChangeANewerTransaction() async throws {
+        let running = InstalledIdentity.fixtureMain()
+        let fixture = try await CoordinatorFixture.make(
+            channel: CountingInstallChannel(), running: running, candidate: .matching(running, transactionID: UUID())
+        )
+        let first = fixture.transaction
+        _ = try await fixture.coordinator.settle()
+        try await fixture.coordinator.confirmInstalled(transactionID: first.id, cleanupRequestedAt: Date())
+        let next = SelfReplacementTransaction.make(
+            id: UUID(), accountID: nil, preparedProcessID: UUID(), installedBefore: first.installedBefore,
+            candidate: first.candidate, signedIPARelativePath: "Apps/Seal/Next.ipa"
+        )
+        _ = try await fixture.store.create(next)
+        try await fixture.coordinator.recordProfileCleanup(transactionID: first.id, summary: "late", retry: false)
+        #expect(try await fixture.store.loadPending() == next)
     }
 
     @Test
@@ -297,5 +322,118 @@ extension CandidateIdentity {
             buildNumber: running.buildNumber,
             targets: running.targets
         )
+    }
+}
+
+struct SelfUpdateAccessTests {
+    private let appID = "TEAM000001.com.example.seal"
+    private let shared = "TEAM000001.shared"
+
+    private func target(
+        _ groups: [String]?, status: IdentityReadStatus = .complete,
+        team: String = "TEAM000001", hasAccess: Bool = true, prefix: String = "TEAM000001"
+    ) -> SignedTargetIdentity {
+        SignedTargetIdentity(
+            kind: .mainApp, bundleIdentifier: "com.example.seal", teamIdentifier: team,
+            applicationIdentifier: appID, profileUUID: UUID().uuidString, profileExpirationDate: .distantFuture,
+            signerSerialNumber: "01", signerCertificateSHA256: "abc", status: status,
+            signedAccessIdentity: hasAccess ? SignedAppAccessIdentity(
+                applicationIdentifier: "\(prefix).com.example.seal", keychainAccessGroups: groups
+            ) : nil
+        )
+    }
+
+    private func preserves(_ current: SignedTargetIdentity, _ next: SignedTargetIdentity) -> Bool {
+        let running = InstalledIdentity(
+            bundleURL: URL(fileURLWithPath: "/Example.app"), version: "1.0", buildNumber: "1",
+            targets: [current], readErrors: []
+        )
+        let candidate = CandidateIdentity(
+            transactionID: UUID(), ipaSHA256: "abc", version: "1.1", buildNumber: "1", targets: [next]
+        )
+        return candidate.preservesMainAppAccess(from: running)
+    }
+
+    @Test
+    func preflightChecksActualPrefixAndEveryOriginalGroupWithoutReordering() {
+        let bundle = "com.example.seal"
+        let team = "TEAM000002"
+        func binding(_ permitted: [String], identifier: String) -> ProvisioningProfileBinding {
+            ProvisioningProfileBinding(
+                bundleIdentifier: bundle, profileUUID: nil, profileName: nil, teamIdentifier: team,
+                creationDate: nil, expirationDate: .distantFuture, certificateSerialNumbers: [], deviceIdentifiers: [],
+                entitlements: ["application-identifier": .string(identifier),
+                               "keychain-access-groups": .array(permitted.map { .string($0) })]
+            )
+        }
+        let access = SignedAppAccessIdentity(applicationIdentifier: appID, keychainAccessGroups: [shared, appID])
+        let permitted = binding(["TEAM000001.*"], identifier: appID)
+        #expect(access.profileMismatch(permitted, team: team, bundle: bundle) == nil)
+        #expect(access.orderedGroups == [shared, appID])
+        let duplicate = SignedAppAccessIdentity(applicationIdentifier: appID, keychainAccessGroups: [appID, appID])
+        #expect(duplicate.profileMismatch(binding([], identifier: appID), team: team, bundle: bundle) == nil)
+        let template = SignedAppAccessIdentity(applicationIdentifier: appID, keychainAccessGroups: ["TEAM000001.*"])
+        #expect(template.profileMismatch(permitted, team: team, bundle: bundle) == .unauthorizedDefault)
+        #expect(template.desktopTemplateReplacement?.orderedGroups == [appID])
+        #expect(template.desktopTemplateReplacement?.profileMismatch(permitted, team: team, bundle: bundle) == nil)
+        let extra = SignedAppAccessIdentity(applicationIdentifier: appID, keychainAccessGroups: ["TEAM000001.*", shared])
+        #expect(extra.desktopTemplateReplacement?.orderedGroups == [appID, shared])
+        let foreign = SignedAppAccessIdentity(applicationIdentifier: appID, keychainAccessGroups: ["TEAM000002.*"])
+        #expect(foreign.desktopTemplateReplacement == nil)
+        #expect(access.desktopTemplateReplacement == nil)
+        #expect(template.accessSummary(for: permitted).contains("通配模板"))
+        #expect(!template.accessSummary(for: permitted).contains("TEAM000001"))
+        #expect(access.profileMismatch(permitted, team: "TEAM000003", bundle: bundle) == .team)
+        #expect(access.profileMismatch(permitted, team: team, bundle: "com.example.other") == .bundle)
+        let other = binding(["TEAM000001.*"], identifier: "TEAM000002.com.example.seal")
+        #expect(access.profileMismatch(other, team: team, bundle: bundle) == .identifier)
+        let noDefault = binding([appID], identifier: appID)
+        #expect(access.profileMismatch(noDefault, team: team, bundle: bundle) == .unauthorizedDefault)
+        let noShared = binding([shared], identifier: appID)
+        #expect(access.profileMismatch(noShared, team: team, bundle: bundle) == .unauthorizedGroup)
+        let swapped = SignedAppAccessIdentity(applicationIdentifier: appID, keychainAccessGroups: [appID, shared])
+        #expect(swapped.mismatch(from: access) == .defaultGroup)
+        let missing = SignedAppAccessIdentity(applicationIdentifier: appID, keychainAccessGroups: [shared])
+        #expect(missing.mismatch(from: access) == .missingGroup)
+    }
+
+    @Test(arguments: [IdentityReadStatus.complete, .signerIdentified])
+    func bothRunningStatesRequireTheOriginalDefaultAndAllGroups(_ status: IdentityReadStatus) {
+        let current = target([appID, shared], status: status)
+        #expect(preserves(current, target([appID, shared, "TEAM000001.widgets"])))
+        #expect(!preserves(current, target([shared, appID])))
+        #expect(!preserves(current, target([appID])))
+        #expect(!preserves(current, target([appID, shared], team: "TEAM000002")))
+        #expect(!preserves(current, target([appID, shared], prefix: "TEAM000002")))
+        #expect(!preserves(current, target(nil, hasAccess: false)))
+    }
+
+    @Test
+    func desktopTemplateRequiresProofBeforeReplacement() {
+        let running = InstalledIdentity(bundleURL: URL(fileURLWithPath: "/Example.app"),
+            version: "1", buildNumber: "1", targets: [target(["TEAM000001.*", shared])], readErrors: [])
+        func package(_ groups: [String]) -> CandidateIdentity {
+            CandidateIdentity(transactionID: UUID(), ipaSHA256: "abc", version: "2", buildNumber: "1",
+                              targets: [target(groups)])
+        }
+        let candidate = package([appID, shared])
+        #expect(candidate.mainAppAccessMismatch(from: running) == .defaultGroup)
+        #expect(candidate.mainAppAccessMismatch(from: running, verifyTemplate: { _ in throw SelfAccessMismatch.running }) == .running)
+        let failedRead = SelfAccessMismatch.keychain(.read, -50)
+        #expect(candidate.mainAppAccessMismatch(from: running, verifyTemplate: { _ in throw failedRead }) == failedRead)
+        #expect(failedRead.failure.code == "SEAL-SELF-132")
+        #expect(!failedRead.failure.reason.contains("OSStatus"))
+        #expect(failedRead.diagnostic.contains("OSStatus=-50"))
+        #expect(SelfAccessMismatch.defaultGroup.failure.code == "SEAL-SELF-131")
+        #expect(candidate.mainAppAccessMismatch(from: running, verifyTemplate: { $0.desktopTemplateReplacement! }) == nil)
+        #expect(package([appID]).mainAppAccessMismatch(from: running, verifyTemplate: { $0.desktopTemplateReplacement! }) == .missingGroup)
+    }
+
+    @Test
+    func implicitDefaultGroupAndUnreadableIdentityAreDifferent() {
+        #expect(preserves(target(nil), target([appID])))
+        #expect(preserves(target([appID]), target(nil)))
+        #expect(!preserves(target(nil, hasAccess: false), target(nil)))
+        #expect(!preserves(target(nil), target([shared])))
     }
 }

@@ -14,6 +14,29 @@ import Testing
 /// 结果赋给局部量，再对值断言。时序断言只靠状态推进，不用 sleep 赌帧。
 @Suite("抽屉呈现仲裁：同一时刻只许一张在场，交接串行关完再开")
 struct SheetArbitrationTests {
+    @Test
+    func installedTapWaitsForDismissalWithoutReplacingQueuedSheet() {
+        let tap = InstalledRowIntent(id: UUID(), destination: .actions)
+        var arbiter = SheetArbiter(current: .operation, pending: .batchResult)
+        #expect(!tap.canPresent(in: arbiter, batchVisible: false))
+        #expect(arbiter.pending == .batchResult)
+        _ = arbiter.sheetDidDismiss(.operation)
+        #expect(!tap.canPresent(in: arbiter, batchVisible: true))
+        _ = arbiter.sheetDidDismiss(.batchResult)
+        #expect(tap.canPresent(in: arbiter, batchVisible: false))
+    }
+
+    @Test
+    func repeatedTapDuringDismissalDoesNotClaimAnEmptyDrawer() {
+        var arbiter = SheetArbiter(current: .installedAction)
+        let tap = InstalledRowIntent(id: UUID(), destination: .actions)
+        #expect(!tap.canPresent(in: arbiter, batchVisible: false))
+        #expect(arbiter.pending == nil)
+        _ = arbiter.sheetDidDismiss(.installedAction)
+        #expect(tap.canPresent(in: arbiter, batchVisible: false))
+        #expect(!tap.canPresent(in: arbiter, batchVisible: true))
+    }
+
 
     /// 已安装操作抽屉 → 续签（操作）抽屉：必须等操作抽屉关闭完成，
     /// 续签抽屉才被允许呈现 —— 中间任何时刻都不许两张同时可呈现，

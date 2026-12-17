@@ -57,6 +57,12 @@ internal func _rust_bridge_idevice_fetch_udid(
 	_ udidOut: UnsafeMutablePointer<UnsafeMutablePointer<Int8>?>?
 ) -> UnsafeMutablePointer<RustIdeviceFfiError>?
 
+@_silgen_name("rust_bridge_idevice_verify_phone_identity")
+private func _rust_bridge_idevice_verify_phone_identity(
+	_ udidOut: UnsafeMutablePointer<UnsafeMutablePointer<Int8>?>?,
+	_ budgetMs: UInt32
+) -> UnsafeMutablePointer<RustIdeviceFfiError>?
+
 @_silgen_name("rust_bridge_idevice_free_string")
 internal func _rust_bridge_idevice_free_string(_ ptr: UnsafeMutablePointer<Int8>?)
 
@@ -310,11 +316,11 @@ public class RustIdevice {
 	}
 
 	/// 写入任意隧道 IP；主机变化会作废已缓存的 RSD 连接。
-	public static func setRemotePairingHost(_ host: String) {
-		let error = host.withCString {
-			_rust_bridge_idevice_set_remote_pairing_host($0)
-		}
-		try? rustIdeviceThrowIfNeeded(error)
+	@discardableResult
+	public static func setRemotePairingHost(_ host: String) -> Bool {
+		let error = host.withCString { _rust_bridge_idevice_set_remote_pairing_host($0) }
+		do { try rustIdeviceThrowIfNeeded(error); return true }
+		catch { return false }
 	}
 
 	public static func fetchUDID() -> String? {
@@ -459,10 +465,13 @@ public class RustIdevice {
 	/// 不吞掉底层错误的 UDID 获取：把 Rust 侧 IdeviceError 的 Debug 文本（PairVerifyFailed /
 	/// PairingRejected / UserDeniedPairing / Socket / TLS-RSD handshake 等）原样抛出，
 	/// 让上层能据此给出精准引导，而不是把所有失败都笼统显示成“设备未响应/连接失败”。
-	public static func fetchUDIDDetailed() throws -> String {
+	public static func fetchUDIDDetailed(phoneProbeMilliseconds: UInt32? = nil) throws -> String {
 		var pointer: UnsafeMutablePointer<Int8>?
 		let error = withUnsafeMutablePointer(to: &pointer) {
-			_rust_bridge_idevice_fetch_udid($0)
+			if let phoneProbeMilliseconds {
+				return _rust_bridge_idevice_verify_phone_identity($0, phoneProbeMilliseconds)
+			}
+			return _rust_bridge_idevice_fetch_udid($0)
 		}
 
 		try rustIdeviceThrowIfNeeded(error)
@@ -479,7 +488,16 @@ public class RustIdevice {
 		return String(cString: pointer)
 	}
 
+	// Prevent truncation before Rust checks the complete path component.
+	private static func validateStagingBundle(_ bundleId: String) throws {
+		if bundleId.utf8.contains(0) {
+			throw NSError(domain: "minimuxer", code: -911,
+			              userInfo: [NSLocalizedDescriptionKey: "AFCUnsafeStaging"])
+		}
+	}
+
 	public static func yeetAppAfc(bundleId: String, ipaBytes: Data) throws {
+		try validateStagingBundle(bundleId)
 		let ipaLength = try rustIdeviceCheckedLength(ipaBytes.count)
 		let error = ipaBytes.withUnsafeBytes { buffer in
 			_rust_bridge_idevice_yeet_app_afc(
@@ -493,6 +511,7 @@ public class RustIdevice {
 	}
 
 	public static func installIpa(bundleId: String) throws {
+		try validateStagingBundle(bundleId)
 		try rustIdeviceThrowIfNeeded(_rust_bridge_idevice_install_ipa(bundleId))
 	}
 
@@ -500,6 +519,7 @@ public class RustIdevice {
 	/// 上传与安装必须共用同一条缓存的隧道会话（shim afcd 暂存视图绑定会话，
 	/// 跨会话暂存包对 installd 不可见 → MissingPackagePath）。
 	public static func stageAndInstall(bundleId: String, ipaBytes: Data) throws {
+		try validateStagingBundle(bundleId)
 		let ipaLength = try rustIdeviceCheckedLength(ipaBytes.count)
 		let error = ipaBytes.withUnsafeBytes { buffer in
 			_rust_bridge_idevice_stage_and_install(
@@ -518,6 +538,7 @@ public class RustIdevice {
 		ipaBytes: Data,
 		progress: @escaping (Double) -> Void
 	) throws {
+		try validateStagingBundle(bundleId)
 		let ipaLength = try rustIdeviceCheckedLength(ipaBytes.count)
 		let box = ProgressCallbackBox(handler: progress)
 		let ctx = Unmanaged.passRetained(box).toOpaque()
@@ -744,4 +765,18 @@ public class RustIdevice {
         }
     }
 
+}
+
+@_silgen_name("rust_bridge_connection_log_initialize")
+private func _rust_bridge_connection_log_initialize()
+@_silgen_name("rust_bridge_connection_log_drain")
+private func _rust_bridge_connection_log_drain() -> UnsafeMutablePointer<CChar>?
+
+public enum MinimuxerConnectionDiagnostics {
+    public static func initialize() { _rust_bridge_connection_log_initialize() }
+    public static func drain() -> String? {
+        guard let pointer = _rust_bridge_connection_log_drain() else { return nil }
+        defer { _rust_bridge_idevice_free_string(pointer) }
+        return String(cString: pointer)
+    }
 }

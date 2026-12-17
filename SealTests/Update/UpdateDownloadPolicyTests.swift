@@ -6,6 +6,66 @@ import Testing
 /// 这些判据原先埋在 URLSession delegate 回调与 actor 状态里测不到，抽成纯函数后在此钉住。
 struct UpdateDownloadPolicyTests {
 
+    @Test
+    func cannotCreateFileIsLocalAndRecoveryNeedsAnEmptyFreshTransfer() {
+        let failure = UpdateDownloadFileFailure(NSError(domain: NSURLErrorDomain, code: -3000))
+        #expect(failure.isFileFailure)
+        #expect(failure.userError.code == UpdateDownloadError.saveFailed.code)
+        #expect(!failure.userError.localizedDescription.contains("网络"))
+        #expect(failure.canRetryCreation(attempt: .fresh, received: 0, status: 200))
+        #expect(failure.canRetryCreation(attempt: .fresh, received: 0, status: nil))
+        #expect(!failure.canRetryCreation(attempt: .fresh, received: 1, status: 200))
+        #expect(!failure.canRetryCreation(attempt: .fresh, received: 0, status: 403))
+        #expect(!failure.canRetryCreation(attempt: .resumed, received: 0, status: 200))
+    }
+
+    @Test
+    func nestedSpaceErrorsTakePrecedenceAndDoNotRetry() {
+        for cause in [NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC)),
+                      NSError(domain: NSCocoaErrorDomain, code: NSFileWriteOutOfSpaceError)] {
+            let inner = NSError(domain: "wrapper", code: 1, userInfo: [NSUnderlyingErrorKey: cause])
+            let error = NSError(domain: NSURLErrorDomain, code: -3000, userInfo: [
+                NSUnderlyingErrorKey: inner, NSFilePathErrorKey: "/tmp/private-file",
+                NSLocalizedDescriptionKey: "private-info"
+            ])
+            let failure = UpdateDownloadFileFailure(error)
+            #expect(failure.isFileFailure)
+            #expect(failure.userError.code == UpdateDownloadError.insufficientStorage.code)
+            #expect(!failure.canRetryCreation(attempt: .fresh, received: 0, status: 200))
+            let trace = failure.diagnostic(stage: "测试", directory: FileManager.default.temporaryDirectory)
+            #expect(trace.contains("NSURLErrorDomain/-3000"))
+            #expect(trace.contains(cause.domain))
+            #expect(!trace.contains("private"))
+        }
+    }
+
+    @Test
+    func fileAccessDeniedDoesNotRetryOrClaimStorageIsFull() {
+        for cause in [NSError(domain: NSPOSIXErrorDomain, code: Int(EACCES)),
+                      NSError(domain: NSPOSIXErrorDomain, code: Int(EROFS)),
+                      NSError(domain: NSCocoaErrorDomain, code: NSFileWriteNoPermissionError)] {
+            let failure = UpdateDownloadFileFailure(NSError(
+                domain: NSURLErrorDomain, code: -3000, userInfo: [NSUnderlyingErrorKey: cause]))
+            #expect(failure.isFileFailure)
+            #expect(failure.userError.code == UpdateDownloadError.saveFailed.code)
+            #expect(!failure.canRetryCreation(attempt: .fresh, received: 0, status: 200))
+        }
+    }
+
+    @Test
+    func otherFileOperationsAreNotNetworkFailuresAndDoNotTriggerCreationRetry() {
+        for code in [URLError.Code.cannotOpenFile, .cannotCloseFile, .cannotWriteToFile, .cannotRemoveFile, .cannotMoveFile] {
+            let failure = UpdateDownloadFileFailure(URLError(code) as NSError)
+            #expect(failure.isFileFailure)
+            #expect(!failure.canRetryCreation(attempt: .fresh, received: 0, status: 200))
+        }
+        for code in [URLError.Code.timedOut, .cancelled, .notConnectedToInternet, .networkConnectionLost, .secureConnectionFailed] {
+            let failure = UpdateDownloadFileFailure(URLError(code) as NSError)
+            #expect(!failure.isFileFailure)
+            #expect(!failure.canRetryCreation(attempt: .fresh, received: 0, status: 200))
+        }
+    }
+
     // MARK: 续传：起点决策
 
     @Test
@@ -295,27 +355,27 @@ struct UpdateDownloadPolicyTests {
         let directory = FileManager.default.temporaryDirectory
             .appending(path: "seal-completed-test-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let source = try #require(URL(string: "https://example.com/Seal.ipa"))
-        let other = try #require(URL(string: "https://example.com/Other.ipa"))
-        #expect(UpdateDownloadCompletedStore.load(for: source, in: directory) == nil)
+        let url = try #require(URL(string: "https://example.com/Seal.ipa"))
+        let otherURL = try #require(URL(string: "https://example.com/Other.ipa"))
+        #expect(UpdateDownloadCompletedStore.load(for: url, in: directory) == nil)
         let record = UpdateDownloadCompletedRecord(
-            sourceURL: source.absoluteString,
+            sourceURL: url.absoluteString,
             fileName: "seal-update-test.ipa",
             savedAt: Date(timeIntervalSince1970: 1_800_000_000))
-        UpdateDownloadCompletedStore.save(record, for: source, in: directory)
-        let otherRecord = UpdateDownloadCompletedRecord(sourceURL: other.absoluteString,
-            fileName: "seal-update-other.ipa", savedAt: record.savedAt)
-        UpdateDownloadCompletedStore.save(otherRecord, for: other, in: directory)
-        let loaded = try #require(UpdateDownloadCompletedStore.load(for: source, in: directory))
+        UpdateDownloadCompletedStore.save(record, for: url, in: directory)
+        let loaded = try #require(UpdateDownloadCompletedStore.load(for: url, in: directory))
         #expect(loaded.sourceURL == record.sourceURL)
         #expect(loaded.fileName == record.fileName)
         #expect(abs(loaded.savedAt.timeIntervalSince(record.savedAt)) < 0.001)
-        UpdateDownloadCompletedStore.clear(for: source, in: directory)
-        #expect(UpdateDownloadCompletedStore.load(for: source, in: directory) == nil)
-        #expect(UpdateDownloadCompletedStore.load(for: other, in: directory)?.fileName == otherRecord.fileName)
-        #expect(UpdateDownloadCompletedStore.all(in: directory).map(\.sourceURL) == [other.absoluteString])
-        UpdateDownloadCompletedStore.clear(for: other, in: directory)
-        #expect(UpdateDownloadCompletedStore.all(in: directory).isEmpty)
+
+        let otherRecord = UpdateDownloadCompletedRecord(
+            sourceURL: otherURL.absoluteString,
+            fileName: "other-update-test.ipa",
+            savedAt: record.savedAt)
+        UpdateDownloadCompletedStore.save(otherRecord, for: otherURL, in: directory)
+        UpdateDownloadCompletedStore.clear(for: url, in: directory)
+        #expect(UpdateDownloadCompletedStore.load(for: url, in: directory) == nil)
+        #expect(UpdateDownloadCompletedStore.load(for: otherURL, in: directory)?.fileName == otherRecord.fileName)
     }
 
     @Test

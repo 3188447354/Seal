@@ -87,3 +87,54 @@ struct CredentialVaultRecoveryPolicyTests {
         #expect(failure.route == .account)
     }
 }
+
+struct CredentialKeyVerificationTests {
+    @Test(arguments: [FailureOperation.sign, .renew, .batchRenew, .validateAccount])
+    func missingBackupKeyOffersOnlySteps(_ operation: FailureOperation) throws {
+        let failure = FailureClassifier.classify(
+            CredentialVaultFileStoreError.missingEncryptionKey, operation: operation, origin: .authentication
+        )
+        #expect(failure.code == "SEAL-KEYCHAIN-006")
+        #expect(failure.condition == .accountVerificationRequired)
+        #expect(failure.route == .account)
+        #expect(failure.action == .reauthenticateAccount)
+        #expect(failure.retryDisposition == .manual)
+        #expect(failure.recovery == "去验证")
+        #expect(failure.userMessage.hasPrefix("前往「我的」→「Apple ID」，选择原签名账号重新验证"))
+        #expect(!failure.userMessage.contains("密钥"))
+        #expect(!failure.userMessage.contains("错误"))
+        #expect(!failure.userMessage.contains(failure.code))
+        #expect(AppleServiceFailurePolicy.verificationFailureReason(for: failure) == nil)
+        let restored = try JSONDecoder().decode(ImportFailure.self, from: JSONEncoder().encode(failure))
+        #expect(restored == failure)
+    }
+
+    @Test
+    func otherReadFailuresAreNotMissingBackupKeys() {
+        for error in [CredentialVaultFileStoreError.unreadableContent as Error, CocoaError(.fileReadNoPermission)] {
+            let failure = FailureClassifier.classify(error, operation: .batchRenew, origin: .authentication)
+            #expect(failure.code != CredentialRecoveryPolicy.unavailableKeyCode)
+        }
+    }
+
+    @Test
+    func batchWaitsForOtherAccountsAndOnlyUsesFailedRows() {
+        var batch = BatchRefreshSession()
+        let failure = CredentialRecoveryPolicy.unavailableKeyFailure(operation: .batchRenew)
+        batch.items = (1...3).map { index in
+            BatchRefreshSession.Item(
+                id: UUID(), name: "应用 \(index)", isSeal: index == 3, state: .failed, failure: failure
+            )
+        }
+        batch.status = .running
+        #expect(!batch.needsCredentialVerification)
+        batch.status = .completed(.init(total: 3, succeeded: 1, failed: 2, needsAction: 0, awaitingConfirmation: 0))
+        batch.items[1].state = .completed
+        #expect(batch.needsCredentialVerification)
+        batch.items[0].failure = nil
+        batch.items[2].failure = nil
+        #expect(!batch.needsCredentialVerification)
+        batch.status = .failed(failure)
+        #expect(batch.needsCredentialVerification)
+    }
+}

@@ -151,6 +151,24 @@ public struct Minimuxer {
         UserDefaults.standard.removeObject(forKey: remotePairingPortDefaultsKey)
     }
 
+    // The selected network endpoint may forward Lockdown on another TCP port.
+    // This is session configuration, never a replacement for ports returned by StartService.
+    private static let lockdownPortLock = NSLock()
+    private static var _lockdownPort: UInt16 = MuxerConstants.lockdowndPort
+
+    public static var lockdownPort: UInt16 {
+        lockdownPortLock.lock()
+        defer { lockdownPortLock.unlock() }
+        return _lockdownPort
+    }
+
+    public static func setLockdownPort(_ port: UInt16) {
+        guard port != 0 else { return }
+        lockdownPortLock.lock()
+        _lockdownPort = port
+        lockdownPortLock.unlock()
+    }
+
     // MARK: - 任意隧道主机
 
     private static let tunnelHostLock = NSLock()
@@ -165,26 +183,27 @@ public struct Minimuxer {
     }
 
     /// 写入任意隧道 IP，并同步 Rust RSD、usbmux 端点和心跳探测地址。
-    public static func setTunnelHost(_ host: String) {
-        var address = in_addr()
-        guard inet_pton(AF_INET, host, &address) == 1 else { return }
+    @discardableResult
+    public static func setTunnelHost(_ host: String) -> Bool {
+        guard isNumericIPAddress(host) else { return false }
         tunnelHostLock.lock()
         let changed = _tunnelHost != host
-        _tunnelHost = host
         tunnelHostLock.unlock()
 
         // Rust needs to be notified only when the RSD target changes. The Swift
         // endpoint must be restored on every call: `Minimuxer.reset()` clears
         // DeviceEndpoint while deliberately retaining `_tunnelHost`, so an
         // idempotent set after reset must still reattach the current address.
-        if changed {
-            RustIdevice.setRemotePairingHost(host)
-        }
+        if changed, !RustIdevice.setRemotePairingHost(host) { return false }
+        tunnelHostLock.lock()
+        _tunnelHost = host
+        tunnelHostLock.unlock()
         DeviceEndpoint.shared.update(host)
         Muxer.notifyDeviceAttached(deviceIP: host)
         if changed {
             print("[minimuxer] tunnel host updated -> \(host)")
         }
+        return true
     }
 
     public static func resetTunnelHost() {
@@ -335,6 +354,7 @@ public struct Minimuxer {
     }
 
     public static func startWithLogger(pairingFile: String, logPath: String, isConsoleLoggingEnabled: Bool) throws {
+        MinimuxerConnectionDiagnostics.initialize()
         try Muxer.start(pairingFile: pairingFile, logPath: logPath)
     }
 
@@ -391,6 +411,14 @@ public struct Minimuxer {
         return udid
     }
 
+    public static func verifyPhoneIdentity(budgetMilliseconds: UInt32) throws -> String {
+        guard Muxer.started, Muxer.isrppairing, budgetMilliseconds > 0 else {
+            throw NSError(domain: "minimuxer", code: -1,
+                          userInfo: [NSLocalizedDescriptionKey: "RemotePairing probe unavailable"])
+        }
+        return try RustIdevice.fetchUDIDDetailed(phoneProbeMilliseconds: budgetMilliseconds)
+    }
+
     /// 不吞错的 UDID 获取：会话未启动、RSD 通道的 Rust IdeviceError（设备未认可配对 /
     /// 隧道不可达 / 握手失败）、经典通道取不到标识都会原样抛出，供通道诊断精准分类。
     public static func fetchUDIDDetailed() throws -> String {
@@ -421,53 +449,51 @@ public struct Minimuxer {
         return udid
     }
 
-    public static func testDeviceConnection(ifaddr: String?) -> Bool {
-        guard let ip = ifaddr, ip.isEmpty == false else { return false }
+    public static func drainConnectionDiagnostics() -> String? {
+        MinimuxerConnectionDiagnostics.drain()
+    }
 
-        var addr = sockaddr_in()
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = Muxer.isrppairing
-            ? remotePairingPort.bigEndian
-            : MuxerConstants.lockdowndPort.bigEndian
-        guard inet_pton(AF_INET, ip, &addr.sin_addr) == 1 else { return false }
+    private static func isNumericIPAddress(_ host: String) -> Bool {
+        var hints = addrinfo()
+        hints.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV
+        hints.ai_family = AF_UNSPEC
+        hints.ai_socktype = SOCK_STREAM
+        var addresses: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(host, "0", &hints, &addresses) == 0, let addresses else { return false }
+        defer { freeaddrinfo(addresses) }
+        return addresses.pointee.ai_family == AF_INET || addresses.pointee.ai_family == AF_INET6
+    }
 
-        let fd = socket(AF_INET, SOCK_STREAM, 0)
-        guard fd >= 0 else { return false }
-        defer { close(fd) }
-
-        let flags = fcntl(fd, F_GETFL, 0)
-        guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else {
-            return false
+    public static func testDeviceConnection(ifaddr: String?, port: UInt16? = nil) -> Bool {
+        let servicePort = port ?? (Muxer.isrppairing ? remotePairingPort : lockdownPort)
+        guard let ip = ifaddr, !ip.isEmpty, servicePort != 0 else { return false }
+        var hints = addrinfo()
+        hints.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV
+        hints.ai_family = AF_UNSPEC
+        hints.ai_socktype = SOCK_STREAM
+        var addresses: UnsafeMutablePointer<addrinfo>?
+        guard getaddrinfo(ip, String(servicePort), &hints, &addresses) == 0, let addresses else { return false }
+        defer { freeaddrinfo(addresses) }
+        var cursor: UnsafeMutablePointer<addrinfo>? = addresses
+        while let candidate = cursor {
+            let info = candidate.pointee
+            cursor = info.ai_next
+            guard let address = info.ai_addr else { continue }
+            let fd = socket(info.ai_family, info.ai_socktype, info.ai_protocol)
+            guard fd >= 0 else { continue }
+            defer { close(fd) }
+            let flags = fcntl(fd, F_GETFL, 0)
+            guard flags >= 0, fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0 else { continue }
+            if connect(fd, address, info.ai_addrlen) == 0 { return true }
+            guard errno == EINPROGRESS else { continue }
+            var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+            guard poll(&pfd, 1, 500) > 0, (pfd.revents & Int16(POLLOUT)) != 0,
+                  (pfd.revents & Int16(POLLERR | POLLHUP | POLLNVAL)) == 0 else { continue }
+            var socketError: Int32 = 0
+            var length = socklen_t(MemoryLayout<Int32>.size)
+            if getsockopt(fd, SOL_SOCKET, SO_ERROR, &socketError, &length) == 0, socketError == 0 { return true }
         }
-
-        let connectResult = withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-            }
-        }
-        if connectResult == 0 { return true }
-        guard errno == EINPROGRESS else { return false }
-
-        var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
-        let pollResult = poll(&pfd, 1, 500)
-        guard pollResult > 0,
-              (pfd.revents & Int16(POLLOUT)) != 0,
-              (pfd.revents & Int16(POLLERR | POLLHUP | POLLNVAL)) == 0 else {
-            return false
-        }
-
-        var socketError: Int32 = 0
-        var socketErrorLength = socklen_t(MemoryLayout<Int32>.size)
-        guard getsockopt(
-            fd,
-            SOL_SOCKET,
-            SO_ERROR,
-            &socketError,
-            &socketErrorLength
-        ) == 0 else {
-            return false
-        }
-        return socketError == 0
+        return false
     }
 
     public static func yeetAppAfc(bundleId: String, ipaBytes: Data) throws {

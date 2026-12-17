@@ -8,9 +8,10 @@ use idevice::{
 use log::{error, info, warn};
 
 use std::{
+    cell::Cell,
     future::Future,
     io,
-    net::{Ipv4Addr, SocketAddrV4},
+    net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV6},
     sync::{Mutex, MutexGuard, OnceLock},
     time::Duration,
 };
@@ -37,7 +38,7 @@ struct PairingState {
     /// RemotePairing 服务端口；见 `DEFAULT_REMOTE_PAIRING_PORT`。
     port: u16,
     /// RemotePairing 目标主机（任意隧道 IP）；`None` 时回退 10.7.0.1。
-    host: Option<Ipv4Addr>,
+    host: Option<SocketAddr>,
 }
 
 static RPPAIRING_STATE: OnceLock<Mutex<PairingState>> = OnceLock::new();
@@ -68,6 +69,38 @@ fn connection_state() -> &'static Mutex<Option<CachedRsdConnection>> {
 static RSD_CREATION_GATE: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 
 const RSD_SERVICE_REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+
+tokio::task_local! {
+    // A concurrent install or a previous session must never extend this probe.
+    static PHONE_LISTENER: Cell<Option<u64>>;
+}
+
+/// Keep polling the SAME request if its verified listener is still opening at
+/// the normal probe deadline. Dropping the future also releases the creation gate.
+pub async fn with_phone_probe_timeout<T>(
+    budget_ms: u32,
+    operation: impl Future<Output = Result<T, IdeviceError>>,
+) -> Result<T, IdeviceError> {
+    let budget = Duration::from_millis(u64::from(budget_ms.min(13_500)));
+    PHONE_LISTENER.scope(Cell::new(None), async {
+        let deadline = tokio::time::Instant::now() + budget;
+        tokio::pin!(operation);
+        let first = deadline.min(tokio::time::Instant::now() + Duration::from_secs(5));
+        if let Ok(result) = tokio::time::timeout_at(first, operation.as_mut()).await {
+            return result;
+        }
+        if first < deadline && PHONE_LISTENER.with(Cell::get) == Some(current_generation()) {
+            info!("RSD connect: waiting for verified phone listener within PIN deadline");
+            if let Ok(result) = tokio::time::timeout_at(deadline, operation).await {
+                return result;
+            }
+        }
+        warn!("RSD connect: phone identity probe timed out, listener pending={}", PHONE_LISTENER.with(Cell::get).is_some());
+        Err(IdeviceError::Socket(io::Error::new(
+            io::ErrorKind::TimedOut, "RemotePairing phone identity probe timed out",
+        )))
+    }).await
+}
 
 fn creation_gate() -> &'static tokio::sync::Mutex<()> {
     RSD_CREATION_GATE.get_or_init(|| tokio::sync::Mutex::new(()))
@@ -129,7 +162,7 @@ async fn ensure_cached_rsd_connection() -> Result<(), IdeviceError> {
         }
     }
 
-    let connection = create_rppairing_rsd_connection().await?;
+    let connection = with_rsd_service_timeout(create_rppairing_rsd_connection()).await?;
     if current_generation() != connection.generation {
         warn!("Pairing identity changed while creating RSD connection");
         return Err(IdeviceError::UserDeniedPairing);
@@ -154,7 +187,7 @@ fn current_generation() -> u64 {
 }
 
 fn pairing_snapshot(
-) -> Result<(idevice::remote_pairing::RpPairingFile, u64, u16, Option<Ipv4Addr>), IdeviceError> {
+) -> Result<(idevice::remote_pairing::RpPairingFile, u64, u16, Option<SocketAddr>), IdeviceError> {
     let state = lock_recover(pairing_state(), "pairing_state");
     match state.file.as_ref() {
         Some(file) => Ok((file.clone(), state.generation, state.port, state.host)),
@@ -216,10 +249,30 @@ pub fn set_remote_pairing_port(port: u16) {
 /// 写入任意隧道 IP（LocalDevVPN / StosVPN / 小火箭 / Loon / Surge 等）。
 ///
 /// 主机变化同样会让已缓存的 RSD 连接失效，避免继续复用旧隧道上的会话。
+fn parse_numeric_host(host: &str) -> Result<SocketAddr, IdeviceError> {
+    let (literal, zone) = host.split_once('%').map_or((host, None), |(ip, zone)| (ip, Some(zone)));
+    let ip = literal.parse::<IpAddr>().map_err(|_| IdeviceError::InvalidArgument)?;
+    match ip {
+        IpAddr::V4(_) if zone.is_some() => Err(IdeviceError::InvalidArgument),
+        IpAddr::V4(ip) => Ok(SocketAddr::from((ip, 0))),
+        IpAddr::V6(ip) => {
+            let scope = if let Some(zone) = zone {
+                if zone.is_empty() { return Err(IdeviceError::InvalidArgument); }
+                if let Ok(index) = zone.parse::<u32>() { index } else {
+                    extern "C" { fn if_nametoindex(name: *const std::os::raw::c_char) -> u32; }
+                    let name = std::ffi::CString::new(zone).map_err(|_| IdeviceError::InvalidArgument)?;
+                    let index = unsafe { if_nametoindex(name.as_ptr()) };
+                    if index == 0 { return Err(IdeviceError::InvalidArgument); }
+                    index
+                }
+            } else { 0 };
+            Ok(SocketAddr::V6(SocketAddrV6::new(ip, 0, 0, scope)))
+        }
+    }
+}
+
 pub fn set_remote_pairing_host(host: &str) -> Result<(), IdeviceError> {
-    let ip = host
-        .parse::<Ipv4Addr>()
-        .map_err(|_| IdeviceError::InvalidArgument)?;
+    let ip = parse_numeric_host(host)?;
 
     let changed = {
         let mut state = lock_recover(pairing_state(), "pairing_state");
@@ -305,23 +358,78 @@ async fn create_rppairing_rsd_connection() -> Result<CachedRsdConnection, Idevic
         error
     })?;
 
-    let device_ip = host.unwrap_or(Ipv4Addr::new(10, 7, 0, 1));
-    let socket_addr = SocketAddrV4::new(device_ip, port);
+    let mut socket_addr = host.unwrap_or(SocketAddr::from((Ipv4Addr::new(10, 7, 0, 1), 0)));
+    socket_addr.set_port(port);
+    info!("RSD connect: RemotePairing address={socket_addr}, generation={generation}");
     let stream = tokio::net::TcpStream::connect(socket_addr)
         .await
-        .map_err(|error| IdeviceError::Socket(error))?;
+        .map_err(|error| {
+            warn!("RSD connect: RemotePairing TCP failed at {socket_addr}: {error:?}");
+            IdeviceError::Socket(error)
+        })?;
 
     let conn = RpPairingSocket::new(stream);
     let mut rpc = RemotePairingClient::new(conn, "minimuxer");
-    rpc.connect(&mut pairing_file, || async { "000000".to_string() }).await?;
+    // Reconnection must only verify the saved identity. RemotePairingClient::connect
+    // falls back to a fresh pairing on *any* verification error, hiding the cause.
+    if let Err(error) = rpc.attempt_pair_verify().await {
+        warn!("RSD connect: verify handshake failed at {socket_addr}, generation={generation}: {error:?}");
+        return Err(error);
+    }
+    if let Err(error) = rpc.validate_pairing(&mut pairing_file).await {
+        warn!("RSD connect: Pair Verify failed at {socket_addr}, generation={generation}: {error:?}");
+        return Err(error);
+    }
+    info!("RSD connect: Pair Verify completed at {socket_addr}, generation={generation}");
 
     use idevice::remote_pairing::connect_tls_psk_tunnel_native;
 
-    let tunnel_port = rpc.create_tcp_listener().await?;
-    let tunnel_addr =
-        std::net::SocketAddr::new(std::net::IpAddr::V4(*socket_addr.ip()), tunnel_port);
-    let tunnel_stream = tokio::net::TcpStream::connect(tunnel_addr).await?;
-    let tunnel = connect_tls_psk_tunnel_native(tunnel_stream, rpc.encryption_key()).await?;
+    // A listener can disappear between createListener and TLS dialling. Ask for
+    // one replacement only for transport failures, keeping this verified RPC.
+    let mut attempt = 0;
+    let tunnel = loop {
+        attempt += 1;
+        let tunnel_port = rpc.create_tcp_listener().await.map_err(|error| {
+            warn!("RSD connect: createListener failed, generation={generation}: {error:?}");
+            error
+        })?;
+        let mut tunnel_addr = socket_addr;
+        tunnel_addr.set_port(tunnel_port);
+        let phone_probe = PHONE_LISTENER.try_with(|state| state.set(Some(generation))).is_ok();
+        if phone_probe && attempt == 2 {
+            // The replacement port may be advertised just before it accepts TCP.
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            if current_generation() != generation {
+                return Err(IdeviceError::Socket(io::ErrorKind::ConnectionAborted.into()));
+            }
+        }
+        info!("RSD connect: listener={tunnel_addr}, attempt={attempt}, generation={generation}");
+        let mut stage = "TCP";
+        let result = tokio::time::timeout(Duration::from_secs(6), async {
+            let stream = tokio::net::TcpStream::connect(tunnel_addr).await?;
+            stage = "TLS-PSK/CDTunnel";
+            info!("RSD connect: listener TCP connected, attempt={attempt}, generation={generation}");
+            connect_tls_psk_tunnel_native(stream, rpc.encryption_key()).await
+        }).await.unwrap_or_else(|_| Err(IdeviceError::Socket(io::Error::new(
+            io::ErrorKind::TimedOut, if phone_probe && stage == "TCP" {
+                "TCP listener connection timed out"
+            } else {
+                "TLS-PSK/CDTunnel listener handshake timed out"
+            }
+        ))));
+        match result {
+            Ok(tunnel) => break tunnel,
+            Err(error) => {
+                warn!("RSD connect: {stage} failed at {tunnel_addr}, attempt={attempt}, generation={generation}: {error:?}");
+                if attempt >= 2 || !listener_transport_can_retry(&error)
+                    || current_generation() != generation {
+                    return Err(error);
+                }
+                info!("RSD connect: requesting replacement listener, generation={generation}");
+            }
+        }
+    };
+    let _ = PHONE_LISTENER.try_with(|state| state.set(None));
     let client_ip: std::net::IpAddr = tunnel
         .info
         .client_address
@@ -340,12 +448,78 @@ async fn create_rppairing_rsd_connection() -> Result<CachedRsdConnection, Idevic
     adapter.set_mss(mtu.saturating_sub(60));
     let mut adapter = adapter.to_async_handle();
 
-    let rsd_stream = adapter.connect(rsd_port).await?;
-    let handshake = RsdHandshake::new(rsd_stream).await?;
+    info!("RSD connect: tunnel established, RSD port={rsd_port}, generation={generation}");
+    let rsd_stream = adapter.connect(rsd_port).await.map_err(|error| {
+        warn!("RSD connect: RSD socket failed, port={rsd_port}: {error:?}");
+        error
+    })?;
+    let handshake = RsdHandshake::new(rsd_stream).await.map_err(|error| {
+        warn!("RSD connect: RSD handshake failed, port={rsd_port}: {error:?}");
+        error
+    })?;
 
     Ok(CachedRsdConnection {
         adapter,
         handshake,
         generation,
     })
+}
+
+fn listener_transport_can_retry(error: &IdeviceError) -> bool {
+    matches!(error, IdeviceError::Socket(error) if matches!(error.kind(),
+        io::ErrorKind::ConnectionRefused | io::ErrorKind::ConnectionReset
+        | io::ErrorKind::ConnectionAborted | io::ErrorKind::BrokenPipe
+        | io::ErrorKind::UnexpectedEof | io::ErrorKind::TimedOut))
+}
+
+#[cfg(test)]
+mod listener_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_the_current_verified_listener_gets_more_time() {
+        async fn delayed_identity(listener: Option<u64>) -> Result<u8, IdeviceError> {
+            with_phone_probe_timeout(8_000, async {
+                PHONE_LISTENER.with(|state| state.set(listener));
+                tokio::time::sleep(Duration::from_millis(5_200)).await;
+                Ok(7)
+            }).await
+        }
+        let generation = current_generation();
+        let (live, stale, unverified) = tokio::join!(
+            delayed_identity(Some(generation)),
+            delayed_identity(Some(generation.wrapping_add(1))),
+            delayed_identity(None),
+        );
+        assert!(matches!(live, Ok(7)));
+        for other in [stale, unverified] {
+            assert!(matches!(other, Err(IdeviceError::Socket(e)) if e.kind() == io::ErrorKind::TimedOut));
+        }
+        assert!(PHONE_LISTENER.try_with(Cell::get).is_err());
+    }
+
+    #[tokio::test]
+    async fn phone_probe_preserves_immediate_success_rejection_and_remaining_deadline() {
+        assert!(matches!(with_phone_probe_timeout(1_000, async { Ok(7) }).await, Ok(7)));
+        let denied = with_phone_probe_timeout::<()>(1_000, async { Err(IdeviceError::InvalidHostID) }).await;
+        assert!(matches!(denied, Err(IdeviceError::InvalidHostID)));
+        let timed = with_phone_probe_timeout(30, async {
+            PHONE_LISTENER.with(|state| state.set(Some(current_generation())));
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            Ok(7)
+        }).await;
+        assert!(matches!(timed, Err(IdeviceError::Socket(e)) if e.kind() == io::ErrorKind::TimedOut));
+    }
+
+    #[test]
+    fn retries_transport_loss_but_preserves_credential_and_protocol_errors() {
+        for kind in [io::ErrorKind::ConnectionRefused, io::ErrorKind::ConnectionReset,
+                     io::ErrorKind::UnexpectedEof, io::ErrorKind::TimedOut] {
+            assert!(listener_transport_can_retry(&IdeviceError::Socket(io::Error::from(kind))));
+        }
+        assert!(!listener_transport_can_retry(&IdeviceError::InvalidHostID));
+        assert!(!listener_transport_can_retry(&IdeviceError::UserDeniedPairing));
+        assert!(!listener_transport_can_retry(&IdeviceError::UnexpectedResponse("bad handshake".into())));
+        assert!(!listener_transport_can_retry(&IdeviceError::Socket(io::Error::from(io::ErrorKind::PermissionDenied))));
+    }
 }

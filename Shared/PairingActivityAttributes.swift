@@ -4,20 +4,23 @@ import Foundation
 /// 配对 Live Activity 的属性定义。此文件同时属于 Seal 与 SealLiveActivity target。
 struct PairingActivityAttributes: ActivityAttributes {
     static let developerModePairingInstruction =
-        "前往 设置 > 隐私与安全 > 开发者模式 > 选择 Pair with Seal 配对"
+        "设置 → 隐私与安全 → 开发者模式 → 选择 Pair with Seal"
 
     enum Stage: String, Codable, Hashable, Sendable {
         /// 用户已主动开始配对，但系统尚未生成真实配对码。
         case preparing
         /// 系统给出真实六码，等待用户在设置中确认。
         case code
-        /// 配对凭证已成功导入 Seal。
+        /// PIN accepted, waiting for the live identity handshake.
+        case verifying
+        case pending
+        /// 已核验设备身份并保存绑定。
         case paired
         /// 配对未完成，旧码必须隐藏。
         case failed
 
         var isTerminal: Bool {
-            self == .paired || self == .failed
+            self == .paired || self == .pending || self == .failed
         }
     }
 
@@ -65,6 +68,10 @@ enum PairingDeepLink {
     static let scheme = "seal"
     static let host = "pairing"
     static var url: URL { URL(string: "\(scheme)://\(host)")! }
+
+    static func matches(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == scheme && url.host?.lowercased() == host
+    }
 }
 
 struct RenewalActivityAttributes: ActivityAttributes {

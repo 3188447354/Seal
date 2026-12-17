@@ -11,3 +11,23 @@ Seal vendors the same libimobiledevice source revisions used by SideStore:
 The included C and C++ sources provide the native symbols required by the
 vendored Minimuxer Rust bridge. They are compiled into Seal as an iOS static
 library using SideStore's source list, header paths, and feature definitions.
+
+
+## Seal network endpoint adaptation (2026-12-08)
+
+For a network device only, `idevice_connect` can read a nonzero Lockdown
+forwarding port from its advertised sockaddr. Only requests for 62078 are mapped;
+StartService ports and USB connections are unchanged. The advertised sockaddr
+is immutable: `socket_connect_addr` receives a per-call copy. Explicit local
+IPv6 interface scopes are retained by the glue socket path.
+
+Run the native endpoint regression on macOS with:
+
+```sh
+xcrun clang -std=c11 -Wall -Wextra -Werror Vendor/DeviceSupport/Tests/NetworkEndpointTests.c -o /tmp/seal-network-endpoint-tests
+/tmp/seal-network-endpoint-tests
+```
+
+This checks both address families over every valid TCP port, service isolation,
+immutable saved addresses, default behavior, and a real loopback TCP connection.
+It does not replace testing an actual VPN provider or device pairing.

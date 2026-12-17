@@ -496,3 +496,82 @@ struct CertificateInstalledAppsDanglingBindingTests {
         )
     }
 }
+
+struct SealCertificateListTests {
+    @Test func refreshKeepsResultButDisablesRevocation() {
+        typealias Verification = SealCertificateListPolicy.Verification
+        let now = Date(timeIntervalSince1970: 100)
+        let tomorrow = now.addingTimeInterval(86400)
+        let refresh = Verification(hasSnapshot: true, refreshing: true, failed: false)
+        #expect(refresh.status(listed: true, expiry: tomorrow, now: now) == .valid)
+        #expect(refresh.status(listed: true, expiry: now, now: now) == .expired)
+        #expect(refresh.status(listed: false, expiry: tomorrow, now: now) == .missing)
+        #expect(refresh.status(listed: true, expiry: nil, now: now) == .unknown)
+        #expect(!refresh.canAct)
+        let updated = Verification(hasSnapshot: true, refreshing: false, failed: false)
+        #expect(updated.status(listed: false, expiry: tomorrow, now: now) == .missing)
+        #expect(updated.canAct)
+    }
+
+    @Test func uncheckedOrFailedInventoryDoesNotCertifyLocalKey() {
+        typealias Verification = SealCertificateListPolicy.Verification
+        for state in [
+            Verification(hasSnapshot: false, refreshing: true, failed: false),
+            Verification(hasSnapshot: false, refreshing: false, failed: false),
+            Verification(hasSnapshot: true, refreshing: false, failed: true)
+        ] {
+            #expect(state.status(listed: true, expiry: .distantFuture) == .unknown)
+            #expect(state.status(listed: false, expiry: .distantFuture) == .unknown)
+            #expect(state.status(listed: true, expiry: .distantPast) == .expired)
+            #expect(!state.canAct)
+        }
+    }
+
+    @Test func differentLocalSelectionsDoNotChangeAppleList() {
+        let original = SealCertificateListPolicy.orderedSerials(
+            portal: ["05678", "1234", "001234"], selected: "9999", signer: "1234", team: "A", signerTeam: "A")
+        let copy = SealCertificateListPolicy.orderedSerials(
+            portal: ["1234", "5678"], selected: "5678", signer: "001234", team: "A", signerTeam: "a")
+        #expect(original.rows == ["1234", "5678"])
+        #expect(original.rows == copy.rows)
+        #expect(original.current == copy.current)
+        #expect(copy.current == "1234")
+        let changed = SealCertificateListPolicy.orderedSerials(
+            portal: ["1234", "5678"], selected: "1234", signer: "5678", team: "A", signerTeam: "A")
+        #expect(changed.rows == ["5678", "1234"])
+        #expect(changed.current == "5678")
+    }
+
+    @Test func staleAndForeignSigners() {
+        let removed = SealCertificateListPolicy.orderedSerials(
+            portal: ["5678"], selected: "9999", signer: "1234", team: "A", signerTeam: "A")
+        #expect(removed.rows == ["1234", "5678"])
+        let foreign = SealCertificateListPolicy.orderedSerials(
+            portal: ["5678"], selected: "9999", signer: "1234", team: "B", signerTeam: "A")
+        #expect(foreign.rows == ["5678"])
+        #expect(foreign.current == nil)
+        let unknown = SealCertificateListPolicy.orderedSerials(
+            portal: ["0", "1234"], selected: "1234", signer: nil, team: "A", signerTeam: nil)
+        #expect(unknown.current == nil)
+        #expect(unknown.rows == ["1234"])
+        let offline = SealCertificateListPolicy.orderedSerials(
+            portal: nil, selected: "0001234", signer: "1234", team: "A", signerTeam: "A")
+        #expect(offline.rows == ["1234"])
+    }
+
+    @Test func keysAndApplicationsAreIndependentOfSelectedSerial() {
+        let now = Date(timeIntervalSince1970: 1234)
+        let week = now.addingTimeInterval(7 * 86400)
+        #expect(!SealCertificateListPolicy.canImport(saved: true, expiry: nil))
+        #expect(!SealCertificateListPolicy.canImport(saved: nil, expiry: nil))
+        #expect(!SealCertificateListPolicy.canImport(saved: false, expiry: week, now: now))
+        #expect(SealCertificateListPolicy.canImport(saved: false, expiry: week.addingTimeInterval(1), now: now))
+        #expect(SealCertificateListPolicy.savedKey(current: true, actual: false, selected: nil, cached: true) == false)
+        #expect(SealCertificateListPolicy.savedKey(current: true, actual: true, selected: false, cached: false) == true)
+        #expect(SealCertificateListPolicy.savedKey(current: false, actual: true, selected: false, cached: true) == false)
+        #expect(SealCertificateListPolicy.associates(serial: "1234", actual: "01234", isSelf: true, marked: "5678", recorded: false))
+        #expect(!SealCertificateListPolicy.associates(serial: "5678", actual: "1234", isSelf: true, marked: "5678", recorded: true))
+        #expect(!SealCertificateListPolicy.associates(serial: "1234", actual: "1234", isSelf: false, marked: "5678", recorded: true))
+        #expect(!SealCertificateListPolicy.associates(serial: "1234", actual: "1234", isSelf: false, marked: nil, recorded: false))
+    }
+}

@@ -4,6 +4,14 @@ import Testing
 
 struct BundleIDMapperTests {
     @Test
+    func certificateAndAccountUseDifferentEmojiRules() {
+        for value in ["app.example.🎉", "com.example.👩🏻‍💻", "com.example.1️⃣"] {
+            #expect(BundleIDPolicy.validationError(for: value, allowsEmoji: true) == nil)
+            #expect(BundleIDPolicy.validationError(for: value, allowsEmoji: false) != nil)
+        }
+    }
+
+    @Test
     func importedCertificateRecognizesWildcardAuthorization() {
         #expect(ImportedSigningCertificate.allows("*", bundleID: "app.local.iPadn"))
         #expect(ImportedSigningCertificate.allows("app.local.*", bundleID: "app.local.iPadn"))
@@ -255,4 +263,34 @@ struct BundleIDMapperTests {
         }
     }
 
+}
+
+extension BundleIDMapperTests {
+    @Test
+    func certificateResignEditingRequiresOriginalIPAAndNoPendingInstall() {
+        var app = AppRecord(
+            originalBundleIdentifier: "org.demo", mappedBundleIdentifier: "org.demo",
+            name: "Demo", version: "1", buildNumber: "1", size: 1, state: .installed,
+            signingTeamID: "TEAM", capabilityValidationStatus: AppRecord.importedCertificateValidationStatus,
+            ipaRelativePath: "Apps/demo.ipa", signedIPARelativePath: "Apps/signed.ipa",
+            signedIPASHA256: "hash", signedArtifactStatus: .installed, isSeal: false, importedAt: .now
+        )
+        #expect(app.canManageSigningPlugins)
+        #expect(!app.canEditPlugins)
+        #expect(!app.requiresTeamChangeConfirmation(to: "team"))
+        #expect(app.requiresTeamChangeConfirmation(to: "OTHER"))
+        app.needsIPAImport = true
+        #expect(!app.canManageSigningPlugins)
+        app.needsIPAImport = false
+        app.signedArtifactStatus = .awaitingVerification
+        #expect(!app.canManageSigningPlugins)
+        app.state = .signed
+        app.signedArtifactStatus = .available
+        #expect(app.belongsInSignedList)
+        #expect(!app.canManageSigningPlugins)
+        app.state = .installed
+        app.signedArtifactStatus = .installed
+        app.accountID = UUID()
+        #expect(!app.canManageSigningPlugins)
+    }
 }
