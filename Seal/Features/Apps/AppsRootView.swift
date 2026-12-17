@@ -178,9 +178,8 @@ struct AppsRootView: View {
         }
     }
 
-    var body: some View {
-        NavigationStack {
-            pageWithLifecycle
+    private var pageWithChangeHandlers: some View {
+        pageWithLifecycle
             .onChange(of: viewModel.isBatchRefreshSheetPresented) { isPresented in
                 guard isPresented else { return }
                 // 普通结果不打断更新提示；通知点击是明确的“打开这轮结果”请求，
@@ -256,6 +255,11 @@ struct AppsRootView: View {
                     requestSettledBackgroundBatchResultPresentation()
                 }
             }
+    }
+
+    var body: some View {
+        NavigationStack {
+            pageWithChangeHandlers
             .onChange(of: isActiveTab) { _, isActive in
                 // 根层从“我的”切回“应用”后重试；前一次若在后台或 tab 不可见时到达，
                 // 通知标记仍保留，直到结果抽屉实际出现才清除。
@@ -345,7 +349,7 @@ struct AppsRootView: View {
         .sealScreenBackground()
     }
 
-    private var pageWithSheets: some View {
+    private var pageWithImporterSheets: some View {
         VStack(alignment: .leading, spacing: SealLayout.rootPageSpacing) {
             header
             if isPreparingPendingShare {
@@ -424,6 +428,10 @@ struct AppsRootView: View {
                 .onAppear { viewModel.pickedImportSheetDidAppear() }
             }
         }
+    }
+
+    private var pageWithImportSheets: some View {
+        pageWithImporterSheets
         .alert("该版本已安装", isPresented: Binding(
             get: { viewModel.alreadyInstalledDraft != nil },
             set: { if !$0 { viewModel.alreadyInstalledDraft = nil } }
@@ -440,6 +448,10 @@ struct AppsRootView: View {
         } message: { draft in
             Text("\(draft.parsedIPA.name) v\(draft.parsedIPA.version) 已安装。请选择这次 IPA 的导入方式。")
         }
+    }
+
+    private var pageWithSheets: some View {
+        pageWithImportSheets
         .sheet(item: operationSheetItem, onDismiss: operationSheetDismissed) { app in
             AppSigningSheet(
                 app: app,
