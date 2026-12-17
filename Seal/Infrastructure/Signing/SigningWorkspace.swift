@@ -194,10 +194,21 @@ struct SigningWorkspace: Sendable {
         let encoding = IPAArchivePathPolicy.selectEncoding(
             utf8Archive: archive, defaultArchive: archive, maximumMetadataSize: limits.maximumMetadataSize
         )
-        let expanded = try validate(archive, pathEncoding: encoding)
+        // Guest bundles commonly carry in-bundle symlinks (framework
+        // Versions/Current etc.); the signing pipeline rejects them
+        // because it repackages, but a guest is loaded in place, so
+        // safe relative symlinks resolving inside the workspace are
+        // recreated verbatim. Rejecting them made every such guest
+        // fail preparation within a second (SEAL-SIGN-403).
+        let expanded = try validate(archive, pathEncoding: encoding, allowSafeSymlinks: true)
         let bytes = (try fm.attributesOfItem(atPath: ipa.path)[.size] as? NSNumber)?.uint64Value ?? 0
-        try validateFreeSpace(expandedBytes: expanded, ipaBytes: bytes, at: directory)
-        _ = try extractSigningArchive(at: ipa, to: directory, pathEncoding: encoding, onProgress: nil)
+        // Guest peak is the expanded tree only: no output IPA is
+        // produced, so the signing formula (expanded + ipa + 300MB)
+        // over-rejects on nearly-full devices.
+        try validateFreeSpace(
+            expandedBytes: expanded, ipaBytes: bytes, at: directory, guestWorkspace: true)
+        _ = try extractSigningArchive(at: ipa, to: directory, pathEncoding: encoding,
+                                      onProgress: nil, allowSafeSymlinks: true)
     }
 
     func unpackPluginWorkspace(from ipa: URL, to directory: URL) throws {
@@ -480,7 +491,8 @@ struct SigningWorkspace: Sendable {
         to destinationURL: URL,
         pathEncoding: IPAArchivePathEncoding,
         onProgress: (@Sendable (String) -> Void)?,
-        extractionProgress: Progress? = nil
+        extractionProgress: Progress? = nil,
+        allowSafeSymlinks: Bool = false
     ) throws -> [String] {
         let archive = try Archive(
             url: archiveURL,
@@ -508,7 +520,8 @@ struct SigningWorkspace: Sendable {
             if extractionProgress?.isCancelled == true { throw CancellationError() }
             let rawPath = pathEncoding.path(for: entry)
             let path = normalizedArchiveEntryPath(rawPath)
-            guard ArchivePathValidator.isSafe(rawPath), entry.type != .symlink else {
+            guard ArchivePathValidator.isSafe(rawPath),
+                  entry.type != .symlink || allowSafeSymlinks else {
                 throw Self.signingFailure(
                     reason: "IPA 包含不安全路径：\(rawPath)。",
                     code: "SEAL-SIGN-403"
@@ -548,6 +561,42 @@ struct SigningWorkspace: Sendable {
                     }
                     throw archiveError
                 }
+                continue
+            }
+
+            if entry.type == .symlink {
+                // Only reachable when allowSafeSymlinks (guest unpack).
+                // Target must be relative, bounded, and resolve inside
+                // the workspace; anything else stays rejected.
+                var targetData = Data()
+                _ = try archive.extract(entry, consumer: { chunk in
+                    if targetData.count <= 4096 { targetData.append(chunk) }
+                })
+                guard targetData.count <= 4096,
+                      let linkTarget = String(data: targetData, encoding: .utf8),
+                      !linkTarget.isEmpty, !linkTarget.hasPrefix("/") else {
+                    throw Self.signingFailure(
+                        reason: "IPA 包含不安全的符号链接：\(path)。",
+                        code: "SEAL-SIGN-403"
+                    )
+                }
+                let resolved = targetURL.deletingLastPathComponent()
+                    .appendingPathComponent(linkTarget).standardizedFileURL
+                guard resolved.path == rootPath || resolved.path.hasPrefix(rootPrefix) else {
+                    throw Self.signingFailure(
+                        reason: "IPA 符号链接指向解压目录之外：\(path)。",
+                        code: "SEAL-SIGN-403"
+                    )
+                }
+                try fileManager.createDirectory(
+                    at: targetURL.deletingLastPathComponent(),
+                    withIntermediateDirectories: true)
+                if (try? fileManager.destinationOfSymbolicLink(atPath: targetURL.path)) != nil
+                    || fileManager.fileExists(atPath: targetURL.path) {
+                    try fileManager.removeItem(at: targetURL)
+                }
+                try fileManager.createSymbolicLink(
+                    atPath: targetURL.path, withDestinationPath: linkTarget)
                 continue
             }
 
@@ -883,12 +932,14 @@ struct SigningWorkspace: Sendable {
     @discardableResult
     private func validate(
         _ archive: ZIPFoundation.Archive,
-        pathEncoding: IPAArchivePathEncoding
+        pathEncoding: IPAArchivePathEncoding,
+        allowSafeSymlinks: Bool = false
     ) throws -> UInt64 {
         var expandedSize: UInt64 = 0
         for entry in archive {
             let path = pathEncoding.path(for: entry)
-            guard ArchivePathValidator.isSafe(path), entry.type != .symlink else {
+            guard ArchivePathValidator.isSafe(path),
+                  entry.type != .symlink || allowSafeSymlinks else {
                 throw Self.signingFailure(
                     reason: "IPA 包含不安全路径：\(path)。",
                     code: "SEAL-SIGN-403"
@@ -969,10 +1020,13 @@ struct SigningWorkspace: Sendable {
     private func validateFreeSpace(
         expandedBytes: UInt64,
         ipaBytes: UInt64,
-        at workspaceRoot: URL
+        at workspaceRoot: URL,
+        guestWorkspace: Bool = false
     ) throws {
         guard expandedBytes > 0 else { return }
-        let total = Self.requiredTemporarySpace(expandedBytes: expandedBytes, ipaBytes: ipaBytes)
+        let total = guestWorkspace
+            ? expandedBytes + 100 * 1024 * 1024
+            : Self.requiredTemporarySpace(expandedBytes: expandedBytes, ipaBytes: ipaBytes)
 
         // 读不到可用空间就**放行**（宁可让后面的写入失败，也不要因为读不到属性就拒绝签名）。
         guard let attributes = try? FileManager.default.attributesOfFileSystem(

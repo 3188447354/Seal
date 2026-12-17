@@ -688,8 +688,18 @@ actor BoxImportLibrary {
         try protector.protect(staging)
         let expanded = staging.appendingPathComponent("Expanded", isDirectory: true)
         try files.createDirectory(at: expanded, withIntermediateDirectories: false)
-        let unpacked = try BoxGuestPrepare().prepare(ipa: original, workspace: expanded,
-                                                      expectedBundleID: record.bundleIdentifier)
+        BoxLog.write("prepare guest unpack start app=\(appID)")
+        let unpacked: BoxPreparedGuest
+        do {
+            unpacked = try BoxGuestPrepare().prepare(ipa: original, workspace: expanded,
+                                                     expectedBundleID: record.bundleIdentifier)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            BoxLog.write("prepare guest failed stage=unpack app=\(appID) error=\(Self.describePrepareError(error))")
+            throw error
+        }
+        BoxLog.write("prepare guest unpack ok app=\(appID) architectures=\(unpacked.architectures.joined(separator: ","))")
         let stagedGuest = staging.appendingPathComponent("Guest", isDirectory: true)
         try files.createDirectory(at: stagedGuest, withIntermediateDirectories: false)
         let bundleURL = stagedGuest.appendingPathComponent(record.bundleIdentifier + ".app", isDirectory: true)
@@ -705,6 +715,7 @@ actor BoxImportLibrary {
             architectures: unpacked.architectures)
         // LCAppInfo.plist is written inside signGuestBundle after conversion
         // (flags known) and before signing, so CodeResources seals it.
+        BoxLog.write("prepare guest sign start app=\(appID)")
         let flags = try await signing.signGuestBundle(
             guest, host: host, hostBundleIdentifier: hostBundleIdentifier,
             vault: KeychainVault()
@@ -836,6 +847,16 @@ actor BoxImportLibrary {
     /// Container IDs present on disk for an app, from the Containers
     /// directory names. Works even when the record/index is damaged
     /// (the state where a running check matters most and load() fails).
+    /// One log-safe line with the underlying reason: ImportFailure's
+    /// localizedDescription is only its title, so title+reason+code
+    /// are spelled out; other errors keep type + description.
+    private static func describePrepareError(_ error: Error) -> String {
+        if let failure = error as? ImportFailure {
+            return "\(failure.title)：\(failure.reason)（\(failure.code)）"
+        }
+        return "\(type(of: error)): \(error.localizedDescription)"
+    }
+
     private func containerIDsOnDisk(appID: UUID) -> Set<UUID> {
         let containers = root.appendingPathComponent(appID.uuidString, isDirectory: true)
             .appendingPathComponent("Containers", isDirectory: true)

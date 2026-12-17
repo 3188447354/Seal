@@ -219,8 +219,17 @@ final class BoxRuntime: ObservableObject {
             phase = .cancelled(appID)
             throw CancellationError()
         } catch {
-            BoxLog.write("launch failed app=\(appID): \(error.localizedDescription)")
-            phase = .failed(appID, error.localizedDescription)
+            // localizedDescription of ImportFailure is only its title
+            // (e.g. 无法签名); the reason and code are the diagnosis and
+            // must reach box.log and the failure phase verbatim.
+            let detail: String
+            if let failure = error as? ImportFailure {
+                detail = "\(failure.title)：\(failure.reason)（\(failure.code)）"
+            } else {
+                detail = "\(type(of: error)): \(error.localizedDescription)"
+            }
+            BoxLog.write("launch failed app=\(appID): \(detail)")
+            phase = .failed(appID, detail)
             throw error
         }
     }

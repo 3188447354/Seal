@@ -1,3 +1,10 @@
+# 2026-12-17｜1.1.15 客启动全灭「无法签名」（1.1.16）
+
+现象：组解析成功，导入 3 客 ok，prepare guest 后 1 秒内 launch failed: 无法签名，三客全灭。
+根因：日志只有标题是 ImportFailure.localizedDescription 只回 title，reason/code 被吞，无法归因（日志缺陷本身）。准备链上 1 秒内全灭的确定性拦截只有解包校验两处：① validate/extract 对符号链接条目一律 SEAL-SIGN-403 拒绝——客包框架 Versions/Current 等链接极常见，签名打包拒绝合理（要重打包），客原地加载不该拒；② 空间门槛套签名公式 expanded+ipa+300MB，客不产出输出包，峰值只有解压树，近满设备误拒。
+修复：unpackGuestWorkspace 放行安全符号链接（相对、≤4KB、解析后仍在工作区内才原样重建，越界仍 403）；客空间门槛改 expanded+100MB；BoxRuntime 失败日志/界面写 title+reason+code，prepare 补 unpack/sign 阶段日志与底层错误原文。签名链其余调用点保持原拒绝行为（默认参数 false）。
+验证：本地静态自检+打包前硬检查清单（API 可见性/并发/守卫字符串/错误码登记），无编译器、守卫不本地执行，待 CI 与真机验三客启动。
+
 # 2026-12-17｜1.1.15 CI 编译红：Swift 调私有 NSExtension 方法
 
 现象：compile-gate 红，BoxMultitaskManager.swift:443 `NSExtension has no member 'beginExtensionRequest'`、:448 `cancelExtensionRequest`。
