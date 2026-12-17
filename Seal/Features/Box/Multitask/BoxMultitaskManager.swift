@@ -71,6 +71,16 @@ final class BoxMultitaskManager: NSObject, ObservableObject {
     private var cancelledGenerations: Set<UUID> = []
     private var registeredReturnNotifications: Set<UUID> = []
     private var returnFlagPollTask: Task<Void, Never>?
+    /// Side dock per guest controller + launch order for dock items.
+    private var dockViews: [UUID: BoxSideDockView] = [:]
+    private var launchOrder: [UUID] = []
+    /// Name/icon cache from the import library for dock items.
+    private var appMetadata: [UUID: (name: String, icon: UIImage?)] = [:]
+    private var lastMetadataRefreshAt: Date?
+    /// Guest-to-guest switch crossfade: snapshot of the outgoing guest
+    /// held over the window while dismiss/present run unanimated, so
+    /// Seal UI never flashes between guests.
+    private var switchSnapshot: UIView?
 
     private override init() {
         super.init()
@@ -348,11 +358,10 @@ final class BoxMultitaskManager: NSObject, ObservableObject {
             launchRoots[containerID] = nil
             return .failed
         }
-        vc.onReturnHome = { [weak self] in
-            BoxLog.write("host overlay home hiding guest container=\(containerID)")
-            self?.hideVisibleGuest()
-        }
         controllers[containerID] = vc
+        if !launchOrder.contains(containerID) { launchOrder.append(containerID) }
+        installDock(vc: vc, containerID: containerID)
+        refreshAppMetadata()
         runningContainerIDs.insert(containerID)
 
         // Bounded wait: a spawn that never calls back must not hang the
@@ -470,9 +479,98 @@ final class BoxMultitaskManager: NSObject, ObservableObject {
         reconcilePresentation()
     }
 
-    /// Home-button return: hide the guest scene, Seal UI is underneath.
+    // MARK: - Side dock
+
+    private func installDock(vc: BoxGuestSceneViewController, containerID: UUID) {
+        let dock = BoxSideDockView(frame: vc.view.bounds)
+        dock.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        dock.itemsProvider = { [weak self] in
+            self?.dockItems(currentContainerID: containerID) ?? []
+        }
+        dock.onSelectGuest = { [weak self] target in
+            self?.switchToGuest(containerID: target)
+        }
+        dock.onReturnHome = { [weak self] in
+            BoxLog.write("side dock home hiding guest container=\(containerID)")
+            self?.hideVisibleGuest()
+        }
+        dockViews[containerID] = dock
+        vc.hostOverlayView = dock
+    }
+
+    private func dockItems(currentContainerID: UUID) -> [BoxDockItem] {
+        refreshAppMetadata()
+        return launchOrder.compactMap { containerID in
+            guard let vc = controllers[containerID], vc.isAppRunning,
+                  let appID = UUID(uuidString: vc.appID) else { return nil }
+            let metadata = appMetadata[appID]
+            return BoxDockItem(
+                containerID: containerID,
+                name: metadata?.name ?? "客应用",
+                icon: metadata?.icon,
+                isCurrent: containerID == currentContainerID)
+        }
+    }
+
+    private func refreshAppMetadata() {
+        if let lastMetadataRefreshAt,
+           Date().timeIntervalSince(lastMetadataRefreshAt) < 5 { return }
+        lastMetadataRefreshAt = Date()
+        Task { @MainActor [weak self] in
+            guard let records = try? await BoxImportLibrary.live().list()
+            else { return }
+            guard let self else { return }
+            for record in records {
+                self.appMetadata[record.id] = (
+                    name: record.name,
+                    icon: record.iconData.flatMap { UIImage(data: $0) })
+            }
+        }
+    }
+
+    /// Dock switch: crossfade straight guest-to-guest. The outgoing
+    /// guest's snapshot covers the window while dismiss/present run
+    /// unanimated underneath, then fades out over the incoming guest —
+    /// no Seal UI flash, no black frame.
+    func switchToGuest(containerID: UUID) {
+        guard controllers[containerID]?.isAppRunning == true else {
+            BoxLog.write("side dock switch ignored, guest not running container=\(containerID)")
+            return
+        }
+        if desiredVisibleContainerID == containerID { return }
+        BoxLog.write("side dock switch to container=\(containerID)")
+        try? FileManager.default.removeItem(
+            at: returnFlagURL(containerID: containerID))
+        if let visible = visibleContainerID,
+           let outgoing = controllers[visible],
+           let window = outgoing.view.window,
+           let snapshot = outgoing.view.snapshotView(afterScreenUpdates: false) {
+            snapshot.frame = window.bounds
+            snapshot.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            window.addSubview(snapshot)
+            switchSnapshot?.removeFromSuperview()
+            switchSnapshot = snapshot
+        }
+        desiredVisibleContainerID = containerID
+        reconcilePresentation()
+    }
+
+    private func fadeSwitchSnapshot() {
+        guard let snapshot = switchSnapshot else { return }
+        switchSnapshot = nil
+        UIView.animate(withDuration: 0.28, delay: 0,
+                       options: [.curveEaseOut, .allowUserInteraction]) {
+            snapshot.alpha = 0
+            snapshot.transform = CGAffineTransform(scaleX: 1.04, y: 1.04)
+        } completion: { _ in
+            snapshot.removeFromSuperview()
+        }
+    }
+
+    /// Home return: hide the guest scene, Seal UI is underneath.
     /// The guest process keeps running.
     func hideVisibleGuest() {
+        fadeSwitchSnapshot()
         desiredVisibleContainerID = nil
         reconcilePresentation()
     }
@@ -532,6 +630,8 @@ final class BoxMultitaskManager: NSObject, ObservableObject {
     /// Removes a failed/dead controller without tracking termination
     /// (its process is already gone or never started).
     private func discard(containerID: UUID, vc: BoxGuestSceneViewController) {
+        dockViews[containerID] = nil
+        launchOrder.removeAll { $0 == containerID }
         if controllers[containerID] === vc {
             controllers[containerID] = nil
         }
@@ -579,6 +679,7 @@ final class BoxMultitaskManager: NSObject, ObservableObject {
                   self.presentationTransitionGeneration == generation
             else { return }
             BoxLog.write("presentation transition watchdog fired, reconciling")
+            self.fadeSwitchSnapshot()
             self.presentationTransitionInFlight = false
             // Re-derive visibility from reality before reconciling.
             if let visible = self.visibleContainerID,
@@ -602,7 +703,9 @@ final class BoxMultitaskManager: NSObject, ObservableObject {
                 return
             }
             let transition = beginPresentationTransition()
-            vc.dismiss(animated: true) { [weak self] in
+            let switching = switchSnapshot != nil
+            dockViews[visible]?.resetCollapsed()
+            vc.dismiss(animated: !switching) { [weak self] in
                 guard let self else { return }
                 if self.presentationTransitionGeneration == transition {
                     self.presentationTransitionInFlight = false
@@ -640,7 +743,8 @@ final class BoxMultitaskManager: NSObject, ObservableObject {
             return
         }
         let transition = beginPresentationTransition()
-        presenter.present(vc, animated: true) { [weak self] in
+        let switching = switchSnapshot != nil
+        presenter.present(vc, animated: !switching) { [weak self] in
             guard let self else { return }
             if self.presentationTransitionGeneration == transition {
                 self.presentationTransitionInFlight = false
@@ -653,6 +757,9 @@ final class BoxMultitaskManager: NSObject, ObservableObject {
             }
             // desired may have changed mid-transition; reconcile below
             // dismisses again if this guest is no longer wanted.
+            if self.visibleContainerID == desired {
+                self.fadeSwitchSnapshot()
+            }
             self.reconcilePresentation()
         }
     }
@@ -766,6 +873,8 @@ extension BoxMultitaskManager: BoxGuestSceneViewControllerDelegate {
             }
             if isCurrent {
                 controllers[containerID] = nil
+                dockViews[containerID] = nil
+                launchOrder.removeAll { $0 == containerID }
             }
             runningContainerIDs.remove(containerID)
             launchRoots[containerID] = nil

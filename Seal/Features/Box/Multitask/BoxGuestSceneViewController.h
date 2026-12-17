@@ -20,11 +20,11 @@
 @property(nonatomic) NSString *containerID;
 @property(nonatomic) int pid;
 @property(nonatomic, weak) id<BoxGuestSceneViewControllerDelegate> delegate;
-/// Host-drawn home button tap (overlay above the guest scene, drawn by
-/// the Seal process like LiveContainer's dock home): the manager hides
-/// the guest scene; neither process exits. This is the guaranteed
-/// return path — the guest-internal home button is auxiliary.
-@property(nonatomic, copy) void (^onReturnHome)(void);
+/// Host-drawn overlay above the guest scene (the side dock, drawn by
+/// the Seal process): guest switching + return home never depend on
+/// the guest process, its hooks, or sandbox-crossing channels. The
+/// manager installs it; this controller keeps it frontmost.
+@property(nonatomic) UIView *hostOverlayView;
 @property(nonatomic, readonly) BOOL isAppRunning;
 /// YES once the hosting plumbing (presenter/hosting controller + scene +
 /// content view) exists. The manager waits for this instead of sleeping a

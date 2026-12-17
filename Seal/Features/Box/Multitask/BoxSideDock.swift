@@ -1,0 +1,615 @@
+import UIKit
+
+/// One running guest shown in the side dock.
+struct BoxDockItem {
+    let containerID: UUID
+    let name: String
+    let icon: UIImage?
+    let isCurrent: Bool
+}
+
+/// Side dock guest switcher (MJ final design 2026-12-18): left-edge
+/// handle, pull out a liquid-glass vertical dock, scrub up/down without
+/// lifting the finger — icons magnify in a Mac Dock wave (centre
+/// largest, neighbours taper, continuous interpolation), the magnified
+/// guest's name floats beside it, each guest crossed ticks a haptic,
+/// release switches; scrub to the house and release returns to Seal;
+/// pull back to the edge cancels. Tap-to-open / tap-to-select also work.
+///
+/// Motion discipline: every visual value (reveal progress, per-icon
+/// magnification, dock height, name pill) is integrated on a
+/// CADisplayLink at up to 120Hz toward its target with spring/lerp
+/// smoothing — no discrete UIView animations during a gesture, so the
+/// dock tracks the finger 1:1 and settles with spring overshoot
+/// instead of snapping. Nothing here is a static mock: layout is
+/// recomputed from the live magnification every frame, neighbours are
+/// pushed apart exactly like the Mac Dock.
+@MainActor
+final class BoxSideDockView: UIView {
+    /// Fresh items each time the dock starts opening (running guests
+    /// change while hidden).
+    var itemsProvider: (() -> [BoxDockItem])?
+    var onSelectGuest: ((UUID) -> Void)?
+    var onReturnHome: (() -> Void)?
+
+    // MARK: - Layout constants (Mac Dock proportions, vertical)
+
+    private let baseIcon: CGFloat = 44
+    private let maxMagnification: CGFloat = 0.62
+    private let magnificationSigma: CGFloat = 58
+    private let itemSpacing: CGFloat = 15
+    private let dockWidth: CGFloat = 78
+    private let dockPaddingY: CGFloat = 16
+    private let separatorHeight: CGFloat = 17
+    private let openThreshold: CGFloat = 56
+
+    // MARK: - Subviews
+
+    private let dimView = UIView()
+    private let handleView = UIView()
+    private let dockView = UIView()
+    private let glassView = UIVisualEffectView(effect: nil)
+    private let namePill = UILabel()
+    private var itemViews: [ItemView] = []
+    private var separatorView: UIView?
+    private var homeView: ItemView?
+
+    private final class ItemView: UIView {
+        let iconView = UIImageView()
+        let fallbackLabel = UILabel()
+        let dotView = UIView()
+        let ringView = UIView()
+        var containerID: UUID?
+        var isHome = false
+        var name = ""
+        var scale: CGFloat = 1
+        var targetScale: CGFloat = 1
+        var centerY0: CGFloat = 0 // unmagnified centre, dock coords
+    }
+
+    // MARK: - State
+
+    private enum Phase { case collapsed, pulling, scrubbing, pinned, settling }
+    private var phase: Phase = .collapsed
+    private var progress: CGFloat = 0          // 0 hidden … 1 fully out
+    private var progressTarget: CGFloat = 0
+    private var progressVelocity: CGFloat = 0
+    private var fingerY: CGFloat?              // in dock coords, scrubbing
+    private var nearestIndex: Int?             // index into allTargets
+    private var displayLink: CADisplayLink?
+    private var lastFrameTime: CFTimeInterval = 0
+    private let selectionHaptic = UISelectionFeedbackGenerator()
+    private let impactHaptic = UIImpactFeedbackGenerator(style: .medium)
+    private let lightHaptic = UIImpactFeedbackGenerator(style: .light)
+
+    /// Guests + home as one scrub list (home is the last target).
+    private var allTargets: [ItemView] { itemViews + (homeView.map { [$0] } ?? []) }
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isOpaque = false
+
+        dimView.backgroundColor = .black
+        dimView.alpha = 0
+        dimView.isHidden = true
+        addSubview(dimView)
+        let dimTap = UITapGestureRecognizer(target: self, action: #selector(dimTapped))
+        dimView.addGestureRecognizer(dimTap)
+
+        // Liquid glass: real UIGlassEffect on iOS 26 (same material
+        // family as Seal's SwiftUI glassEffect surfaces), ultra-thin
+        // blur + hairline below that.
+        if #available(iOS 26.0, *) {
+            let glass = UIGlassEffect(style: .regular)
+            glass.isInteractive = true
+            glassView.effect = glass
+        } else {
+            glassView.effect = UIBlurEffect(style: .systemUltraThinMaterialDark)
+        }
+        glassView.layer.cornerRadius = 28
+        glassView.layer.cornerCurve = .continuous
+        glassView.clipsToBounds = true
+        glassView.layer.borderWidth = 0.7
+        glassView.layer.borderColor = UIColor.white.withAlphaComponent(0.35).cgColor
+        dockView.addSubview(glassView)
+        dockView.layer.shadowColor = UIColor.black.cgColor
+        dockView.layer.shadowOpacity = 0.38
+        dockView.layer.shadowRadius = 24
+        dockView.layer.shadowOffset = CGSize(width: 6, height: 10)
+        dockView.alpha = 0
+        addSubview(dockView)
+
+        namePill.font = .systemFont(ofSize: 13, weight: .semibold)
+        namePill.textColor = .white
+        namePill.textAlignment = .center
+        namePill.backgroundColor = UIColor(red: 0.12, green: 0.14, blue: 0.2, alpha: 0.92)
+        namePill.layer.cornerRadius = 10
+        namePill.layer.cornerCurve = .continuous
+        namePill.layer.borderWidth = 0.5
+        namePill.layer.borderColor = UIColor.white.withAlphaComponent(0.25).cgColor
+        namePill.clipsToBounds = true
+        namePill.alpha = 0
+        addSubview(namePill)
+
+        handleView.backgroundColor = UIColor.white.withAlphaComponent(0.85)
+        handleView.layer.cornerRadius = 2.5
+        handleView.layer.shadowColor = UIColor.black.cgColor
+        handleView.layer.shadowOpacity = 0.35
+        handleView.layer.shadowRadius = 6
+        handleView.accessibilityLabel = "切换客应用"
+        handleView.accessibilityTraits = .button
+        addSubview(handleView)
+
+        let edgePan = UIScreenEdgePanGestureRecognizer(
+            target: self, action: #selector(edgePanChanged(_:)))
+        edgePan.edges = .left
+        addGestureRecognizer(edgePan)
+
+        let handleTap = UITapGestureRecognizer(target: self, action: #selector(handleTapped))
+        handleView.addGestureRecognizer(handleTap)
+
+        let dockPan = UIPanGestureRecognizer(target: self, action: #selector(dockPanChanged(_:)))
+        dockView.addGestureRecognizer(dockPan)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    deinit { displayLink?.invalidate() }
+
+    // MARK: - Hit testing: only handle / dock / dim (when open) take
+    // touches; everything else passes through to the guest.
+
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if phase == .pinned || phase == .scrubbing || progress > 0.05 {
+            if dockView.frame.insetBy(dx: -6, dy: -6).contains(point) {
+                return super.hitTest(point, with: event)
+            }
+            if phase == .pinned { return dimView }
+            return nil
+        }
+        // Collapsed: generous handle strip (28pt wide, handle height).
+        let strip = CGRect(x: 0, y: handleView.frame.minY - 30,
+                           width: 28, height: handleView.frame.height + 60)
+        if strip.contains(point) { return handleView }
+        return nil
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        dimView.frame = bounds
+        let handleHeight: CGFloat = 56
+        handleView.frame = CGRect(x: 0, y: (bounds.height - handleHeight) / 2,
+                                  width: 5, height: handleHeight)
+        layoutDock()
+    }
+
+    // MARK: - Items
+
+    private func rebuildItems() {
+        for view in allTargets { view.removeFromSuperview() }
+        separatorView?.removeFromSuperview()
+        itemViews = []
+        homeView = nil
+
+        let items = itemsProvider?() ?? []
+        for item in items {
+            let view = makeItemView(name: item.name, icon: item.icon,
+                                    isCurrent: item.isCurrent, isHome: false)
+            view.containerID = item.containerID
+            dockView.addSubview(view)
+            itemViews.append(view)
+        }
+        let separator = UIView()
+        separator.backgroundColor = UIColor.white.withAlphaComponent(0.3)
+        dockView.addSubview(separator)
+        separatorView = separator
+
+        let home = makeItemView(name: "回到 Seal",
+                                icon: UIImage(systemName: "house.fill"),
+                                isCurrent: false, isHome: true)
+        dockView.addSubview(home)
+        homeView = home
+        computeBaseCenters()
+        layoutDock()
+    }
+
+    private func makeItemView(name: String, icon: UIImage?,
+                              isCurrent: Bool, isHome: Bool) -> ItemView {
+        let view = ItemView()
+        view.name = name
+        view.isHome = isHome
+        view.accessibilityLabel = name
+        view.accessibilityTraits = .button
+
+        view.ringView.layer.borderWidth = 2
+        view.ringView.layer.borderColor = UIColor.white.cgColor
+        view.ringView.layer.cornerCurve = .continuous
+        view.ringView.isHidden = !isCurrent
+        view.addSubview(view.ringView)
+
+        view.iconView.contentMode = .scaleAspectFill
+        view.iconView.clipsToBounds = true
+        view.iconView.layer.cornerCurve = .continuous
+        if isHome {
+            view.iconView.image = icon?.withRenderingMode(.alwaysTemplate)
+            view.iconView.tintColor = .white
+            view.iconView.contentMode = .center
+            view.iconView.backgroundColor = UIColor.white.withAlphaComponent(0.2)
+        } else if let icon {
+            view.iconView.image = icon
+        } else {
+            // No extracted icon: letter tile, never a blank hole.
+            view.iconView.backgroundColor = UIColor(
+                red: 0.35, green: 0.42, blue: 0.85, alpha: 1)
+            view.fallbackLabel.text = String(name.prefix(1))
+            view.fallbackLabel.font = .systemFont(ofSize: 19, weight: .bold)
+            view.fallbackLabel.textColor = .white
+            view.fallbackLabel.textAlignment = .center
+        }
+        view.addSubview(view.iconView)
+        view.addSubview(view.fallbackLabel)
+
+        view.dotView.backgroundColor = UIColor(red: 0.19, green: 0.82, blue: 0.35, alpha: 1)
+        view.dotView.layer.borderWidth = 2
+        view.dotView.layer.borderColor = UIColor(red: 0.11, green: 0.14, blue: 0.21, alpha: 1).cgColor
+        view.dotView.isHidden = isHome
+        view.addSubview(view.dotView)
+
+        let tap = UITapGestureRecognizer(target: self, action: #selector(itemTapped(_:)))
+        view.addGestureRecognizer(tap)
+        return view
+    }
+
+    /// Unmagnified centres in dock coordinates; magnification distances
+    /// are measured against these so the wave is stable while layout
+    /// pushes neighbours apart.
+    private func computeBaseCenters() {
+        var y = dockPaddingY + baseIcon / 2
+        for view in itemViews {
+            view.centerY0 = y
+            y += baseIcon + itemSpacing
+        }
+        if !itemViews.isEmpty { y += separatorHeight - itemSpacing }
+        homeView?.centerY0 = y
+    }
+
+    private var baseDockHeight: CGFloat {
+        let count = CGFloat(allTargets.count)
+        guard count > 0 else { return 0 }
+        return dockPaddingY * 2 + count * baseIcon
+            + max(0, count - 1) * itemSpacing
+            + (itemViews.isEmpty ? 0 : separatorHeight - itemSpacing)
+    }
+
+    // MARK: - Per-frame layout from live magnification
+
+    private func layoutDock() {
+        guard bounds.width > 0 else { return }
+        let targets = allTargets
+        // Total height grows with magnification; dock centre stays
+        // pinned to screen centre (clamped to safe area).
+        var total = dockPaddingY * 2
+        for (index, view) in targets.enumerated() {
+            total += baseIcon * view.scale
+            if index < targets.count - 1 { total += itemSpacing }
+            if view === homeView, !itemViews.isEmpty {
+                total += separatorHeight - itemSpacing
+            }
+        }
+        let height = max(total, baseDockHeight)
+        let safe = safeAreaInsets
+        let centerY = min(max(bounds.height / 2, safe.top + height / 2 + 8),
+                          bounds.height - safe.bottom - height / 2 - 8)
+        // Reveal: slides in from off-edge with a slight scale settle.
+        let revealX = -dockWidth - 16 + (dockWidth + 24) * progress
+        let settleScale = 0.94 + 0.06 * progress
+        dockView.frame = CGRect(x: revealX, y: centerY - height / 2,
+                                width: dockWidth, height: height)
+        dockView.transform = CGAffineTransform(scaleX: settleScale, y: settleScale)
+        dockView.alpha = min(1, progress * 1.6)
+        glassView.frame = dockView.bounds
+        dimView.alpha = progress * 0.28
+        dimView.isHidden = progress <= 0.01
+        handleView.alpha = 1 - progress
+        handleView.transform = CGAffineTransform(
+            translationX: -10 * progress, y: 0)
+
+        var y = dockPaddingY
+        for (index, view) in targets.enumerated() {
+            if view === homeView, !itemViews.isEmpty {
+                separatorView?.frame = CGRect(
+                    x: (dockWidth - 34) / 2, y: y + (separatorHeight - itemSpacing) / 2,
+                    width: 34, height: 1)
+                y += separatorHeight - itemSpacing
+            }
+            let size = baseIcon * view.scale
+            // Magnified icons bulge right, out of the dock, like Mac.
+            let bulge = (view.scale - 1) * 14
+            let iconX = (dockWidth - size) / 2 + bulge
+            view.frame = CGRect(x: 0, y: y, width: dockWidth, height: size)
+            view.iconView.frame = CGRect(x: iconX, y: 0, width: size, height: size)
+            view.iconView.layer.cornerRadius = view.isHome ? size / 2 : size * 0.24
+            if view.isHome {
+                view.iconView.preferredSymbolConfiguration =
+                    UIImage.SymbolConfiguration(pointSize: size * 0.44, weight: .semibold)
+            }
+            view.fallbackLabel.frame = view.iconView.frame
+            view.fallbackLabel.font = .systemFont(
+                ofSize: 19 * view.scale, weight: .bold)
+            view.ringView.frame = view.iconView.frame.insetBy(dx: -3, dy: -3)
+            view.ringView.layer.cornerRadius = size * 0.24 + 3
+            let dot: CGFloat = 11
+            view.dotView.frame = CGRect(
+                x: iconX + size - dot + 2, y: size - dot + 2,
+                width: dot, height: dot)
+            view.dotView.layer.cornerRadius = dot / 2
+            y += size
+            if index < targets.count - 1 { y += itemSpacing }
+        }
+        layoutNamePill()
+    }
+
+    private func layoutNamePill() {
+        guard let nearestIndex, allTargets.indices.contains(nearestIndex),
+              phase == .scrubbing || phase == .pinned else {
+            namePill.alpha = 0
+            return
+        }
+        let view = allTargets[nearestIndex]
+        let strength = min(1, max(0, (view.scale - 1) / 0.35))
+        guard strength > 0.02 else { namePill.alpha = 0; return }
+        namePill.text = view.name
+        namePill.sizeToFit()
+        let pillWidth = namePill.bounds.width + 22
+        let pillHeight: CGFloat = 28
+        let itemCenterY = dockView.frame.minY + view.frame.midY
+        namePill.frame = CGRect(
+            x: dockView.frame.maxX + 12 + (1 - strength) * -8,
+            y: itemCenterY - pillHeight / 2,
+            width: pillWidth, height: pillHeight)
+        namePill.alpha = strength * progress
+        namePill.transform = CGAffineTransform(
+            scaleX: 0.9 + 0.1 * strength, y: 0.9 + 0.1 * strength)
+    }
+
+    // MARK: - Display-link integration (spring + magnification lerp)
+
+    private func startDisplayLinkIfNeeded() {
+        guard displayLink == nil else { return }
+        let link = CADisplayLink(target: self, selector: #selector(frameTick(_:)))
+        link.preferredFrameRateRange = CAFrameRateRange(
+            minimum: 60, maximum: 120, preferred: 120)
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+        lastFrameTime = 0
+    }
+
+    private func stopDisplayLinkIfIdle() {
+        let settled = phase == .collapsed || phase == .pinned
+        let scalesSettled = allTargets.allSatisfy {
+            abs($0.scale - $0.targetScale) < 0.001
+        }
+        if settled, abs(progress - progressTarget) < 0.001, scalesSettled {
+            displayLink?.invalidate()
+            displayLink = nil
+        }
+    }
+
+    @objc private func frameTick(_ link: CADisplayLink) {
+        let now = link.timestamp
+        let dt = lastFrameTime == 0 ? 1.0 / 120 : min(1.0 / 30, now - lastFrameTime)
+        lastFrameTime = now
+
+        // Spring toward target while settling/pinned/collapsed; during
+        // an active pull the finger owns progress directly.
+        if phase != .pulling {
+            let reduceMotion = UIAccessibility.isReduceMotionEnabled
+            let stiffness: CGFloat = reduceMotion ? 320 : 210
+            let damping: CGFloat = reduceMotion ? 34 : 24 // underdamped: overshoot
+            let force = (progressTarget - progress) * stiffness
+                - progressVelocity * damping
+            progressVelocity += force * CGFloat(dt)
+            progress += progressVelocity * CGFloat(dt)
+            if abs(progressTarget - progress) < 0.001,
+               abs(progressVelocity) < 0.01 {
+                progress = progressTarget
+                progressVelocity = 0
+                if phase == .settling {
+                    phase = progressTarget > 0.5 ? .pinned : .collapsed
+                }
+            }
+            progress = min(1.06, max(-0.02, progress))
+        }
+
+        // Magnification targets from finger position (Mac Dock curve).
+        for view in allTargets {
+            if let fingerY, phase == .scrubbing || phase == .pinned {
+                let distance = abs(fingerY - view.centerY0)
+                let wave = exp(-pow(distance / magnificationSigma, 2))
+                view.targetScale = 1 + maxMagnification * wave * progress
+            } else {
+                view.targetScale = 1
+            }
+            let lerp = 1 - exp(-CGFloat(dt) * 22)
+            view.scale += (view.targetScale - view.scale) * lerp
+        }
+        layoutDock()
+        stopDisplayLinkIfIdle()
+    }
+
+    // MARK: - Gestures
+
+    @objc private func edgePanChanged(_ gesture: UIScreenEdgePanGestureRecognizer) {
+        let translation = gesture.translation(in: self)
+        let location = gesture.location(in: self)
+        switch gesture.state {
+        case .began:
+            rebuildItems()
+            phase = .pulling
+            progressVelocity = 0
+            selectionHaptic.prepare()
+            impactHaptic.prepare()
+            startDisplayLinkIfNeeded()
+        case .changed:
+            // Finger owns reveal 1:1, rubber-banded past fully open.
+            let raw = translation.x / openThreshold
+            progress = raw <= 1 ? max(0, raw) : 1 + (raw - 1) * 0.18
+            progressTarget = progress
+            if progress > 0.55 {
+                // Vertical travel while held = scrubbing.
+                fingerY = location.y - dockView.frame.minY
+                if phase == .pulling, abs(translation.y) > 18 {
+                    phase = .scrubbing
+                }
+                if phase == .scrubbing { updateNearest() }
+            }
+            layoutDock()
+        case .ended, .cancelled, .failed:
+            let velocity = gesture.velocity(in: self)
+            let pulledBack = location.x < 26
+            if phase == .scrubbing, !pulledBack,
+               let nearestIndex, allTargets.indices.contains(nearestIndex),
+               nearestDistance() < 72 {
+                activate(allTargets[nearestIndex])
+            } else if pulledBack || (progress < 0.5 && velocity.x < 420) {
+                closeDock(cancelled: phase == .scrubbing)
+            } else {
+                // Released open without scrubbing: pin it, tap to pick.
+                phase = .settling
+                progressTarget = 1
+                progressVelocity = max(0, velocity.x / openThreshold) * 0.6
+                fingerY = nil
+                nearestIndex = nil
+                impactHaptic.impactOccurred(intensity: 0.6)
+                startDisplayLinkIfNeeded()
+            }
+        default:
+            break
+        }
+    }
+
+    @objc private func dockPanChanged(_ gesture: UIPanGestureRecognizer) {
+        let location = gesture.location(in: self)
+        switch gesture.state {
+        case .began:
+            phase = .scrubbing
+            selectionHaptic.prepare()
+            startDisplayLinkIfNeeded()
+            fingerY = location.y - dockView.frame.minY
+            updateNearest()
+        case .changed:
+            fingerY = location.y - dockView.frame.minY
+            // Dragging left off the dock = pull back to cancel.
+            let translation = gesture.translation(in: self)
+            if translation.x < -30 {
+                progress = max(0, 1 + (translation.x + 30) / openThreshold)
+            } else {
+                progress = 1
+            }
+            progressTarget = progress
+            updateNearest()
+            layoutDock()
+        case .ended, .cancelled, .failed:
+            if location.x < 26 || progress < 0.5 {
+                closeDock(cancelled: true)
+            } else if let nearestIndex,
+                      allTargets.indices.contains(nearestIndex),
+                      nearestDistance() < 72 {
+                activate(allTargets[nearestIndex])
+            } else {
+                phase = .settling
+                progressTarget = 1
+                fingerY = nil
+                nearestIndex = nil
+                startDisplayLinkIfNeeded()
+            }
+        default:
+            break
+        }
+    }
+
+    @objc private func handleTapped() {
+        rebuildItems()
+        phase = .settling
+        progressTarget = 1
+        progressVelocity = 2.2
+        impactHaptic.impactOccurred(intensity: 0.5)
+        startDisplayLinkIfNeeded()
+    }
+
+    @objc private func dimTapped() { closeDock(cancelled: false) }
+
+    @objc private func itemTapped(_ gesture: UITapGestureRecognizer) {
+        guard let view = gesture.view as? ItemView else { return }
+        activate(view)
+    }
+
+    // MARK: - Actions
+
+    private func nearestDistance() -> CGFloat {
+        guard let fingerY, let nearestIndex,
+              allTargets.indices.contains(nearestIndex) else { return .greatestFiniteMagnitude }
+        return abs(fingerY - allTargets[nearestIndex].centerY0)
+    }
+
+    private func updateNearest() {
+        guard let fingerY else { return }
+        var best: Int?
+        var bestDistance = CGFloat.greatestFiniteMagnitude
+        for (index, view) in allTargets.enumerated() {
+            let distance = abs(fingerY - view.centerY0)
+            if distance < bestDistance {
+                bestDistance = distance
+                best = index
+            }
+        }
+        if best != nearestIndex {
+            nearestIndex = best
+            // One tick per guest crossed, like the Mac Dock scrub.
+            selectionHaptic.selectionChanged()
+            selectionHaptic.prepare()
+        }
+    }
+
+    private func activate(_ view: ItemView) {
+        impactHaptic.impactOccurred(intensity: 0.8)
+        // Dock springs away while the switch crossfade runs; the
+        // action fires immediately so switching never waits on UI.
+        phase = .settling
+        progressTarget = 0
+        progressVelocity = -3
+        fingerY = nil
+        nearestIndex = nil
+        startDisplayLinkIfNeeded()
+        if view.isHome {
+            onReturnHome?()
+        } else if let containerID = view.containerID {
+            onSelectGuest?(containerID)
+        }
+    }
+
+    private func closeDock(cancelled: Bool) {
+        if cancelled { lightHaptic.impactOccurred(intensity: 0.5) }
+        phase = .settling
+        progressTarget = 0
+        progressVelocity = min(progressVelocity, -1.5)
+        fingerY = nil
+        nearestIndex = nil
+        startDisplayLinkIfNeeded()
+    }
+
+    /// Manager calls this when the guest is hidden/switched away so a
+    /// reopened guest never shows a stale half-open dock.
+    func resetCollapsed() {
+        phase = .collapsed
+        progress = 0
+        progressTarget = 0
+        progressVelocity = 0
+        fingerY = nil
+        nearestIndex = nil
+        for view in allTargets { view.scale = 1; view.targetScale = 1 }
+        layoutDock()
+    }
+}

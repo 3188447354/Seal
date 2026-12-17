@@ -19,7 +19,6 @@ void BoxUIKitFixesInit(void);
 @property(nonatomic) BOOL sceneReady;
 @property(nonatomic) BOOL sceneResourcesInvalidated;
 @property(nonatomic) UIView *contentView;
-@property(nonatomic) UIButton *homeButton;
 @property(nonatomic) _UIScenePresenter *presenter;
 @property(nonatomic) _UISceneHostingController *hostingController API_AVAILABLE(ios(17.0));
 @property(nonatomic) int resizeDebounceToken;
@@ -272,44 +271,29 @@ static void BoxAppendLogLine(NSString *path, NSString *entry) {
     return _sceneReady;
 }
 
-// Host-drawn home button overlaying the guest scene (LiveContainer
-// dock-home shape): drawn and handled by the Seal process, so return
-// works even when the guest is hung, its tweak hooks never loaded, or
-// every guest-side return channel is dropped by the sandbox. The
-// guest-internal home button remains as an auxiliary path.
+// Host overlay (side dock) above the guest scene: drawn and handled
+// by the Seal process, so switching/return work even when the guest
+// is hung, its tweak hooks never loaded, or every guest-side return
+// channel is dropped by the sandbox.
+- (void)setHostOverlayView:(UIView *)hostOverlayView {
+    if (_hostOverlayView == hostOverlayView) return;
+    [_hostOverlayView removeFromSuperview];
+    _hostOverlayView = hostOverlayView;
+    if (hostOverlayView) {
+        hostOverlayView.frame = self.view.bounds;
+        hostOverlayView.autoresizingMask =
+            UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        [self.view addSubview:hostOverlayView];
+    }
+}
+
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = UIColor.blackColor;
-    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
-    UIImage *house = [UIImage systemImageNamed:@"house.fill"];
-    [button setImage:house forState:UIControlStateNormal];
-    button.tintColor = UIColor.whiteColor;
-    button.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.45];
-    button.layer.cornerRadius = 24;
-    button.layer.borderWidth = 0.5;
-    button.layer.borderColor =
-        [UIColor.whiteColor colorWithAlphaComponent:0.35].CGColor;
-    button.accessibilityLabel = @"返回 Seal";
-    button.accessibilityIdentifier = @"box-host-home-button";
-    [button addTarget:self action:@selector(homeButtonTapped)
-     forControlEvents:UIControlEventTouchUpInside];
-    button.translatesAutoresizingMaskIntoConstraints = NO;
-    [self.view addSubview:button];
-    [NSLayoutConstraint activateConstraints:@[
-        [button.widthAnchor constraintEqualToConstant:48],
-        [button.heightAnchor constraintEqualToConstant:48],
-        [button.leadingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor
-                                             constant:16],
-        [button.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor
-                                            constant:-16],
-    ]];
-    self.homeButton = button;
-}
-
-- (void)homeButtonTapped {
-    [BoxGuestSceneViewController boxLog:[NSString stringWithFormat:
-        @"host overlay home tapped container=%@", self.containerID]];
-    if (self.onReturnHome) self.onReturnHome();
+    if (self.hostOverlayView) {
+        self.hostOverlayView.frame = self.view.bounds;
+        [self.view addSubview:self.hostOverlayView];
+    }
 }
 
 - (void)failSceneSetup:(NSString *)reason {
@@ -475,7 +459,7 @@ static void BoxAppendLogLine(NSString *path, NSString *entry) {
     }
     self.contentView.frame = self.view.bounds;
     [self.view addSubview:self.contentView];
-    if (self.homeButton) [self.view bringSubviewToFront:self.homeButton];
+    if (self.hostOverlayView) [self.view bringSubviewToFront:self.hostOverlayView];
     self.contentView.layer.anchorPoint = CGPointMake(0, 0);
     self.contentView.layer.position = CGPointMake(0, 0);
     self.sceneReady = YES;
@@ -553,7 +537,7 @@ static void BoxAppendLogLine(NSString *path, NSString *entry) {
 
 - (void)viewWillLayoutSubviews {
     [super viewWillLayoutSubviews];
-    if (self.homeButton) [self.view bringSubviewToFront:self.homeButton];
+    if (self.hostOverlayView) [self.view bringSubviewToFront:self.hostOverlayView];
     if (!self.usesHostingControllerAPI && self.contentView) {
         // Legacy path: keep the container and presentation views glued
         // to the host bounds; nothing else sizes them.
