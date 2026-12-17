@@ -14,7 +14,9 @@
 
 #import <objc/message.h>
 #import <dlfcn.h>
-#import <xpc/xpc.h>
+// iPhoneOS SDK 不带 xpc/xpc.h（只有 macOS SDK 有），手写最小声明。
+typedef void *xpc_object_t;
+xpc_object_t xpc_string_create(const char *);
 #import <sys/stat.h>
 #import <fcntl.h>
 #import <unistd.h>
