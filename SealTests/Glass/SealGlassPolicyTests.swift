@@ -161,6 +161,14 @@ struct SealGlassPolicyTests {
     }
 
     @Test
+    func diagnosticClassificationUsesFirstLineOnly() {
+        // 首行是分类词，后面是诊断日志正文；正文里的词不能抢分类。
+        #expect(category("qq-write-failed: changed=0\ncarrier ready, target-running no") == .unknown)
+        #expect(category("container-not-found: no container\nqq-account-not-found in log body") == .containerNotFound)
+        #expect(category("hotd0g-backoff: backing off") == .channelUnavailable)
+    }
+
+    @Test
     func failureCodesAreStableAndUnique() {
         let categories: [SealGlassFailureCategory] = [
             .channelUnavailable, .unsupportedSigningForm, .carrierNotSet,
@@ -184,6 +192,9 @@ struct SealGlassPolicyTests {
         let carrier = SealGlassPolicy.failure(category: .carrierNotSet, target: target, enabling: true)
         #expect(carrier.code == "SEAL-GLASS-003")
         #expect(carrier.reason.contains("载体文件夹"))
+        // 载体自动从 iCloud 云盘获取，没有选文件夹界面，文案不许误导。
+        #expect(carrier.reason.contains("iCloud 云盘"))
+        #expect(carrier.reason.contains("选择一个文件夹") == false)
         let running = SealGlassPolicy.failure(category: .targetRunning, target: target, enabling: false)
         #expect(running.title == "无法关闭液态玻璃")
         #expect(running.reason.contains("完全退出"))

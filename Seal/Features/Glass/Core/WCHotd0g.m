@@ -305,7 +305,10 @@ static void WCHDropConnection(NSString *_Nullable reason) {
 
 static BOOL WCHConnect(void) {
     if (WCHConnectionState == 1 && WCHProxy) return YES;
-    if (WCHConnectionState == 2) return NO;
+    // 状态 2（上次创建连接失败）不粘死：守护进程冷启动等瞬时失败
+    // 不能让通道在进程生命周期内永久不可用，下一次调用重新创建，
+    // 频率由 grant 退避控制。
+    if (WCHConnectionState == 2) WCHConnectionState = 0;
 
     static dispatch_once_t loadOnce;
     dispatch_once(&loadOnce, ^{
@@ -505,7 +508,10 @@ static NSData *_Nullable WCHBookmarkFor(NSString *path, NSString *_Nullable *_Nu
 /// 拿不到真实 provider 书签 / identifier 是载体缺失（carrier）。
 static BOOL WCHLoadCarrier(void) {
     if (WCHCarrierState == 1 && WCHCarrier) return YES;
-    if (WCHCarrierState == 2) return NO;
+    // 载体失败不粘死：iCloud 未就绪/守护进程冷启动都是瞬时状态，
+    // 列表刷新时失败一次不能让之后每次开关都报载体缺失直到杀进程。
+    // 失败原因保留在 WCHCarrierFailure 供诊断，下一次 grant 重新尝试，
+    // 频率由 grant 退避控制（用户主动开关会清退避）。
     WCHCarrierState = 2;
 
     NSString *root = @"/private/var/mobile/Library/Mobile Documents";
@@ -516,6 +522,7 @@ static BOOL WCHLoadCarrier(void) {
     if (!bootstrap.length) {
         WCHCarrierFailure = [NSString stringWithFormat:@"carrier: bootstrap bookmark failed (%@)", failure ?: @"?"];
         WCHLog(@"%@", WCHCarrierFailure);
+        WCHCarrierState = 0;
         return NO;
     }
     NSData *scope = nil;
@@ -524,12 +531,14 @@ static BOOL WCHLoadCarrier(void) {
         WCHCarrierFailure = [NSString stringWithFormat:@"hotd0g-unavailable: bootstrap resolve failed (%@)",
                              failure ?: @"no scope"];
         WCHLog(@"%@", WCHCarrierFailure);
+        WCHCarrierState = 0;
         return NO;
     }
     int64_t handle = WCHConsumeToken(scope);
     if (handle < 0) {
         WCHCarrierFailure = @"hotd0g-unavailable: bootstrap scope would not consume";
         WCHLog(@"%@", WCHCarrierFailure);
+        WCHCarrierState = 0;
         return NO;
     }
     WCHLog(@"bootstrap ok (%@, handle=%lld)", url, (long long)handle);
@@ -538,12 +547,14 @@ static BOOL WCHLoadCarrier(void) {
     if (!bookmark.length) {
         WCHCarrierFailure = [NSString stringWithFormat:@"carrier: iCloud Drive bookmark failed (%@)", failure ?: @"?"];
         WCHLog(@"%@", WCHCarrierFailure);
+        WCHCarrierState = 0;
         return NO;
     }
     NSData *record = WCHRecordFor(bookmark, 0x2070);
     if (!record.length) {
         WCHCarrierFailure = @"carrier: iCloud Drive bookmark has no FileProvider identifier";
         WCHLog(@"%@", WCHCarrierFailure);
+        WCHCarrierState = 0;
         return NO;
     }
     NSString *identifier = [[NSString alloc] initWithData:record encoding:NSUTF8StringEncoding];
@@ -552,6 +563,7 @@ static BOOL WCHLoadCarrier(void) {
         WCHCarrierFailure = [NSString stringWithFormat:@"carrier: unexpected provider identifier (%@)",
                              identifier ?: @"(unreadable)"];
         WCHLog(@"%@", WCHCarrierFailure);
+        WCHCarrierState = 0;
         return NO;
     }
     WCHCarrier = @{@"bookmark": bookmark, @"blob": parts[1]};
@@ -649,7 +661,7 @@ int64_t WCHotd0gGrant(NSString *path, NSString *_Nullable *_Nullable method) {
     NSDate *began = [NSDate date];
     int64_t result;
     if (WCHNextRetry && [WCHNextRetry timeIntervalSinceNow] > 0) {
-        if (method) *method = @"hotd0g-unavailable: backing off after an earlier failure";
+        if (method) *method = @"hotd0g-backoff: backing off after an earlier failure";
         result = -15;
     } else {
         result = WCHotd0gGrantLocked(path, method);
@@ -677,6 +689,12 @@ void WCHotd0gRelease(int64_t handle) {
     if (release) release(handle);
 }
 
+void WCHotd0gClearBackoff(void) {
+    [WCHLock() lock];
+    WCHNextRetry = nil;
+    [WCHLock() unlock];
+}
+
 void WCHotd0gReset(void) {
     [WCHLock() lock];
     if (WCHConnection) [WCHConnection invalidate];
@@ -702,7 +720,9 @@ NSString *WCHotd0gDiagnostics(void) {
         (WCHNextRetry && [WCHNextRetry timeIntervalSinceNow] > 0) ? @" (backing off)" : @""];
     [out appendFormat:@"carrier: %@\n",
         WCHCarrierState == 1 ? @"ready (real provider blob)"
-                             : (WCHCarrierState == 2 ? (WCHCarrierFailure ?: @"failed") : @"not tried")];
+                             : (WCHCarrierFailure.length
+                                    ? [NSString stringWithFormat:@"last attempt failed, will retry (%@)", WCHCarrierFailure]
+                                    : @"not tried")];
     [out appendString:@"reach: /private/var/mobile/Containers\n"];
     [WCHLock() unlock];
     return out;

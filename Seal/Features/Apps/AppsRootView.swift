@@ -52,6 +52,7 @@ struct AppsRootView: View {
     @State private var pendingGlassToggle: PendingGlassToggle?
     @State private var isGlassOperationInFlight = false
     @State private var isGlassRefreshInFlight = false
+    @State private var glassSuccessMessage: String?
     @Binding var isSelectingPendingApps: Bool
     @Binding var opensPendingApps: Bool
     @Binding var signingWidgetAppID: String?
@@ -557,6 +558,14 @@ struct AppsRootView: View {
         }
         .alert(item: rootAlertFailure) { failure in
             standardAlert(failure)
+        }
+        .alert("液态玻璃", isPresented: Binding(
+            get: { glassSuccessMessage != nil },
+            set: { if !$0 { glassSuccessMessage = nil } }
+        )) {
+            Button("知道了", role: .cancel) { glassSuccessMessage = nil }
+        } message: {
+            Text(glassSuccessMessage ?? "")
         }
     }
 
@@ -1655,7 +1664,10 @@ struct AppsRootView: View {
         case .none: stateLine = "未能确认\(name)当前的液态玻璃状态。"
         }
         let action = pending.currentlyEnabled == true ? "关闭" : "开启"
-        return "\(stateLine)\n\(action)前请完全退出\(name)（上滑关闭，不要只切到后台）。写入前会备份原设置，关闭即写回关闭状态，可反复开关。"
+        let requirement = pending.currentlyEnabled == true
+            ? ""
+            : "\n开启需要 \(name) \(pending.target.kind.minimumAppVersion) 或更高版本、iOS \(SealGlassPolicy.minimumSystemMajorVersion) 或更高版本。"
+        return "\(stateLine)\(requirement)\n\(action)前请完全退出\(name)（上滑关闭，不要只切到后台）。写入前会备份原设置，关闭即写回关闭状态，可反复开关。"
     }
 
     /// 长按菜单点选后先 inspect 报真实状态，再弹确认框；
@@ -1690,6 +1702,9 @@ struct AppsRootView: View {
             switch await SealGlassService.setEnabled(enabling, target: pending.target, logStore: viewModel.glassLogStore) {
             case .success:
                 glassEnabledByBundleIdentifier[pending.target.bundleIdentifier] = enabling
+                glassSuccessMessage = enabling
+                    ? "\(pending.target.displayName)液态玻璃已开启，重新打开\(pending.target.displayName)即可看到效果。"
+                    : "\(pending.target.displayName)液态玻璃已关闭并还原原设置，重新打开\(pending.target.displayName)生效。"
             case .failure(let failure):
                 viewModel.alertFailure = failure
             }
@@ -1709,7 +1724,12 @@ struct AppsRootView: View {
         )
         let targets = viewModel.installedApps.compactMap { SealGlassPolicy.target(forRecord: $0) }
             + glassAppStoreTargets
-        guard targets.isEmpty == false, isGlassRefreshInFlight == false else { return }
+        // 系统低于 iOS 27 时不做后台状态刷新：通道大概率不可用，
+        // 每次进列表都 grant 只会攒失败日志；用户长按时 inspect 仍可查，
+        // 关闭也仍可走（服务层只拦开启）。
+        guard ProcessInfo.processInfo.operatingSystemVersion.majorVersion
+                >= SealGlassPolicy.minimumSystemMajorVersion,
+              targets.isEmpty == false, isGlassRefreshInFlight == false else { return }
         isGlassRefreshInFlight = true
         Task { @MainActor in
             defer { isGlassRefreshInFlight = false }

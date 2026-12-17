@@ -20,6 +20,11 @@
 @property(nonatomic) NSString *containerID;
 @property(nonatomic) int pid;
 @property(nonatomic, weak) id<BoxGuestSceneViewControllerDelegate> delegate;
+/// Host-drawn home button tap (overlay above the guest scene, drawn by
+/// the Seal process like LiveContainer's dock home): the manager hides
+/// the guest scene; neither process exits. This is the guaranteed
+/// return path — the guest-internal home button is auxiliary.
+@property(nonatomic, copy) void (^onReturnHome)(void);
 @property(nonatomic, readonly) BOOL isAppRunning;
 /// YES once the hosting plumbing (presenter/hosting controller + scene +
 /// content view) exists. The manager waits for this instead of sleeping a
@@ -28,8 +33,12 @@
 /// Raw pid liveness, ignoring extension-state flags. Used to wait for
 /// actual process death before a classic-mode fallback.
 @property(nonatomic, readonly) BOOL isProcessAlive;
+/// rootPath is the Box root this launch runs from: the App Group root
+/// normally, or the escape staging root inside the extension container
+/// when no group is usable by both processes.
 - (instancetype)initWithAppID:(NSString *)appID
                   containerID:(NSString *)containerID
+                     rootPath:(NSString *)rootPath
                      delegate:(id<BoxGuestSceneViewControllerDelegate>)delegate;
 /// Idempotent. Safe before the extension request has handed back a pid:
 /// the request is cancelled/killed as soon as it materializes.

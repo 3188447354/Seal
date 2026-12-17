@@ -82,7 +82,7 @@ struct BoxLibraryHomeView: View {
                     Task {
                         defer { containerWork = false }
                         do {
-                            try await library.deleteApp(app.id)
+                            try await library.deleteApp(app.id, runningContainerIDs: runningContainerIDs)
                             records.removeAll { $0.id == app.id }
                             damagedAppIDs.removeAll { $0 == app.id }
                             containerSnapshots[app.id] = nil
@@ -125,6 +125,26 @@ struct BoxLibraryHomeView: View {
                 }
             }
         )
+        .safeAreaInset(edge: .top, spacing: 0) {
+            // Storage-mode honesty: when no App Group is usable by
+            // host+extension, multitask runs via escape staging and
+            // the user sees that (and any escape failure) here, not
+            // as a silent classic-mode surprise.
+            if let notice = multitask.storageNotice
+                ?? (BoxStorage.isUsingAppGroup
+                    && BoxStorage.extensionGroupMatch() != .mismatches
+                    ? nil
+                    : "App Group 不可用：多任务将用逃逸通道把客应用拷入扩展容器运行，返回 Seal 不退出；逃逸失败时才会经典模式。") {
+                Text(notice)
+                    .font(.footnote)
+                    .foregroundStyle(.primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(.yellow.opacity(0.25))
+                    .accessibilityIdentifier("box-storage-notice")
+            }
+        }
         .allowsHitTesting(!busy)
         .background {
             SealLocalFilePicker(
@@ -363,7 +383,7 @@ struct BoxLibraryHomeView: View {
         for (index, url) in urls.enumerated() {
             progress = "正在导入 \(index + 1)/\(urls.count)"
             do {
-                let record = try await library.importIPA(url)
+                let record = try await library.importIPA(url, runningContainerIDs: runningContainerIDs)
                 // An upgrade returns the existing app's ID: replace the
                 // row instead of duplicating it.
                 records.removeAll { $0.id == record.id }

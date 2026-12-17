@@ -116,7 +116,7 @@ final class BoxAuditFixDTests: XCTestCase {
         XCTAssertEqual(listing.damagedAppIDs, [damaged.id])
 
         // The damaged entry can be deleted; the healthy one is untouched.
-        try await library.deleteApp(damaged.id)
+        try await library.deleteApp(damaged.id, runningContainerIDs: [])
         let after = try await library.listing()
         XCTAssertEqual(after.apps.map(\.id), [healthy.id])
         XCTAssertTrue(after.damagedAppIDs.isEmpty)

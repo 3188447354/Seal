@@ -25,6 +25,37 @@
 #include <sys/file.h>
 #include <unistd.h>
 
+// Multi-level private-class resolution (exact -> module-prefixed ->
+// class-list suffix scan), each level verified by a marker method.
+// Local copy: this dylib cannot link the host's BoxResolvePrivateClass.
+static Class BoxResolveClass(NSString *name, SEL marker) {
+    BOOL (^verifies)(Class) = ^BOOL(Class cls) {
+        return cls && (!marker || [cls respondsToSelector:marker] ||
+                       [cls instancesRespondToSelector:marker]);
+    };
+    Class exact = objc_lookUpClass(name.UTF8String);
+    if (verifies(exact)) return exact;
+    for (NSString *prefix in @[@"_", @"FB", @"RBS", @"BS", @"LS", @"_LS"]) {
+        Class candidate = objc_lookUpClass(
+            [prefix stringByAppendingString:name].UTF8String);
+        if (verifies(candidate)) return candidate;
+    }
+    if (marker) {
+        unsigned int count = 0;
+        Class *classes = objc_copyClassList(&count);
+        Class found = Nil;
+        for (unsigned int i = 0; i < count && !found; i++) {
+            if ([NSStringFromClass(classes[i]) hasSuffix:name] &&
+                verifies(classes[i])) {
+                found = classes[i];
+            }
+        }
+        free(classes);
+        return found;
+    }
+    return Nil;
+}
+
 static NSString *BoxEnvString(const char *name) {
     const char *value = getenv(name);
     if (!value || !value[0]) return nil;
@@ -315,10 +346,10 @@ void BoxRelaunchHostWithURL(NSURL *url) {
         [NSUserDefaults.standardUserDefaults synchronize];
     }
     NSString *hostBundleId = BoxHostBundleIdentifier();
-    LSApplicationWorkspace *workspace = [BoxPrivClass(LSApplicationWorkspace) defaultWorkspace];
+    LSApplicationWorkspace *workspace = [BoxResolveClass(@"LSApplicationWorkspace", @selector(defaultWorkspace)) defaultWorkspace];
     if (hostBundleId.length > 0 && workspace &&
         [workspace respondsToSelector:@selector(openApplicationWithBundleIdentifier:configuration:completionHandler:)]) {
-        _LSOpenConfiguration *configuration = [BoxPrivClass(_LSOpenConfiguration) new];
+        _LSOpenConfiguration *configuration = [BoxResolveClass(@"LSOpenConfiguration", @selector(setFrontBoardOptions:)) new];
         // FBSOpenApplicationOptionKeyPayloadURL is a data symbol in the
         // private FrontBoardServices framework, which may not be loaded
         // in the guest process; resolve it dynamically instead of
@@ -425,6 +456,9 @@ void BoxReturnToHostUI(void) {
                 encoding:NSUTF8StringEncoding error:nil];
             BoxTweakLog([NSString stringWithFormat:
                 @"return flag write ok=%d", wrote]);
+        } else {
+            BoxTweakLog(@"return flag skipped: root/container missing; "
+                        @"notification+URL channels only, host overlay home is the guarantee");
         }
         // Channel 2: Darwin notification (kept; harmless if dropped).
         CFNotificationCenterPostNotification(
@@ -436,19 +470,24 @@ void BoxReturnToHostUI(void) {
         // alive for re-entry; the host hides its scene on receipt.
         NSString *hostBundleId = BoxHostBundleIdentifier();
         LSApplicationWorkspace *workspace =
-            [BoxPrivClass(LSApplicationWorkspace) defaultWorkspace];
+            [BoxResolveClass(@"LSApplicationWorkspace", @selector(defaultWorkspace)) defaultWorkspace];
         if (hostBundleId.length > 0 && workspace &&
             [workspace respondsToSelector:
                 @selector(openApplicationWithBundleIdentifier:configuration:completionHandler:)]) {
             _LSOpenConfiguration *configuration =
-                [BoxPrivClass(_LSOpenConfiguration) new];
+                [BoxResolveClass(@"LSOpenConfiguration", @selector(setFrontBoardOptions:)) new];
             NSString *payloadKey = nil;
             NSString *const *payloadKeyPtr = (NSString *const *)
                 dlsym(RTLD_DEFAULT, "FBSOpenApplicationOptionKeyPayloadURL");
             if (payloadKeyPtr) payloadKey = *payloadKeyPtr;
-            if (payloadKey && containerID && containerID[0]) {
-                NSURL *url = [NSURL URLWithString:[NSString stringWithFormat:
-                    @"seal://box-launch?app-id=ui&container-id=%s", containerID]];
+            if (payloadKey) {
+                // Always carry app-id=ui, even without a container ID:
+                // opening the host with no payload just foregrounds
+                // Seal with the guest scene still presented on top.
+                NSURL *url = [NSURL URLWithString:containerID && containerID[0]
+                    ? [NSString stringWithFormat:
+                        @"seal://box-launch?app-id=ui&container-id=%s", containerID]
+                    : @"seal://box-launch?app-id=ui"];
                 configuration.frontBoardOptions = @{payloadKey: url};
             }
             [workspace openApplicationWithBundleIdentifier:hostBundleId

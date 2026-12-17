@@ -21,16 +21,14 @@ enum SealGlassService {
         systemMajorVersion: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
         logStore: SealLogStore? = nil
     ) async -> Result<Bool?, ImportFailure> {
-        if let failure = versionGateFailure(target: target, enabling: true, systemMajorVersion: systemMajorVersion) {
-            await log(logStore, action: "inspect", target: target, enabling: true,
-                      ok: false, detail: "version gate: \(failure.code) \(failure.reason)")
-            return .failure(failure)
-        }
+        // inspect 只读、不设版本门槛：应用/系统降级后液态玻璃若还开着，
+        // 用户必须能查到状态并关掉；门槛只拦「开启」那一步。
+        _ = systemMajorVersion
         let outcome = await runCore { performInspect(target: target) }
         guard outcome.ok else {
             let failure = failure(from: outcome, target: target, enabling: true)
             await log(logStore, action: "inspect", target: target, enabling: true,
-                      ok: false, detail: "\(failure.code) \(outcome.message)\n\(outcome.diagnostic)")
+                      ok: false, detail: "\(failure.code) \(outcome.message)\n\(outcome.diagnostic)\n\(SealGlassCore.diagnostics())")
             return .failure(failure)
         }
         return .success(outcome.enabled)
@@ -43,7 +41,27 @@ enum SealGlassService {
         systemMajorVersion: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
         logStore: SealLogStore? = nil
     ) async -> Result<Void, ImportFailure> {
-        if let failure = versionGateFailure(target: target, enabling: enabled, systemMajorVersion: systemMajorVersion) {
+        // 关闭永远放行（还原原设置不依赖版本）；开启才查门槛。
+        // App Store 版记录里没版本，先向核心层问设备上实际安装的版本，
+        // 问不到才按未知放行，不假装判过。
+        var effectiveTarget = target
+        if enabled, target.version == nil {
+            let bundleIdentifier = target.bundleIdentifier
+            let installedVersion = await Task.detached(priority: .userInitiated) {
+                SealGlassCore.appVersion(forBundleID: bundleIdentifier)
+            }.value
+            if let installedVersion, installedVersion.isEmpty == false {
+                effectiveTarget = SealGlassTarget(
+                    kind: target.kind,
+                    bundleIdentifier: target.bundleIdentifier,
+                    displayName: target.displayName,
+                    version: installedVersion,
+                    source: target.source
+                )
+            }
+        }
+        if enabled,
+           let failure = versionGateFailure(target: effectiveTarget, enabling: enabled, systemMajorVersion: systemMajorVersion) {
             await log(logStore, action: "setEnabled", target: target, enabling: enabled,
                       ok: false, detail: "version gate: \(failure.code) \(failure.reason)")
             return .failure(failure)
@@ -57,7 +75,7 @@ enum SealGlassService {
         guard outcome.ok else {
             let failure = failure(from: outcome, target: target, enabling: enabled)
             await log(logStore, action: "setEnabled", target: target, enabling: enabled,
-                      ok: false, detail: "\(failure.code) \(outcome.message)\n\(outcome.diagnostic)")
+                      ok: false, detail: "\(failure.code) \(outcome.message)\n\(outcome.diagnostic)\n\(SealGlassCore.diagnostics())")
             return .failure(failure)
         }
         await log(logStore, action: "setEnabled", target: target, enabling: enabled,
@@ -82,7 +100,20 @@ enum SealGlassService {
         try? await logStore.append(
             category: .system,
             level: ok ? .info : .error,
-            message: "\(headline)\n\(detail)"
+            message: "\(headline)\n\(maskingAccountIdentifiers(detail))"
+        )
+    }
+
+    /// 诊断进主日志前的最后一道打码：QQ 偏好键名里嵌着完整账号，
+    /// 核心层已打码，这里再兜一层，任何路径漏出完整 QQ 号都进不了日志。
+    private static func maskingAccountIdentifiers(_ text: String) -> String {
+        guard let regex = try? NSRegularExpression(
+            pattern: #"(qq_liquid_glass_enabled_)\d{5,15}"#
+        ) else { return text }
+        return regex.stringByReplacingMatches(
+            in: text,
+            range: NSRange(text.startIndex..., in: text),
+            withTemplate: "$1***"
         )
     }
 
@@ -141,11 +172,8 @@ enum SealGlassService {
     private static func performInspect(target: SealGlassTarget) -> CoreOutcome {
         switch target.kind {
         case .weChat:
-            switch weChatContainerPath(target: target) {
-            case .success(let containerPath):
-                return snapshot(SealGlassCore.inspectWeChatContainer(containerPath))
-            case .failure(let outcome):
-                return outcome
+            return performWeChat(target: target) {
+                snapshot(SealGlassCore.inspectWeChatContainer($0))
             }
         case .qq:
             return snapshot(SealGlassCore.inspectQQBundleID(target.bundleIdentifier))
@@ -155,18 +183,33 @@ enum SealGlassService {
     private static func performSetEnabled(_ enabled: Bool, target: SealGlassTarget) -> CoreOutcome {
         switch target.kind {
         case .weChat:
-            switch weChatContainerPath(target: target) {
-            case .success(let containerPath):
-                return snapshot(
-                    SealGlassCore.setWeChatGlassEnabled(enabled, containerPath: containerPath)
-                )
-            case .failure(let outcome):
-                return outcome
+            return performWeChat(target: target) {
+                snapshot(SealGlassCore.setWeChatGlassEnabled(enabled, containerPath: $0))
             }
         case .qq:
             return snapshot(
                 SealGlassCore.setQQGlassEnabled(enabled, bundleID: target.bundleIdentifier)
             )
+        }
+    }
+
+    /// 微信容器 UUID 变化（重装/重签）后旧路径 grant 必失败：失败时
+    /// 重新枚举/定位一次，路径变了就用新路径重试一次，路径没变不重试
+    /// （避免把真实失败拖成两次耗时操作）。QQ 侧在核心层做同样的事。
+    private static func performWeChat(
+        target: SealGlassTarget,
+        _ work: (String) -> CoreOutcome
+    ) -> CoreOutcome {
+        switch weChatContainerPath(target: target) {
+        case .failure(let outcome):
+            return outcome
+        case .success(let containerPath):
+            let first = work(containerPath)
+            guard first.ok == false,
+                  case .success(let relocated) = weChatContainerPath(target: target),
+                  relocated != containerPath
+            else { return first }
+            return work(relocated)
         }
     }
 

@@ -209,13 +209,16 @@ static NSDictionary<NSString *, NSURL *> *QQStorageMap(NSString *container) {
     return map;
 }
 
-static NSMutableDictionary *QQLoadMutablePlist(NSData *_Nullable data, NSPropertyListFormat *fmt) {
+/// 解析偏好文件。文件不存在/为空返回空字典（可新建）；文件存在但
+/// 解析不了返回 nil——调用方必须中止，绝不能拿空字典写回，
+/// 那会把 QQ 的全部偏好清掉只剩玻璃键。
+static NSMutableDictionary *_Nullable QQLoadMutablePlist(NSData *_Nullable data, NSPropertyListFormat *fmt) {
     *fmt = NSPropertyListBinaryFormat_v1_0;
     if (!data.length) return [NSMutableDictionary dictionary];
     id obj = [NSPropertyListSerialization propertyListWithData:data
                                                        options:NSPropertyListMutableContainersAndLeaves
                                                         format:fmt error:nil];
-    return [obj isKindOfClass:NSDictionary.class] ? [obj mutableCopy] : [NSMutableDictionary dictionary];
+    return [obj isKindOfClass:NSDictionary.class] ? [obj mutableCopy] : nil;
 }
 
 /// 日志里账号只露首尾各两位（诊断会进主日志，不写完整 QQ 号）。
@@ -261,22 +264,35 @@ static NSArray<NSString *> *QQDiscoverAccounts(NSDictionary *prefs,
     return accounts;
 }
 
+/// grant 之后核对容器归属：metadata 读得到且登记的不是这个 Bundle ID，
+/// 说明定位到了别人的/残留的容器，写进去会报成功而真 QQ 没变。
+/// 读不到 metadata 不判错（沙盒未放行时常见）。
+static BOOL QQContainerBelongsToBundleID(NSString *container, NSString *bundleID) {
+    NSString *owner = SGContainerMetadataIdentifier(container);
+    return !owner || [owner isEqualToString:bundleID];
+}
+
 /// 定位容器 + 申请扩展。成功返回容器路径并置 *outToken（调用方负责释放）；
 /// 失败返回 nil 并置 *outResult 为可直接返回的失败结果。
 static NSString *_Nullable QQOpenContainer(NSString *bundleID, int64_t *outToken,
                                            SealGlassResult *_Nullable *_Nullable outResult) {
     *outToken = -1;
     if (!SGIsWellFormedBundleID(bundleID)) {
-        if (outResult) *outResult = SGMakeResult(NO, @"QQ 标识无效",
-                                                 @"qq-account-not-found: malformed bundle ID", nil);
+        if (outResult) *outResult = SGMakeResult(NO, @"QQ 标识无效，无法定位 QQ 数据目录",
+                                                 @"qq-bundle-id-malformed", nil);
         return nil;
     }
     NSString *diag = nil;
     NSString *container = SGContainerPathForBundleID(bundleID, &diag);
     if (!container.length) {
-        NSString *keyword = diag.length ? diag : @"qq-account-not-found: container not found";
-        if (![keyword containsString:@"carrier"] && ![keyword containsString:@"hotd0g-unavailable"]) {
-            keyword = [NSString stringWithFormat:@"qq-account-not-found: %@", keyword];
+        // 容器没找到归 container-not-found（007），不要冒充账号缓存缺失（004）：
+        // 两者的用户动作完全不同（确认已安装打开过 vs 登录生成缓存）。
+        NSString *keyword = diag.length ? diag : @"container-not-found: no container";
+        if (![keyword containsString:@"carrier"] &&
+            ![keyword containsString:@"hotd0g-unavailable"] &&
+            ![keyword containsString:@"hotd0g-backoff"] &&
+            ![keyword containsString:@"container-not-found"]) {
+            keyword = [NSString stringWithFormat:@"container-not-found: %@", keyword];
         }
         if (outResult) *outResult = SGMakeResult(NO, @"未找到 QQ 数据目录，请确认已安装并启动过 QQ",
                                                  keyword, nil);
@@ -295,9 +311,16 @@ static NSString *_Nullable QQOpenContainer(NSString *bundleID, int64_t *outToken
         if (relocated.length && ![relocated isEqualToString:container]) {
             method = nil;
             token = WCGrantAccess(relocated, &method);
-            if (token >= 0) {
+            if (token >= 0 && QQContainerBelongsToBundleID(relocated, bundleID)) {
                 *outToken = token;
                 return relocated;
+            }
+            if (token >= 0) {
+                WCReleaseAccess(token);
+                SGInvalidateContainerCache(bundleID);
+                if (outResult) *outResult = SGMakeResult(NO, @"未找到 QQ 数据目录，请确认已安装并启动过 QQ",
+                    @"container-not-found: relocated container belongs to another app", nil);
+                return nil;
             }
             method = [NSString stringWithFormat:@"%@ (relocated container also failed: %@)",
                       firstMethod ?: @"grant failed", method ?: @"?"];
@@ -308,6 +331,24 @@ static NSString *_Nullable QQOpenContainer(NSString *bundleID, int64_t *outToken
         }
         if (outResult) *outResult = SGMakeResult(NO, @"无法访问 QQ 数据目录",
                                                  method ?: @"hotd0g-unavailable: grant failed", nil);
+        return nil;
+    }
+    if (!QQContainerBelongsToBundleID(container, bundleID)) {
+        WCReleaseAccess(token);
+        SGInvalidateContainerCache(bundleID);
+        NSString *retryDiag = nil;
+        NSString *relocated = SGContainerPathForBundleID(bundleID, &retryDiag);
+        if (relocated.length && ![relocated isEqualToString:container]) {
+            NSString *retryMethod = nil;
+            int64_t retryToken = WCGrantAccess(relocated, &retryMethod);
+            if (retryToken >= 0 && QQContainerBelongsToBundleID(relocated, bundleID)) {
+                *outToken = retryToken;
+                return relocated;
+            }
+            if (retryToken >= 0) WCReleaseAccess(retryToken);
+        }
+        if (outResult) *outResult = SGMakeResult(NO, @"未找到 QQ 数据目录，请确认已安装并启动过 QQ",
+            @"container-not-found: located container belongs to another app", nil);
         return nil;
     }
     *outToken = token;
@@ -413,8 +454,13 @@ static NSString *_Nullable QQOpenContainer(NSString *bundleID, int64_t *outToken
     if (!pd) [log appendFormat:@"preferences read: %@\n", SGLastFileError() ?: @"?"];
     NSPropertyListFormat fmt = NSPropertyListBinaryFormat_v1_0;
     NSMutableDictionary *newPrefs = QQLoadMutablePlist(pd, &fmt);
-    if (pd.length && !newPrefs.count)
-        [log appendString:@"preferences parse produced no keys (file kept as-is on rollback)\n"];
+    if (!newPrefs) {
+        [log appendString:@"preferences file exists but cannot be parsed, aborting without writing\n"];
+        WCReleaseAccess(token);
+        return SGMakeResult(NO, @"QQ 偏好文件无法解析，为避免清掉 QQ 的其他设置已中止写入",
+                            [NSString stringWithFormat:@"qq-preferences-unreadable: parse failed\n%@", log],
+                            nil);
+    }
     [log appendFormat:@"preferences keys: %lu, format: %ld\n",
      (unsigned long)newPrefs.count, (long)fmt];
     NSDictionary<NSString *, NSURL *> *storageMap = QQStorageMap(container);
@@ -536,7 +582,8 @@ static NSString *_Nullable QQOpenContainer(NSString *bundleID, int64_t *outToken
         // 1) 9.3.95 主开关：偏好键（先改内存字典，全部账号处理完统一落盘）
         if (prefNeedsChange) {
             newPrefs[pk] = targetPref;
-            [log appendFormat:@"account %@: preference %@ -> %@\n", masked, pk,
+            // 键名里嵌着完整账号，日志只记打码账号，不记键名原文。
+            [log appendFormat:@"account %@: preference key -> %@\n", masked,
              enabled ? @"on" : @"off"];
             [prefAffected addObject:uin];
             prefChanged++;
@@ -597,6 +644,10 @@ static NSString *_Nullable QQOpenContainer(NSString *bundleID, int64_t *outToken
     // 写回 QQ 偏好并回读校验；失败则回滚偏好文件与已写的 MMKV。
     BOOL prefsOK = YES;
     if (prefChanged) {
+        // QQ 还没生成过偏好目录时先建目录，否则临时文件落不了地。
+        [[NSFileManager defaultManager]
+            createDirectoryAtPath:prefsPath.stringByDeletingLastPathComponent
+      withIntermediateDirectories:YES attributes:nil error:nil];
         NSData *np = [NSPropertyListSerialization dataWithPropertyList:newPrefs format:fmt options:0 error:nil];
         if (!np.length || !SGWritePreserve(prefsPath, np)) {
             prefsOK = NO;

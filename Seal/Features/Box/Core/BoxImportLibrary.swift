@@ -324,7 +324,11 @@ actor BoxImportLibrary {
         }
     }
 
-    func importIPA(_ source: URL) async throws -> BoxImportedApp {
+    /// `runningContainerIDs` is required (no default) so every caller
+    /// must state which containers are live: an in-place upgrade deletes
+    /// the resident Guest and replaces Original.ipa, which must never
+    /// happen under a running guest (SEAL-BOX-522), whoever calls this.
+    func importIPA(_ source: URL, runningContainerIDs: Set<UUID>) async throws -> BoxImportedApp {
         let store: AppFileStore
         if let fileStore { store = fileStore } else { store = try AppFileStore.live() }
         let staged = try await store.stage(sourceURL: source)
@@ -358,6 +362,10 @@ actor BoxImportLibrary {
             let sameBundle = existing.first { $0.bundleIdentifier == parsed.bundleIdentifier }
             if let sameBundle,
                Self.isVersion(parsed.version, newerThan: sameBundle.version) {
+                if containerIDsOnDisk(appID: sameBundle.id)
+                    .contains(where: { runningContainerIDs.contains($0) }) {
+                    throw BoxImportError.guestRunning
+                }
                 // Upgrade in place: same app/container identity, container
                 // data retained, only the original package is replaced.
                 warnings.append("已升级到 v\(parsed.version)，原容器数据已保留。")
@@ -378,6 +386,7 @@ actor BoxImportLibrary {
                 stageCleaned = true
                 presentationCache[sameBundle.id] = nil
                 verifiedOriginals[sameBundle.id] = nil
+                BoxLog.write("import upgraded app=\(upgraded.id) version=\(upgraded.version)")
                 return upgraded
             }
             if sameBundle != nil {
@@ -411,6 +420,7 @@ actor BoxImportLibrary {
             }
             try files.moveItem(at: pending,
                                to: root.appendingPathComponent(record.id.uuidString, isDirectory: true))
+            BoxLog.write("import ok app=\(record.id) bundle=\(record.bundleIdentifier) version=\(record.version)")
             return record
         } catch {
             // Preserve the original failure: cleanup errors are logged,
@@ -537,6 +547,13 @@ actor BoxImportLibrary {
                 warnings.append("导入预检未找到主程序文件，启动时可能失败。")
                 return warnings
             }
+            // Preflight extracts the whole main executable to tmp; an
+            // oversized (or zip-bomb-inflated) entry must not fill the
+            // disk at import time. Launch-time inspection still runs.
+            guard executableEntry.uncompressedSize <= 2 * 1024 * 1024 * 1024 else {
+                warnings.append("导入预检跳过过大的主程序，启动时将再次检查。")
+                return warnings
+            }
             let temporary = FileManager.default.temporaryDirectory
                 .appendingPathComponent("box-preflight-" + UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: temporary) }
@@ -599,6 +616,7 @@ actor BoxImportLibrary {
         prepareInFlight.insert(appID)
         defer { prepareInFlight.remove(appID) }
         await report(.preparingGuest)
+        BoxLog.write("prepare guest start app=\(appID)")
         guard let record = try list().first(where: { $0.id == appID }) else {
             throw BoxImportError.damagedRecord
         }
@@ -652,6 +670,7 @@ actor BoxImportLibrary {
            guestIntegrityOK(guestDirectory: guestDirectory, prepared: storedPrepared,
                             host: host, hostBundleIdentifier: hostBundleIdentifier) {
             try ensureTweakLoaderLink(appDirectory: appDirectory)
+            BoxLog.write("prepare guest reuse ok app=\(appID) container=\(index.activeID)")
             return BoxLaunchTicket(appID: appID, containerID: index.activeID)
         }
         if storedPrepared != nil {
@@ -739,6 +758,7 @@ actor BoxImportLibrary {
             activeStagingPaths.remove(backup.path)
         }
         try ensureTweakLoaderLink(appDirectory: appDirectory)
+        BoxLog.write("prepare guest published app=\(appID) container=\(index.activeID) flags=\(flags)")
         return BoxLaunchTicket(appID: appID, containerID: index.activeID)
     }
 
@@ -813,22 +833,46 @@ actor BoxImportLibrary {
         verifiedOriginals[record.id] = (record.size, modified, hash)
     }
 
+    /// Container IDs present on disk for an app, from the Containers
+    /// directory names. Works even when the record/index is damaged
+    /// (the state where a running check matters most and load() fails).
+    private func containerIDsOnDisk(appID: UUID) -> Set<UUID> {
+        let containers = root.appendingPathComponent(appID.uuidString, isDirectory: true)
+            .appendingPathComponent("Containers", isDirectory: true)
+        let names = (try? files.contentsOfDirectory(atPath: containers.path)) ?? []
+        return Set(names.compactMap { UUID(uuidString: $0) })
+    }
+
     /// Delete an imported app with its containers and resident Guest.
-    /// Every container's keychain group is purged first; a group whose
-    /// items cannot be deleted is quarantined in the global registry so
-    /// no future container inherits this guest's login state.
-    func deleteApp(_ id: UUID) throws {
+    /// Every container's keychain group is purged once the app is out of
+    /// the catalog; a group whose items cannot be deleted is quarantined
+    /// in the global registry so no future container inherits this
+    /// guest's login state.
+    ///
+    /// `runningContainerIDs` is required (no default): the running check
+    /// lives here, not only in the UI, so no caller can delete a live
+    /// guest's directory and keychain group underneath it (SEAL-BOX-522).
+    func deleteApp(_ id: UUID, runningContainerIDs: Set<UUID>) throws {
         guard !prepareInFlight.contains(id) else { throw BoxBootstrapError.busy }
         try ensureRoot()
-        // Damaged entries are deletable too -- that is the recovery path
-        // for an isolated record. When the record still reads, purge its
-        // keychain groups first as above.
+        if containerIDsOnDisk(appID: id)
+            .contains(where: { runningContainerIDs.contains($0) }) {
+            throw BoxImportError.guestRunning
+        }
+        // Snapshot the entries to purge before the directory moves; the
+        // purge itself runs after the rename-out commits, so a failed
+        // delete never destroys the keychain login state of an app that
+        // is still in the catalog.
+        var entriesToPurge: [BoxContainerEntry] = []
+        var purgeStore: BoxContainerStore?
         if let record = try list().first(where: { $0.id == id }) {
             let store = containerStore(record)
             if let index = try? store.load() {
-                for entry in index.entries {
-                    store.purgeKeychainGroup(for: entry)
+                if index.entries.contains(where: { runningContainerIDs.contains($0.id) }) {
+                    throw BoxImportError.guestRunning
                 }
+                entriesToPurge = index.entries
+                purgeStore = store
             }
         }
         let directory = root.appendingPathComponent(id.uuidString, isDirectory: true)
@@ -841,15 +885,23 @@ actor BoxImportLibrary {
             throw BoxImportError.damagedRecord
         }
         // Two-phase: rename out of the catalog first (atomically
-        // invisible to listing), then remove; if removal fails the
-        // orphan sweep retries instead of leaving a half-deleted app
-        // in the list. Only ever on an explicit user delete.
+        // invisible to listing), then purge keychain groups, then
+        // remove; if removal fails the orphan sweep retries instead of
+        // leaving a half-deleted app in the list. Only ever on an
+        // explicit user delete. Damaged entries are deletable too --
+        // that is the recovery path for an isolated record.
         let trash = root.appendingPathComponent(
             ".deleted-" + id.uuidString + "-" + UUID().uuidString, isDirectory: true)
         try files.moveItem(at: directory, to: trash)
+        if let purgeStore {
+            for entry in entriesToPurge {
+                purgeStore.purgeKeychainGroup(for: entry)
+            }
+        }
         presentationCache[id] = nil
         verifiedOriginals[id] = nil
         knownRecords[id] = nil
+        BoxLog.write("delete app ok app=\(id) containers=\(entriesToPurge.count)")
         do {
             try files.removeItem(at: trash)
         } catch {

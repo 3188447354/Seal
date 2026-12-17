@@ -65,16 +65,44 @@ final class BoxGuestPipelineTests: XCTestCase {
         let library = BoxImportLibrary(root: root)
         let listed = try await library.list()
         XCTAssertEqual(listed.map(\.id), [record.id])
-        try await library.deleteApp(record.id)
+        try await library.deleteApp(record.id, runningContainerIDs: [])
         XCTAssertFalse(FileManager.default.fileExists(atPath: app.path))
         let afterDelete = try await library.list()
         XCTAssertTrue(afterDelete.isEmpty)
         // Deleting again is a damaged-record error, not a silent success.
         do {
-            try await library.deleteApp(record.id)
+            try await library.deleteApp(record.id, runningContainerIDs: [])
             XCTFail("Expected damaged record")
         } catch BoxImportError.damagedRecord {
             // Expected.
         }
+    }
+
+    func testDeleteAppRefusesRunningContainer() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let record = BoxImportedApp(id: UUID(), name: "Fixture", version: "1",
+                                    bundleIdentifier: "com.example.fixture", size: 4,
+                                    iconData: nil, sha256: "abc", createdAt: Date(),
+                                    containerID: UUID(), warnings: [])
+        let app = root.appendingPathComponent(record.id.uuidString)
+        let container = app.appendingPathComponent("Containers")
+            .appendingPathComponent(record.containerID.uuidString)
+        try FileManager.default.createDirectory(at: container, withIntermediateDirectories: true)
+        try Data([1, 2, 3, 4]).write(to: app.appendingPathComponent("Original.ipa"))
+        try JSONEncoder().encode(record).write(to: app.appendingPathComponent("Record.json"))
+
+        let library = BoxImportLibrary(root: root)
+        do {
+            try await library.deleteApp(record.id,
+                                        runningContainerIDs: [record.containerID])
+            XCTFail("Expected guestRunning")
+        } catch let error as BoxImportError {
+            XCTAssertEqual(error.code, "SEAL-BOX-522")
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: app.path))
+        // An unrelated running container does not block the delete.
+        try await library.deleteApp(record.id, runningContainerIDs: [UUID()])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: app.path))
     }
 }

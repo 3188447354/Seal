@@ -44,26 +44,34 @@ static NSString *SGClassifyDiagnostic(NSString *diagnostic) {
     if (!diagnostic.length) return @"hotd0g-unavailable: unknown failure";
     NSString *primary = nil;
     NSString *text = diagnostic;
-    if ([text containsString:@"target-running"]) {
+    // 只按第一行选主关键词：首行是分类词，后面是诊断日志正文，
+    // 正文里偶然出现的词（如日志里提到的 carrier）不能抢分类。
+    NSString *firstLine = [text componentsSeparatedByString:@"\n"].firstObject ?: text;
+    if ([firstLine containsString:@"target-running"]) {
         primary = @"target-running";
-    } else if ([text containsString:@"mmexpt-not-found"]) {
+    } else if ([firstLine containsString:@"mmexpt-not-found"]) {
         primary = @"mmexpt-not-found";
-    } else if ([text containsString:@"qq-account-not-found"]) {
+    } else if ([firstLine containsString:@"qq-account-not-found"]) {
         primary = @"qq-account-not-found";
-    } else if ([text containsString:@"carrier"]) {
+    } else if ([firstLine containsString:@"container-not-found"]) {
+        primary = @"container-not-found";
+    } else if ([firstLine containsString:@"carrier"]) {
         primary = @"carrier";
+    } else if ([firstLine containsString:@"hotd0g-backoff"]) {
+        primary = @"hotd0g-backoff";
     } else {
         NSString *signature = SGSignatureDiagnostic();
         if (signature) {
             primary = @"application-identifier";
             text = [NSString stringWithFormat:@"%@; %@", signature, text];
-        } else if ([text containsString:@"hotd0g-unavailable"]) {
+        } else if ([firstLine containsString:@"hotd0g-unavailable"]) {
             primary = @"hotd0g-unavailable";
         }
     }
     if (!primary) return text;
     NSDictionary<NSString *, NSString *> *neutral = @{
         @"target-running": @"target busy",
+        @"hotd0g-backoff": @"channel cooling down",
         @"hotd0g-unavailable": @"channel unavailable",
         @"application-identifier": @"signing identifier",
         @"mmexpt-not-found": @"experiment cache missing",
@@ -140,6 +148,18 @@ static BOOL SGSaveWeChatSnapshot(NSString *dir, NSString *container,
     return YES;
 }
 
+/// 快照文件存在且能解析出本键的条目。文件在但解析不了（写一半被杀等）
+/// 视为无效：开启时若当前是关的就重新快照，关闭时走无快照还原并清掉它，
+/// 不能让一份坏快照永久挡住之后每一次开关。
+static BOOL SGWeChatSnapshotIsUsable(NSString *statePath) {
+    NSData *sd = SGReadData(statePath);
+    if (!sd.length) return NO;
+    NSDictionary *snapshot = [NSPropertyListSerialization propertyListWithData:sd
+                                                                       options:0 format:NULL error:nil];
+    return [snapshot isKindOfClass:NSDictionary.class] &&
+           [snapshot[kWeChatGlassKey] isKindOfClass:NSDictionary.class];
+}
+
 /// 解锁并还原到快照状态；没有快照时把我们写入的键移除 / 写 0。
 /// 成功返回 YES 且缓存保持解锁（让微信恢复正常同步）。
 static BOOL SGRestoreWeChatDir(NSString *dir, NSString *container,
@@ -205,8 +225,20 @@ static BOOL SGRestoreWeChatDir(NSString *dir, NSString *container,
             if (result.log.length) [log appendString:result.log];
             ok = result.ok;
         }
+        // 无快照还原成功后清掉坏快照文件，下次开启重新建立原始快照。
+        if (ok) [NSFileManager.defaultManager removeItemAtPath:statePath error:nil];
     }
-    if (ok) WCSetCacheFilesLocked(dir, NO);
+    if (ok) {
+        WCSetCacheFilesLocked(dir, NO);
+    } else {
+        // 还原失败且键还开着：重新锁定保住现状，等用户重试关闭；
+        // 不锁的话微信一启动同步就可能把实验表写回，状态无声漂移。
+        WCLabKeyState *current = [WCLabExptEngine stateForKey:kWeChatGlassKey inDirectory:dir];
+        if (current.readable && current.exists && SGWeChatValueIsOn(current.value)) {
+            WCSetCacheFilesLocked(dir, YES);
+            [log appendString:@"restore failed, cache re-locked to preserve state for retry\n"];
+        }
+    }
     return ok;
 }
 
@@ -219,8 +251,8 @@ static NSArray<NSString *> *_Nullable SGOpenWeChatDirs(NSString *containerPath,
     *outToken = -1;
     NSString *container = SGNormalizedWeChatContainer(containerPath);
     if (!container) {
-        if (outResult) *outResult = SGMakeResult(NO, @"微信容器路径无效",
-            [NSString stringWithFormat:@"mmexpt-not-found: invalid container path (%@)",
+        if (outResult) *outResult = SGMakeResult(NO, @"找不到微信数据目录，请确认已安装并至少打开过一次微信",
+            [NSString stringWithFormat:@"container-not-found: invalid container path (%@)",
              containerPath ?: @"(nil)"], nil);
         return nil;
     }
@@ -228,6 +260,9 @@ static NSArray<NSString *> *_Nullable SGOpenWeChatDirs(NSString *containerPath,
     NSString *method = nil;
     int64_t token = WCGrantAccess(container, &method);
     if (token < 0) {
+        // 容器 UUID 已变时旧路径永远打不开：清掉指向它的定位缓存，
+        // 调用方重新定位后能拿到新容器，不被旧路径永久挡住。
+        SGInvalidateContainerCacheForPath(container);
         if (outResult) *outResult = SGMakeResult(NO, @"无法访问微信数据目录",
                                                  method ?: @"hotd0g-unavailable: grant failed", nil);
         return nil;
@@ -279,6 +314,10 @@ static NSArray<NSString *> *_Nullable SGOpenWeChatDirs(NSString *containerPath,
     return WCProcessIsRunning(processName);
 }
 
++ (nullable NSString *)appVersionForBundleID:(NSString *)bundleID {
+    return SGAppVersionForBundleID(bundleID);
+}
+
 + (SealGlassResult *)inspectWeChatContainer:(NSString *)containerPath {
     [SGCoreLock() lock];
     NSString *container = nil;
@@ -320,6 +359,7 @@ static NSArray<NSString *> *_Nullable SGOpenWeChatDirs(NSString *containerPath,
 }
 
 + (SealGlassResult *)setWeChatGlassEnabled:(BOOL)enabled containerPath:(NSString *)containerPath {
+    WCHotd0gClearBackoff();
     [SGCoreLock() lock];
     if (WCProcessIsRunning(@"WeChat")) {
         [SGCoreLock() unlock];
@@ -346,10 +386,22 @@ static NSArray<NSString *> *_Nullable SGOpenWeChatDirs(NSString *containerPath,
                                   withIntermediateDirectories:YES attributes:nil error:nil];
         NSString *statePath = [bdir stringByAppendingPathComponent:@"state.plist"];
         if (enabled) {
-            if (!SGFileExists(statePath) &&
-                !SGSaveWeChatSnapshot(dir, container, statePath, log)) {
-                failCount++;
-                continue;
+            // 快照只备一次、永不覆盖原始状态；但坏快照（解析不了）不算数：
+            // 当前是关的时候重新快照，当前已开则保留（关的时候走无快照
+            // 还原），绝不把「我们写开的状态」快照成原始状态。
+            BOOL snapshotUsable = SGWeChatSnapshotIsUsable(statePath);
+            if (!snapshotUsable) {
+                WCLabKeyState *current = [WCLabExptEngine stateForKey:kWeChatGlassKey inDirectory:dir];
+                BOOL currentlyOn = current.readable && current.exists &&
+                                   SGWeChatValueIsOn(current.value);
+                if (!currentlyOn &&
+                    !SGSaveWeChatSnapshot(dir, container, statePath, log)) {
+                    failCount++;
+                    continue;
+                }
+                if (currentlyOn && SGFileExists(statePath)) {
+                    [log appendString:@"snapshot unreadable while already on, keeping it for no-snapshot restore\n"];
+                }
             }
             BOOL wasLocked = WCCacheFilesLocked(dir);
             WCSetCacheFilesLocked(dir, NO);
@@ -406,6 +458,7 @@ static NSArray<NSString *> *_Nullable SGOpenWeChatDirs(NSString *containerPath,
 }
 
 + (SealGlassResult *)setQQGlassEnabled:(BOOL)enabled bundleID:(NSString *)bundleID {
+    WCHotd0gClearBackoff();
     [SGCoreLock() lock];
     if (WCProcessIsRunning(@"QQ")) {
         [SGCoreLock() unlock];
@@ -421,9 +474,13 @@ static NSArray<NSString *> *_Nullable SGOpenWeChatDirs(NSString *containerPath,
     [SGCoreLock() lock];
     NSMutableString *out = [NSMutableString string];
     [out appendFormat:@"bundle ID: %@\n", NSBundle.mainBundle.bundleIdentifier ?: @"?"];
-    [out appendFormat:@"application-identifier: %@\n", SGApplicationIdentifier() ?: @"(missing)"];
+    // 诊断会进主日志：签名标识只报形态，不写完整 Team ID。
+    NSString *appID = SGApplicationIdentifier();
+    [out appendFormat:@"application-identifier: %@\n",
+     !appID.length ? @"(missing)"
+                   : ([appID containsString:@"*"] ? @"(wildcard)" : @"(present)")];
     NSString *signature = SGSignatureDiagnostic();
-    [out appendFormat:@"signature form: %@\n", signature ?: @"ok"];
+    [out appendFormat:@"signature form: %@\n", signature ? @"unsupported" : @"ok"];
     [out appendString:@"hotd0g:\n"];
     [out appendString:WCHotd0gDiagnostics()];
     [out appendFormat:@"WeChat running: %@\n", WCProcessIsRunning(@"WeChat") ? @"yes" : @"no"];

@@ -3273,11 +3273,27 @@ actor SigningCoordinator {
             // BoxLiveProcess shares the group container (Box guest data
             // lives there; the extension cannot mmap guest code from the
             // host-private directory), so it receives the same shared
-            // group and ALTAppGroups rewrite as main+widget. The signer
-            // only writes groups the extension profile authorizes.
+            // group and ALTAppGroups rewrite as main+widget — but only
+            // when its own selected profile actually authorizes that
+            // group. Writing ALTAppGroups for a group the extension is
+            // not entitled to would make the runtime believe the group
+            // path works and black-screen the guest; leaving the
+            // declaration stripped lets the launch preflight route to
+            // escape staging instead.
             additionalWidgetGroups = [mainID: sharedWidgetGroups, widgetID: sharedWidgetGroups]
-            if let boxLiveProcessID {
-                additionalWidgetGroups[boxLiveProcessID] = sharedWidgetGroups
+            var boxGroupAuthorized = false
+            if let boxLiveProcessID, let boxBinding = profileBindings[boxLiveProcessID] {
+                boxGroupAuthorized = Self.authorizedAppGroupCount(
+                    requested: sharedWidgetGroups,
+                    profile: boxBinding,
+                    entitlementKey: appGroupsEntitlementKey
+                ) == sharedWidgetGroups.count
+                if boxGroupAuthorized {
+                    additionalWidgetGroups[boxLiveProcessID] = sharedWidgetGroups
+                } else {
+                    try? await logStore?.append(category: .signing, level: .warning,
+                        message: "证书签名：BoxLiveProcess 描述文件未授权共享 App Group，Box 多任务将走逃逸通道（客拷入扩展容器）。")
+                }
             }
             for target in targets where additionalWidgetGroups[target.bundleIdentifier] != nil {
                 let infoURL = target.bundleURL.appending(path: "Info.plist")
@@ -3286,6 +3302,20 @@ actor SigningCoordinator {
                 info["ALTAppGroups"] = Array(Set(oldGroups.filter { !SealWidgetSnapshot.isWidgetGroup($0) } + sharedWidgetGroups)).sorted()
                 try info.write(to: infoURL)
             }
+            if let boxLiveProcessID, !boxGroupAuthorized,
+               let boxTarget = targets.first(where: { $0.bundleIdentifier == boxLiveProcessID }) {
+                let infoURL = boxTarget.bundleURL.appending(path: "Info.plist")
+                if let info = NSMutableDictionary(contentsOf: infoURL) {
+                    let oldGroups = info["ALTAppGroups"] as? [String] ?? []
+                    info["ALTAppGroups"] = oldGroups.filter { !SealWidgetSnapshot.isWidgetGroup($0) }
+                    try info.write(to: infoURL)
+                }
+            }
+        } else if signsSealBundle, boxLiveProcessID != nil {
+            // No shared group at all (no widget, or profiles share
+            // none): Box multitask will use escape staging at launch.
+            try? await logStore?.append(category: .signing, level: .warning,
+                message: "证书签名：未取得 Seal 与扩展共同授权的 App Group，Box 多任务将走逃逸通道（客拷入扩展容器）。")
         }
         if signsSealBundle, let widgetID,
            let widget = targets.first(where: { $0.bundleIdentifier == widgetID }),

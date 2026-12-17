@@ -52,6 +52,16 @@ NSString *SGFileStateDescription(NSString *path);
 /// grant 打开失败时调用方清缓存重定位一次，不要让旧路径永久挡路）。
 void SGInvalidateContainerCache(NSString *bundleID);
 
+/// 丢弃所有指向该容器路径的缓存（微信按路径操作、不知道 Bundle ID 时用）。
+void SGInvalidateContainerCacheForPath(NSString *containerPath);
+
+/// 容器 metadata 里登记的 Bundle ID；读不到返回 nil（沙盒未放行时常见，
+/// nil 只表示没法核对，不表示容器不对）。
+NSString *_Nullable SGContainerMetadataIdentifier(NSString *containerPath);
+
+/// 设备上实际安装的该 Bundle ID 应用版本；问不到返回 nil。
+NSString *_Nullable SGAppVersionForBundleID(NSString *bundleID);
+
 /// 统一构造结果（message / diagnostic 为空时填空串）。
 SealGlassResult *SGMakeResult(BOOL ok, NSString *message,
                               NSString *_Nullable diagnostic,

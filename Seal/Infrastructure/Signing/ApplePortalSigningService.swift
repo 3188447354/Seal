@@ -2802,6 +2802,24 @@ actor ApplePortalSigningService {
         for (bundleID, groups) in recordedSealGroups where cachedEntitlementsByBundleID[bundleID] != nil {
             cachedEntitlementsByBundleID[bundleID]?[.appGroups] = groups
         }
+        // BoxLiveProcess may have no recorded groups (extension added
+        // after the installed build was signed): without this it would
+        // get a freshly mapped group while main/widget keep the
+        // recorded one, and host/extension would resolve different
+        // containers. Give it the recorded widget group verbatim; the
+        // mapping pass below keeps existing/suffixed names unchanged.
+        if let recordedWidgetGroups = recordedSealGroups[mappedMainBundleID]?
+            .filter(SealWidgetSnapshot.isWidgetGroup),
+           !recordedWidgetGroups.isEmpty,
+           let boxLiveProcess = applications.values.first(where: {
+               $0.fileURL.lastPathComponent == "BoxLiveProcess.appex"
+           }),
+           recordedSealGroups[boxLiveProcess.bundleIdentifier] == nil,
+           cachedEntitlementsByBundleID[boxLiveProcess.bundleIdentifier] != nil {
+            let existing = cachedEntitlementsByBundleID[boxLiveProcess.bundleIdentifier]?[.appGroups] as? [String] ?? []
+            cachedEntitlementsByBundleID[boxLiveProcess.bundleIdentifier]?[.appGroups] =
+                existing.filter { !SealWidgetSnapshot.isWidgetGroup($0) } + recordedWidgetGroups
+        }
         var existingGroupIdentifiers: [String] = []
         let hasAppGroupEntitlements = cachedEntitlementsByBundleID.values.contains { entitlements in
             (entitlements[.appGroups] as? [String])?.isEmpty == false
@@ -4293,7 +4311,14 @@ actor ApplePortalSigningService {
                 } else {
                     groups = []
                 }
-                guard groups.isEmpty == false else { continue }
+                // A BoxLiveProcess profile with no groups must still
+                // get its ALTAppGroups rewritten (to empty): leaving
+                // the declared base group in place would make the
+                // launch preflight believe the group path works.
+                // Other bundles keep the old skip behavior.
+                guard groups.isEmpty == false
+                    || material.bundleID.hasSuffix(".BoxLiveProcess")
+                else { continue }
 
                 let bundleURL: URL
                 if material.bundleID.caseInsensitiveCompare(mainBundleID) == .orderedSame {

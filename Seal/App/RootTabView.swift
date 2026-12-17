@@ -434,6 +434,18 @@ struct RootTabView: View {
                     BoxMultitaskManager.shared.handleReturnToHostRequest(
                         containerID: request.containerID)
                 }
+            } else if URLComponents(url: url, resolvingAgainstBaseURL: false)?
+                .queryItems?.contains(where: {
+                    $0.name == "app-id" && $0.value == "ui"
+                }) == true {
+                // Return intent with a malformed container ID: still
+                // hide the visible guest instead of leaving it on top
+                // of the Seal UI with no landing.
+                BoxLog.write("return url parse failed, hiding visible guest")
+                BoxMultitaskManager.shared.handleReturnToHostRequest(
+                    containerID: nil)
+            } else {
+                BoxLog.write("box-launch url parse failed, ignored")
             }
             Task { handleIncomingURL() }
         } else if Self.isRetiredRenewRequest(url) {

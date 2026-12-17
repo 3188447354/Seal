@@ -224,14 +224,19 @@ enum SealGlassPolicy {
         let text = diagnostic.lowercased()
         // 顺序即优先级：具体关键词先于宽泛的 carrier，
         // 避免 "carrier ... target-running" 之类复合诊断被宽泛词抢走。
-        if text.contains("target-running") { return .targetRunning }
-        if text.contains("hotd0g-unavailable") { return .channelUnavailable }
-        if text.contains("application-identifier") { return .unsupportedSigningForm }
-        if text.contains("mmexpt-not-found") || text.contains("qq-account-not-found") {
+        // 只看第一行：核心层 diagnostic 首行是分类关键词，后面跟的是
+        // 诊断日志正文，正文里偶然出现的词不能抢分类。
+        let firstLine = text.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? text
+        if firstLine.contains("target-running") { return .targetRunning }
+        if firstLine.contains("mmexpt-not-found") || firstLine.contains("qq-account-not-found") {
             return .experimentCacheNotFound
         }
-        if text.contains("carrier") { return .carrierNotSet }
-        if text.contains("container-not-found") { return .containerNotFound }
+        if firstLine.contains("container-not-found") { return .containerNotFound }
+        if firstLine.contains("carrier") { return .carrierNotSet }
+        if firstLine.contains("application-identifier") { return .unsupportedSigningForm }
+        if firstLine.contains("hotd0g-unavailable") || firstLine.contains("hotd0g-backoff") {
+            return .channelUnavailable
+        }
         return .unknown
     }
 
@@ -249,13 +254,15 @@ enum SealGlassPolicy {
         let recovery: String
         switch category {
         case .channelUnavailable:
-            reason = "当前系统上液态玻璃通道不可用，可能是系统已修复该入口，\(name)无法\(action)液态玻璃。"
+            reason = "液态玻璃通道暂时不可用，\(name)无法\(action)液态玻璃。请完全退出\(name)后稍等一会儿再重试；如果反复出现，可能是系统已修复该入口，需等 Seal 更新适配。"
             recovery = "知道了"
         case .unsupportedSigningForm:
-            reason = "Seal 当前的签名形态不支持这条通道（通配符签名），无法为\(name)\(action)液态玻璃。"
+            reason = "Seal 当前的签名形态不支持这条通道（签名标识缺失、通配或不匹配），无法为\(name)\(action)液态玻璃。请重新签名安装 Seal 后再重试。"
             recovery = "知道了"
         case .carrierNotSet:
-            reason = "还没有设置载体文件夹，Seal 无法把液态玻璃设置写进\(name)。请先选择一个文件夹（或 iCloud 云盘中的文件夹）作为载体，再重试。"
+            // 载体由核心层自动从 iCloud 云盘获取，没有选文件夹的界面；
+            // 文案只引导把 iCloud 云盘准备好，不许让用户去找不存在的入口。
+            reason = "液态玻璃需要 iCloud 云盘作为载体文件夹，当前拿不到，Seal 无法把设置写进\(name)。请确认已登录 iCloud 并开启 iCloud 云盘，打开「文件」App 确认云盘能正常打开，再重试。"
             recovery = "知道了"
         case .experimentCacheNotFound:
             reason = "在\(name)里找不到实验开关缓存，通常是还没有登录\(name)，或登录后还没生成缓存。请先打开\(name)登录并使用一会儿，完全退出后再重试。"
@@ -272,8 +279,8 @@ enum SealGlassPolicy {
         case .unknown:
             let trimmed = detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             reason = trimmed.isEmpty
-                ? "为\(name)\(action)液态玻璃失败，未能确定原因。"
-                : "为\(name)\(action)液态玻璃失败：\(trimmed)"
+                ? "为\(name)\(action)液态玻璃失败，未能确定原因。请完全退出\(name)后重试；仍失败时把 Seal 日志发给作者。"
+                : "为\(name)\(action)液态玻璃失败：\(trimmed)。请完全退出\(name)后重试；仍失败时把 Seal 日志发给作者。"
             recovery = "知道了"
         }
         return ImportFailure(

@@ -79,12 +79,11 @@ NSString *_Nullable SGSignatureDiagnostic(void) {
         return @"application-identifier: missing from the effective signature";
     }
     if ([appID containsString:@"*"]) {
-        return [NSString stringWithFormat:@"application-identifier: wildcard form (%@) is not supported", appID];
+        return @"application-identifier: wildcard form is not supported";
     }
     if (bundleID.length && ![appID isEqualToString:bundleID] &&
         ![appID hasSuffix:[@"." stringByAppendingString:bundleID]]) {
-        return [NSString stringWithFormat:@"application-identifier: %@ does not match bundle %@",
-                appID, bundleID];
+        return [NSString stringWithFormat:@"application-identifier: does not match bundle %@", bundleID];
     }
     return nil;
 }
@@ -277,6 +276,50 @@ void SGInvalidateContainerCache(NSString *bundleID) {
     @synchronized (cache) { [cache removeObjectForKey:bundleID ?: @""]; }
 }
 
+void SGInvalidateContainerCacheForPath(NSString *containerPath) {
+    if (!containerPath.length) return;
+    NSString *normalized = SGNormalizePath(containerPath);
+    NSMutableDictionary<NSString *, NSString *> *cache = SGContainerCache();
+    @synchronized (cache) {
+        NSMutableArray<NSString *> *stale = [NSMutableArray array];
+        for (NSString *key in cache) {
+            if ([SGNormalizePath(cache[key]) isEqualToString:normalized]) [stale addObject:key];
+        }
+        [cache removeObjectsForKeys:stale];
+    }
+}
+
+NSString *_Nullable SGContainerMetadataIdentifier(NSString *containerPath) {
+    if (!containerPath.length) return nil;
+    NSString *metaPath = [SGNormalizePath(containerPath) stringByAppendingPathComponent:
+                          @".com.apple.mobile_container_manager.metadata.plist"];
+    NSData *data = SGReadData(metaPath);
+    NSDictionary *meta = data.length
+        ? [NSPropertyListSerialization propertyListWithData:data options:0 format:NULL error:nil]
+        : nil;
+    if (![meta isKindOfClass:NSDictionary.class]) return nil;
+    id identifier = meta[@"MCMMetadataIdentifier"];
+    return [identifier isKindOfClass:NSString.class] && [identifier length] ? identifier : nil;
+}
+
+NSString *_Nullable SGAppVersionForBundleID(NSString *bundleID) {
+    if (!SGIsWellFormedBundleID(bundleID)) return nil;
+    dlopen("/System/Library/Frameworks/CoreServices.framework/CoreServices", RTLD_LAZY | RTLD_LOCAL);
+    Class proxyClass = NSClassFromString(@"LSApplicationProxy");
+    SEL sel = NSSelectorFromString(@"applicationProxyForIdentifier:");
+    if (!proxyClass || ![proxyClass respondsToSelector:sel]) return nil;
+    id proxy = ((id (*)(id, SEL, NSString *))objc_msgSend)(proxyClass, sel, bundleID);
+    if (!proxy) return nil;
+    // 只认营销版本；bundleVersion 可能是构建号，拿它比门槛会误判放行。
+    for (NSString *key in @[@"shortVersionString"]) {
+        SEL getter = NSSelectorFromString(key);
+        if (![proxy respondsToSelector:getter]) continue;
+        id value = ((id (*)(id, SEL))objc_msgSend)(proxy, getter);
+        if ([value isKindOfClass:NSString.class] && [value length]) return value;
+    }
+    return nil;
+}
+
 static BOOL SGIsDataContainerPath(NSString *path) {
     return [path hasPrefix:@"/private/var/mobile/Containers/Data/Application/"] ||
            [path hasPrefix:@"/private/var/containers/Data/Application/"];
@@ -315,7 +358,14 @@ static NSString *_Nullable SGContainerFromDirectScan(NSString *bundleID, NSStrin
             NSString *prefs = [container stringByAppendingPathComponent:
                                [NSString stringWithFormat:@"Library/Preferences/%@.plist", bundleID]];
             struct stat st;
-            if (lstat(prefs.fileSystemRepresentation, &st) == 0) fallback = container;
+            // 偏好文件同名只是兜底证据：metadata 读得到且登记的不是
+            // 这个 Bundle ID 时，这个容器是别人的，绝不能拿它当目标
+            // （写进去会报成功、真应用却没变）。
+            BOOL metadataMismatch = [meta isKindOfClass:NSDictionary.class] &&
+                [meta[@"MCMMetadataIdentifier"] isKindOfClass:NSString.class] &&
+                ![meta[@"MCMMetadataIdentifier"] isEqualToString:bundleID];
+            if (!metadataMismatch &&
+                lstat(prefs.fileSystemRepresentation, &st) == 0) fallback = container;
         }
     }
     WCReleaseAccess(token);
@@ -384,7 +434,7 @@ static NSString *_Nullable SGContainerFromQuery(NSString *bundleID) {
 NSString *_Nullable SGContainerPathForBundleID(NSString *bundleID, NSString *_Nullable *_Nullable diagnostic) {
     if (diagnostic) *diagnostic = nil;
     if (!SGIsWellFormedBundleID(bundleID)) {
-        if (diagnostic) *diagnostic = [NSString stringWithFormat:@"container not found: malformed bundle ID (%@)",
+        if (diagnostic) *diagnostic = [NSString stringWithFormat:@"container-not-found: malformed bundle ID (%@)",
                                        bundleID ?: @"(nil)"];
         return nil;
     }
@@ -416,15 +466,25 @@ NSString *_Nullable SGContainerPathForBundleID(NSString *bundleID, NSString *_Nu
     }
 
     if (path.length && SGIsDataContainerPath(path)) {
-        @synchronized (cache) { cache[bundleID] = path; }
-        return path;
+        // metadata 读得到且登记的不是这个 Bundle ID：定位到了别人的
+        // 容器（旧容器残留/数据库过期），宁可报找不到也不能写错地方。
+        NSString *owner = SGContainerMetadataIdentifier(path);
+        if (!owner || [owner isEqualToString:bundleID]) {
+            @synchronized (cache) { cache[bundleID] = path; }
+            return path;
+        }
+        if (diagnostic) {
+            *diagnostic = [NSString stringWithFormat:
+                           @"container-not-found: located container belongs to another app (%@)", owner];
+        }
+        return nil;
     }
     if (diagnostic) {
         // grant 失败的分类关键词优先（carrier / hotd0g-unavailable），
         // 否则就是单纯没找到这个应用的容器。
         *diagnostic = grantDiagnostic.length
             ? grantDiagnostic
-            : [NSString stringWithFormat:@"container not found for %@", bundleID];
+            : [NSString stringWithFormat:@"container-not-found: no container for %@", bundleID];
     }
     return nil;
 }

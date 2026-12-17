@@ -165,35 +165,41 @@ int BoxLiveProcessMain(int argc, char *argv[]) {
     if (selectedContainerID) {
         setenv("BOX_CONTAINER_ID", selectedContainerID.UTF8String, 1);
     }
-    // Sandbox access to the host BoxV2 root via security-scoped bookmarks
-    // (upstream LiveProcess does the same for its container directories).
-    // Access is held for the life of the process. Any failure aborts the
-    // launch: continuing without access makes the guest fail later in
-    // ways that look like guest bugs, and the host falls back to classic
-    // mode when this process exits.
+    // Sandbox access via three narrow security-scoped bookmarks
+    // (guest bundle dir + this container's dir + box.log; upstream
+    // LiveProcess shape), never the whole BoxV2 root — one guest must
+    // not be granted every other guest. Access is held for the life of
+    // the process. Guest/container access failure aborts the launch:
+    // continuing without it makes the guest fail later in ways that
+    // look like guest bugs, and the host falls back when this process
+    // exits. The log bookmark is diagnostic only and never kills a
+    // guest that could otherwise run.
     id bookmarksValue = appInfo[@"bookmarks"];
-    NSArray *bookmarks = [bookmarksValue isKindOfClass:NSArray.class] ? bookmarksValue : nil;
-    if (bookmarks.count == 0) {
-        BoxLiveProcessLog(@"extension start rejected: no bookmarks");
+    NSDictionary *bookmarks =
+        [bookmarksValue isKindOfClass:NSDictionary.class] ? bookmarksValue : nil;
+    if (![bookmarks[@"guest"] isKindOfClass:NSData.class] ||
+        ![bookmarks[@"container"] isKindOfClass:NSData.class]) {
+        NSLog(@"[BoxLiveProcess] extension start rejected: guest/container bookmark missing");
+        BoxLiveProcessLog(@"extension start rejected: guest/container bookmark missing");
         return 1;
     }
-    for (id bookmark in bookmarks) {
-        if (![bookmark isKindOfClass:NSData.class]) {
-            BoxLiveProcessLog(@"extension start rejected: bookmark is not data");
-            return 1;
-        }
+    for (NSString *name in @[@"guest", @"container", @"log"]) {
+        id bookmark = bookmarks[name];
+        if (![bookmark isKindOfClass:NSData.class]) continue;
         BOOL isStale = NO;
         NSError *error = nil;
         NSURL *url = [NSURL URLByResolvingBookmarkData:bookmark options:0
                                         relativeToURL:nil bookmarkDataIsStale:&isStale error:&error];
         BOOL access = url && [url startAccessingSecurityScopedResource];
-        // Stale alone is not fatal: the host mints a fresh bookmark on
-        // every launch and the App Group entitlement is the primary
-        // grant. Only a failed access aborts (below).
+        // Stale alone is not fatal: the host mints fresh bookmarks on
+        // every launch. Only a failed access aborts (below).
+        NSLog(@"[BoxLiveProcess] bookmark %@ access=%d stale=%d error=%@",
+              name, access, isStale, error);
         BoxLiveProcessLog([NSString stringWithFormat:@"bookmark %@ access=%d stale=%d error=%@",
-                           url.path, access, isStale, error]);
-        if (!access) {
-            BoxLiveProcessLog(@"extension start rejected: bookmark access failed");
+                           name, access, isStale, error]);
+        if (!access && ![name isEqualToString:@"log"]) {
+            BoxLiveProcessLog([NSString stringWithFormat:
+                @"extension start rejected: %@ bookmark access failed", name]);
             return 1;
         }
     }

@@ -49,6 +49,10 @@ NS_ASSUME_NONNULL_BEGIN
 /// 进程是否在运行（进程名如 @"WeChat" / @"QQ"）。
 + (BOOL)isProcessRunning:(NSString *)processName;
 
+/// 设备上实际安装的该 Bundle ID 应用版本（App Store 版版本门槛用）。
+/// 问不到返回 nil，调用方按未知处理，不假装判过。
++ (nullable NSString *)appVersionForBundleID:(NSString *)bundleID;
+
 /// 只读检查指定微信容器的液态玻璃开关状态。
 + (SealGlassResult *)inspectWeChatContainer:(NSString *)containerPath;
 

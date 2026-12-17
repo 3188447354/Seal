@@ -11,7 +11,10 @@
 #import "BoxRuntimeBootstrap.h"
 #import <Security/Security.h>
 #include <signal.h>
+#include <dlfcn.h>
+#include <errno.h>
 #include <fcntl.h>
+#include <string.h>
 #include <sys/file.h>
 #include <unistd.h>
 @import MachO;
@@ -44,9 +47,39 @@ static void BoxAppendLogLine(NSString *path, NSString *entry);
 // to (device-proven by the base-name miss), so probing is safe.
 static BOOL BoxIsWidgetGroup(NSString *value) {
     static NSString *base = @"group.com.mjorb.seal.widgets";
-    return [value isEqualToString:base] ||
-        ([value hasPrefix:[base stringByAppendingString:@"."]] &&
-         ![value containsString:@"*"]);
+    if ([value isEqualToString:base]) return YES;
+    // Registered forms are base or base.<single label> (free-account
+    // signing appends the 10-char team ID). A multi-label or wildcard
+    // suffix is not a container this install can own; probing it could
+    // resolve a foreign container, so reject it as a candidate.
+    if (![value hasPrefix:[base stringByAppendingString:@"."]]) return NO;
+    NSString *suffix = [value substringFromIndex:base.length + 1];
+    return suffix.length > 0 && ![suffix containsString:@"."] &&
+        ![suffix containsString:@"*"];
+}
+
+NSArray<NSString *> *BoxEntitledAppGroups(void) {
+#if TARGET_OS_SIMULATOR
+    return @[];
+#else
+    void *taskSelf = SecTaskCreateFromSelf(NULL);
+    if (!taskSelf) return @[];
+    CFErrorRef error = NULL;
+    CFTypeRef groups = SecTaskCopyValueForEntitlement(
+        taskSelf, CFSTR("com.apple.security.application-groups"), &error);
+    if (error) CFRelease(error);
+    NSArray<NSString *> *result = @[];
+    if (groups && CFGetTypeID(groups) == CFArrayGetTypeID()) {
+        NSMutableArray<NSString *> *strings = [NSMutableArray array];
+        for (id value in (__bridge NSArray *)groups) {
+            if ([value isKindOfClass:NSString.class]) [strings addObject:value];
+        }
+        result = [strings copy];
+    }
+    if (groups) CFRelease(groups);
+    CFRelease(taskSelf);
+    return result;
+#endif
 }
 
 static NSArray<NSString *> *BoxStorageGroupCandidates(void) {
@@ -67,20 +100,7 @@ static NSArray<NSString *> *BoxStorageGroupCandidates(void) {
     };
     // 1. This process's own signed entitlements (exact registered names;
     //    correct in host, extension and classic guest alike).
-#if !TARGET_OS_SIMULATOR
-    void *taskSelf = SecTaskCreateFromSelf(NULL);
-    if (taskSelf) {
-        CFErrorRef error = NULL;
-        CFTypeRef groups = SecTaskCopyValueForEntitlement(
-            taskSelf, CFSTR("com.apple.security.application-groups"), &error);
-        if (error) CFRelease(error);
-        if (groups && CFGetTypeID(groups) == CFArrayGetTypeID()) {
-            appendSuffixedFirst((__bridge NSArray *)groups);
-        }
-        if (groups) CFRelease(groups);
-        CFRelease(taskSelf);
-    }
-#endif
+    appendSuffixedFirst(BoxEntitledAppGroups());
     // 2. ALTAppGroups rewritten at signing time in the own bundle.
     id declared = [NSBundle.mainBundle objectForInfoDictionaryKey:@"ALTAppGroups"];
     if ([declared isKindOfClass:NSArray.class]) {
@@ -94,7 +114,9 @@ static NSArray<NSString *> *BoxStorageGroupCandidates(void) {
         [parts[0] isEqualToString:@"com"] &&
         [parts[1] isEqualToString:@"mjorb"] &&
         [parts[2] isEqualToString:@"seal"] &&
-        parts[3].length == 10) {
+        parts[3].length == 10 &&
+        [parts[3] rangeOfCharacterFromSet:
+            NSCharacterSet.alphanumericCharacterSet.invertedSet].location == NSNotFound) {
         append([NSString stringWithFormat:@"%@.%@", base, parts[3]]);
     }
     // 4. Declared base name.
@@ -154,6 +176,322 @@ NSString *BoxStorageRootPath(void) {
         }
     });
     return cachedRoot;
+}
+
+// MARK: - Escape staging (no usable App Group)
+//
+// When no group container is usable by both host and extension (profile
+// without the group, host/extension group mismatch after a resign), the
+// multitask guest still has to mmap its executable from somewhere the
+// extension sandbox allows: its own data container. The host stages the
+// guest bundle there through the hotd0g sandbox-extension channel
+// (Glass/WCHotd0gGrant, dlsym-resolved: Glass is linked into the host
+// binary only, and -export_dynamic makes the symbol findable; the
+// extension binary neither links Glass nor calls this). Guest data and
+// box.log stay in the source root behind symlinks, granted to the
+// extension by the per-launch container/log bookmarks, so staging never
+// forks guest data. The carrier behind hotd0g is bootstrapped from the
+// iCloud Drive provider bookmark automatically (WCHLoadCarrier) — no
+// user-picked folder — but it does need iCloud Drive present; when the
+// carrier is missing the classified failure ("carrier: ...") is
+// returned for the UI/log instead of a silent classic fallback.
+static NSString *BoxEscapeCachedRoot;
+static int64_t BoxEscapeGrantHandle = -1;
+
+typedef int64_t (*BoxHotd0gGrantFn)(NSString *, NSString *_Nullable *_Nullable);
+typedef void (*BoxHotd0gReleaseFn)(int64_t);
+
+static NSString *BoxExtensionContainerPath(NSString *extensionID,
+                                           NSString **failure) {
+    // Fast path: LaunchServices knows the extension's data container.
+    // The path alone is not access — the hotd0g grant below is what
+    // lets the host write into it — but it avoids enumerating every
+    // PluginKitPlugin container when it answers.
+    NSString *proxyPath = nil;
+    Class proxyClass = NSClassFromString(@"LSPlugInKitProxy");
+    SEL proxySelector = NSSelectorFromString(@"plugInKitProxyForIdentifier:");
+    if (proxyClass && [proxyClass respondsToSelector:proxySelector]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
+        id proxy = [proxyClass performSelector:proxySelector
+                                    withObject:extensionID];
+#pragma clang diagnostic pop
+        for (NSString *key in @[@"dataContainerURL", @"containerURL"]) {
+            if (proxy && [proxy respondsToSelector:NSSelectorFromString(key)]) {
+                id value = [proxy valueForKey:key];
+                if ([value isKindOfClass:NSURL.class] &&
+                    [[value path] containsString:@"PluginKitPlugin"]) {
+                    proxyPath = [value path];
+                    break;
+                }
+            }
+        }
+    }
+
+    BoxHotd0gGrantFn grant = (BoxHotd0gGrantFn)dlsym(RTLD_DEFAULT, "WCHotd0gGrant");
+    BoxHotd0gReleaseFn release =
+        (BoxHotd0gReleaseFn)dlsym(RTLD_DEFAULT, "WCHotd0gRelease");
+    if (!grant) {
+        if (failure) *failure = @"hotd0g-unavailable: grant symbol not in this process";
+        return nil;
+    }
+    NSString *method = nil;
+    int64_t handle = grant(@"/private/var/mobile/Containers", &method);
+    if (handle < 0) {
+        if (failure) *failure = method ?: @"hotd0g-unavailable: grant failed";
+        return nil;
+    }
+    NSString *found = proxyPath;
+    if (!found) {
+        NSString *pluginRoot =
+            @"/private/var/mobile/Containers/Data/PluginKitPlugin";
+        NSFileManager *fm = NSFileManager.defaultManager;
+        for (NSString *entry in [fm contentsOfDirectoryAtPath:pluginRoot
+                                                         error:nil] ?: @[]) {
+            NSString *container = [pluginRoot stringByAppendingPathComponent:entry];
+            NSString *plist = [container stringByAppendingPathComponent:
+                @".com.apple.mobile_container_manager.metadata.plist"];
+            id ident = [NSDictionary dictionaryWithContentsOfFile:plist]
+                [@"MCMMetadataIdentifier"];
+            if ([ident isKindOfClass:NSString.class] &&
+                [ident isEqualToString:extensionID]) {
+                found = container;
+                break;
+            }
+        }
+    }
+    if (!found) {
+        if (release) release(handle);
+        if (failure) {
+            *failure = @"extension container not found "
+                @"(BoxLiveProcess has not run yet)";
+        }
+        return nil;
+    }
+    // Held for the host process lifetime: releasing it would revoke
+    // flag/log access under running escape guests (WCSandbox precedent).
+    BoxEscapeGrantHandle = handle;
+    return found;
+}
+
+NSString *BoxEscapeStagingRootPath(NSString **failure) {
+    if (failure) *failure = nil;
+    @synchronized (BoxSharedUtils.class) {
+        if (BoxEscapeCachedRoot) return BoxEscapeCachedRoot;
+        if (getenv("BOX_LIVEPROCESS")) {
+            // Inside the extension the staging root is simply its own
+            // home; the host passes the resolved path via BOX_ROOT_PATH.
+            NSString *root = [NSHomeDirectory() stringByAppendingPathComponent:
+                @"Library/Application Support/Seal/BoxV2"];
+            BoxEscapeCachedRoot = [root copy];
+            return BoxEscapeCachedRoot;
+        }
+        NSString *hostID = NSBundle.mainBundle.bundleIdentifier;
+        if (!hostID.length) {
+            if (failure) *failure = @"host bundle identifier unavailable";
+            return nil;
+        }
+        NSString *extensionID = [hostID stringByAppendingString:@".BoxLiveProcess"];
+        NSString *container = BoxExtensionContainerPath(extensionID, failure);
+        if (!container) return nil;
+        NSString *root = [container stringByAppendingPathComponent:
+            @"Library/Application Support/Seal/BoxV2"];
+        NSError *error = nil;
+        if (![NSFileManager.defaultManager createDirectoryAtPath:root
+                                     withIntermediateDirectories:YES
+                                                      attributes:nil
+                                                           error:&error]) {
+            if (failure) {
+                *failure = [NSString stringWithFormat:
+                    @"escape staging root not writable: %@ (errno=%d)",
+                    error.localizedDescription ?: @"unknown", errno];
+            }
+            return nil;
+        }
+        BoxEscapeCachedRoot = [root copy];
+        return BoxEscapeCachedRoot;
+    }
+}
+
+static BOOL BoxEnsureSymlink(NSString *path, NSString *target,
+                             NSString *logPath) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *existing = [fm destinationOfSymbolicLinkAtPath:path error:nil];
+    if ([existing isEqualToString:target]) return YES;
+    BOOL isDir = NO;
+    if ([fm fileExistsAtPath:path isDirectory:&isDir]) {
+        if (isDir && !existing) {
+            // A real directory here is forked guest data from an older
+            // staging shape: preserve it aside, never delete it.
+            NSString *backup = [NSString stringWithFormat:@"%@.escape-backup-%lld",
+                path, (long long)NSDate.date.timeIntervalSince1970];
+            if (![fm moveItemAtPath:path toPath:backup error:nil]) return NO;
+            BoxAppendLogLine(logPath, [NSString stringWithFormat:
+                @"%@ pid=%d escape staging preserved forked dir at %@\n",
+                NSDate.date, getpid(), backup.lastPathComponent]);
+        } else if (![fm removeItemAtPath:path error:nil]) {
+            return NO;
+        }
+    }
+    return [fm createSymbolicLinkAtPath:path
+                    withDestinationPath:target error:nil];
+}
+
+NSString *BoxPrepareEscapeStaging(NSString *appID, NSString *containerID,
+                                  NSString *sourceRoot, NSString **failure) {
+    if (failure) *failure = nil;
+    NSString *root = BoxEscapeStagingRootPath(failure);
+    if (!root) return nil;
+    if (!appID.length || [appID containsString:@"/"] ||
+        !containerID.length || [containerID containsString:@"/"] ||
+        !sourceRoot.length) {
+        if (failure) *failure = @"escape staging: invalid app/container/source";
+        return nil;
+    }
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *logPath = [sourceRoot stringByAppendingPathComponent:@"box.log"];
+    void (^log)(NSString *) = ^(NSString *line) {
+        BoxAppendLogLine(logPath, [NSString stringWithFormat:
+            @"%@ pid=%d %@\n", NSDate.date, getpid(), line]);
+    };
+    NSString *sourceApp = [[sourceRoot stringByAppendingPathComponent:@"Library"]
+        stringByAppendingPathComponent:appID];
+    NSString *sourceGuest = [sourceApp stringByAppendingPathComponent:@"Guest"];
+    NSMutableArray<NSString *> *guestApps = [NSMutableArray array];
+    for (NSString *entry in [fm contentsOfDirectoryAtPath:sourceGuest
+                                                     error:nil] ?: @[]) {
+        if ([entry.pathExtension isEqualToString:@"app"]) [guestApps addObject:entry];
+    }
+    if (guestApps.count != 1) {
+        if (failure) {
+            *failure = [NSString stringWithFormat:
+                @"escape staging: guest bundle not found or ambiguous (%lu .app)",
+                (unsigned long)guestApps.count];
+        }
+        return nil;
+    }
+    NSString *bundleName = guestApps.firstObject;
+    NSString *sourceBundle = [sourceGuest stringByAppendingPathComponent:bundleName];
+    NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:
+        [sourceBundle stringByAppendingPathComponent:@"Info.plist"]];
+    NSString *executable = info[@"CFBundleExecutable"];
+    if (![executable isKindOfClass:NSString.class] || !executable.length) {
+        if (failure) *failure = @"escape staging: guest executable name missing";
+        return nil;
+    }
+    // Stamp: bundle identity + executable/Info.plist size+mtime. A
+    // re-prepare/re-sign rewrites the executable, so the stamp moves.
+    NSMutableString *stamp = [NSMutableString stringWithString:bundleName];
+    for (NSString *name in @[executable, @"Info.plist"]) {
+        NSDictionary *attrs = [fm attributesOfItemAtPath:
+            [sourceBundle stringByAppendingPathComponent:name] error:nil];
+        [stamp appendFormat:@"|%@:%llu:%.0f", name,
+            [attrs[NSFileSize] unsignedLongLongValue],
+            [attrs[NSFileModificationDate] timeIntervalSince1970]];
+    }
+
+    NSString *stagingApp = [[root stringByAppendingPathComponent:@"Library"]
+        stringByAppendingPathComponent:appID];
+    NSError *error = nil;
+    for (NSString *dir in @[stagingApp,
+                            [stagingApp stringByAppendingPathComponent:@"Tweaks"]]) {
+        if (![fm createDirectoryAtPath:dir withIntermediateDirectories:YES
+                            attributes:nil error:&error]) {
+            if (failure) {
+                *failure = [NSString stringWithFormat:
+                    @"escape staging: cannot create staging dirs: %@",
+                    error.localizedDescription ?: @"unknown"];
+            }
+            return nil;
+        }
+    }
+    NSString *stampPath = [stagingApp stringByAppendingPathComponent:@".escape-stamp"];
+    NSString *stagingGuest = [stagingApp stringByAppendingPathComponent:@"Guest"];
+    NSString *stagedBundle = [stagingGuest stringByAppendingPathComponent:bundleName];
+    BOOL stampMatches = [[NSString stringWithContentsOfFile:stampPath
+                                                   encoding:NSUTF8StringEncoding
+                                                      error:nil]
+        isEqualToString:stamp] && [fm fileExistsAtPath:stagedBundle];
+    if (!stampMatches) {
+        log([NSString stringWithFormat:
+            @"escape staging copying guest bundle app=%@", appID]);
+        NSString *tmpGuest = [NSString stringWithFormat:@"%@.tmp-%d",
+            stagingGuest, getpid()];
+        [fm removeItemAtPath:tmpGuest error:nil];
+        if (![fm copyItemAtPath:sourceGuest toPath:tmpGuest error:&error]) {
+            [fm removeItemAtPath:tmpGuest error:nil];
+            if (failure) {
+                *failure = [NSString stringWithFormat:
+                    @"escape staging: guest copy failed: %@",
+                    error.localizedDescription ?: @"unknown"];
+            }
+            log([NSString stringWithFormat:@"escape staging copy failed: %@",
+                 *failure]);
+            return nil;
+        }
+        NSString *oldGuest = [stagingGuest stringByAppendingString:@".old"];
+        [fm removeItemAtPath:oldGuest error:nil];
+        if ([fm fileExistsAtPath:stagingGuest] &&
+            ![fm moveItemAtPath:stagingGuest toPath:oldGuest error:&error]) {
+            [fm removeItemAtPath:tmpGuest error:nil];
+            if (failure) {
+                *failure = [NSString stringWithFormat:
+                    @"escape staging: cannot swap staged guest: %@",
+                    error.localizedDescription ?: @"unknown"];
+            }
+            return nil;
+        }
+        if (![fm moveItemAtPath:tmpGuest toPath:stagingGuest error:&error]) {
+            // Roll the previous staged copy back; a half-swapped Guest
+            // must never be what the extension tries to mmap.
+            if ([fm fileExistsAtPath:oldGuest]) {
+                [fm moveItemAtPath:oldGuest toPath:stagingGuest error:nil];
+            }
+            if (failure) {
+                *failure = [NSString stringWithFormat:
+                    @"escape staging: cannot install staged guest: %@",
+                    error.localizedDescription ?: @"unknown"];
+            }
+            return nil;
+        }
+        [fm removeItemAtPath:oldGuest error:nil];
+        [stamp writeToFile:stampPath atomically:YES
+                  encoding:NSUTF8StringEncoding error:nil];
+        log([NSString stringWithFormat:
+            @"escape staging guest bundle ready app=%@", appID]);
+    }
+    // Data + log stay single-copy in the source root.
+    if (![fm fileExistsAtPath:logPath]) {
+        [fm createDirectoryAtPath:sourceRoot withIntermediateDirectories:YES
+                       attributes:nil error:nil];
+        [NSData.data writeToFile:logPath atomically:YES];
+    }
+    if (!BoxEnsureSymlink([stagingApp stringByAppendingPathComponent:@"Containers"],
+                          [sourceApp stringByAppendingPathComponent:@"Containers"],
+                          logPath) ||
+        !BoxEnsureSymlink([root stringByAppendingPathComponent:@"box.log"],
+                          logPath, logPath)) {
+        if (failure) *failure = @"escape staging: cannot link container/log";
+        return nil;
+    }
+    // Prune staged bundles of guests deleted from the source library,
+    // so the extension container does not accumulate dead copies.
+    NSString *stagingLibrary = [root stringByAppendingPathComponent:@"Library"];
+    NSSet<NSString *> *sourceApps = [NSSet setWithArray:
+        [fm contentsOfDirectoryAtPath:
+            [sourceRoot stringByAppendingPathComponent:@"Library"] error:nil] ?: @[]];
+    for (NSString *entry in [fm contentsOfDirectoryAtPath:stagingLibrary
+                                                     error:nil] ?: @[]) {
+        if (![entry isEqualToString:appID] && ![sourceApps containsObject:entry]) {
+            [fm removeItemAtPath:[stagingLibrary stringByAppendingPathComponent:entry]
+                           error:nil];
+            log([NSString stringWithFormat:
+                @"escape staging pruned deleted guest %@", entry]);
+        }
+    }
+    log([NSString stringWithFormat:
+        @"escape staging ready app=%@ container=%@", appID, containerID]);
+    return root;
 }
 extern NSBundle *boxHostBundle;
 extern NSString *boxHostBundleIdValue;
@@ -219,6 +557,55 @@ static void BoxAppendLogLine(NSString *path, NSString *entry) {
     fsync(fd);
     flock(fd, LOCK_UN);
     close(fd);
+}
+
+Class BoxResolvePrivateClass(NSString *name, SEL markerSelector) {
+    if (!name.length) return Nil;
+    static NSMutableDictionary<NSString *, Class> *cache;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{ cache = [NSMutableDictionary dictionary]; });
+    NSString *cacheKey = [NSString stringWithFormat:@"%@|%s", name,
+        markerSelector ? sel_getName(markerSelector) : ""];
+    @synchronized (cache) {
+        if (cache[cacheKey]) return cache[cacheKey];
+    }
+    BOOL (^verifies)(Class) = ^BOOL(Class cls) {
+        if (!cls) return NO;
+        if (!markerSelector) return YES;
+        return [cls respondsToSelector:markerSelector] ||
+            [cls instancesRespondToSelector:markerSelector];
+    };
+    Class found = Nil;
+    // Level 1: exact name.
+    Class exact = objc_lookUpClass(name.UTF8String);
+    if (verifies(exact)) found = exact;
+    // Level 2: module-prefixed variants (private frameworks rename
+    // classes with FB/RBS/BS/LS-style prefixes across OS versions).
+    if (!found) {
+        for (NSString *prefix in @[@"_", @"FB", @"RBS", @"BS", @"LS",
+                                   @"_LS", @"UI", @"_UI"]) {
+            Class candidate = objc_lookUpClass(
+                [prefix stringByAppendingString:name].UTF8String);
+            if (verifies(candidate)) { found = candidate; break; }
+        }
+    }
+    // Level 3: scan the class list for a suffix match that carries
+    // the marker method.
+    if (!found && markerSelector) {
+        unsigned int count = 0;
+        Class *classes = objc_copyClassList(&count);
+        for (unsigned int i = 0; i < count && !found; i++) {
+            NSString *className = NSStringFromClass(classes[i]);
+            if ([className hasSuffix:name] && verifies(classes[i])) {
+                found = classes[i];
+            }
+        }
+        free(classes);
+    }
+    if (found) {
+        @synchronized (cache) { cache[cacheKey] = found; }
+    }
+    return found;
 }
 
 @implementation BoxSharedUtils
@@ -308,13 +695,18 @@ static void BoxAppendLogLine(NSString *path, NSString *entry) {
     if (!hostBundleId) {
         return NO;
     }
-    _LSOpenConfiguration *configuration = [[PrivClass(_LSOpenConfiguration) alloc] init];
+    Class openConfigClass = BoxResolvePrivateClass(
+        @"LSOpenConfiguration", @selector(setFrontBoardOptions:));
+    if (!openConfigClass) return NO;
+    _LSOpenConfiguration *configuration = [[openConfigClass alloc] init];
     if (classicMode) {
         NSMutableDictionary *dict = [NSMutableDictionary new];
         dict[FBSOpenApplicationOptionKeyActivateAsClassic] = @(classicMode);
         configuration.frontBoardOptions = dict;
     }
-    LSApplicationWorkspace *workspace = [PrivClass(LSApplicationWorkspace) defaultWorkspace];
+    Class workspaceClass = BoxResolvePrivateClass(
+        @"LSApplicationWorkspace", @selector(defaultWorkspace));
+    LSApplicationWorkspace *workspace = [workspaceClass defaultWorkspace];
     if (!workspace) {
         return NO;
     }
@@ -337,9 +729,10 @@ static void BoxAppendLogLine(NSString *path, NSString *entry) {
     };
     attempt = ^{
         attempts++;
-        [workspace openApplicationWithBundleIdentifier:hostBundleId
-                                         configuration:configuration
-                                     completionHandler:^(BOOL success, NSError *error) {
+        __block BOOL settled = NO;
+        void (^settle)(BOOL, NSError *) = ^(BOOL success, NSError *error) {
+            if (settled) return;
+            settled = YES;
             NSString *boxRoot = BoxStorageRootPath();
             if (boxRoot) {
                 NSString *path = [boxRoot stringByAppendingPathComponent:@"box.log"];
@@ -356,7 +749,26 @@ static void BoxAppendLogLine(NSString *path, NSString *entry) {
             } else {
                 exit(0);
             }
+        };
+        [workspace openApplicationWithBundleIdentifier:hostBundleId
+                                         configuration:configuration
+                                     completionHandler:^(BOOL success, NSError *error) {
+            dispatch_async(dispatch_get_main_queue(), ^{ settle(success, error); });
         }];
+        // The completion may never fire; without a watchdog the guest
+        // hangs on the home tap with no landing and no retry. A timeout
+        // counts as a failed attempt (retry once, then clean exit to
+        // the home screen with the ui selection already written); a
+        // late completion after the timeout is ignored by `settled`,
+        // so it cannot kill a process that already recovered.
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            if (!settled) {
+                settle(NO, [NSError errorWithDomain:@"BoxRelaunch" code:-1
+                    userInfo:@{NSLocalizedDescriptionKey:
+                        @"relaunch completion timed out"}]);
+            }
+        });
     };
     attempt();
     return YES;

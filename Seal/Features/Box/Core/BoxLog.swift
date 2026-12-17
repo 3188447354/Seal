@@ -11,7 +11,7 @@ import Darwin
 /// 写入与读出都脱敏：完整沙盒路径只留末段、邮箱打码、单行限长，分享的
 /// 是脱敏副本而不是原文件。Swift 与 ObjC 写者（Runtime/LiveProcess/
 /// Multitask）统一 flock 串行化+同口径脱敏；轮转只在 Swift 侧做，
-/// 轮转窗口内可能丢极少数行。
+/// 在同一把 flock 内原地截断，不丢并发写入的行。
 enum BoxLog {
     static var fileURL: URL {
         BoxStorage.rootURL.appendingPathComponent("box.log")
@@ -66,36 +66,73 @@ enum BoxLog {
         let fm = FileManager.default
         try? fm.createDirectory(at: url.deletingLastPathComponent(),
                                 withIntermediateDirectories: true)
-        rotateIfNeeded(url)
         let stamp = ISO8601DateFormatter().string(from: Date())
         let entry = "\(stamp) pid=\(ProcessInfo.processInfo.processIdentifier) \(redacted(line))\n"
         guard let data = entry.data(using: .utf8) else { return }
+        #if canImport(Darwin)
+        // One fd for rotate+append under the same flock the ObjC writers
+        // use. The old shape rotated by atomic replace outside the lock
+        // (concurrent guest appends landed in the unlinked inode and were
+        // lost) and, when FileHandle open failed on an existing file,
+        // fell back to Data.write which truncated the whole log.
+        let fd = open(url.path, O_RDWR | O_CREAT | O_APPEND, 0o644)
+        guard fd >= 0 else { return }
+        defer { close(fd) }
+        flock(fd, LOCK_EX)
+        defer { flock(fd, LOCK_UN) }
+        rotateIfNeeded(fd)
+        data.withUnsafeBytes { raw in
+            var offset = 0
+            while offset < raw.count {
+                let written = Darwin.write(fd, raw.baseAddress! + offset,
+                                           raw.count - offset)
+                if written <= 0 { break }
+                offset += written
+            }
+        }
+        fsync(fd)
+        #else
         if let handle = try? FileHandle(forWritingTo: url) {
             defer { try? handle.close() }
-            #if canImport(Darwin)
-            flock(handle.fileDescriptor, LOCK_EX)
-            defer { flock(handle.fileDescriptor, LOCK_UN) }
-            #endif
             _ = try? handle.seekToEnd()
             try? handle.write(contentsOf: data)
             try? handle.synchronize()
-        } else {
+        } else if !fm.fileExists(atPath: url.path) {
             try? data.write(to: url)
         }
+        #endif
     }
 
     /// Keep the newest half instead of deleting the whole log at the cap,
-    /// so the lines leading up to a crash survive rotation.
-    private static func rotateIfNeeded(_ url: URL) {
-        let fm = FileManager.default
-        guard let size = (try? fm.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.uint64Value,
-              size > maxBytes,
-              let data = try? Data(contentsOf: url), data.count > Int(maxBytes / 2) else { return }
-        var tail = data.suffix(Int(maxBytes / 2))
-        if let newline = tail.firstIndex(of: 0x0A) {
-            tail = tail[tail.index(after: newline)...]
+    /// so the lines leading up to a crash survive rotation. Truncates in
+    /// place under the caller's flock: the inode (and every other
+    /// writer's append position) stays valid, unlike an atomic replace.
+    private static func rotateIfNeeded(_ fd: Int32) {
+        #if canImport(Darwin)
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_size > off_t(maxBytes) else { return }
+        let keep = Int(maxBytes / 2)
+        var tail = Data(count: keep)
+        let readCount = tail.withUnsafeMutableBytes { raw in
+            pread(fd, raw.baseAddress, keep, info.st_size - off_t(keep))
         }
-        try? Data(tail).write(to: url, options: .atomic)
+        guard readCount == keep else { return }
+        if let newline = tail.firstIndex(of: 0x0A) {
+            tail = Data(tail[tail.index(after: newline)...])
+        }
+        guard ftruncate(fd, 0) == 0 else { return }
+        // O_APPEND makes the next write land at the (new) end regardless
+        // of file position, so writing the tail then the entry is ordered.
+        tail.withUnsafeBytes { raw in
+            var offset = 0
+            while offset < raw.count {
+                let written = Darwin.write(fd, raw.baseAddress! + offset,
+                                           raw.count - offset)
+                if written <= 0 { break }
+                offset += written
+            }
+        }
+        #endif
     }
 
     /// Create the log file if absent so sharing never points at a
@@ -139,6 +176,20 @@ enum BoxLog {
     static func clear() {
         lock.lock()
         defer { lock.unlock() }
+        #if canImport(Darwin)
+        // Truncate in place under flock instead of unlinking: a guest
+        // writer that already opened the file would otherwise keep
+        // appending to an unlinked inode and its lines would vanish.
+        let fd = open(fileURL.path, O_WRONLY | O_CREAT, 0o644)
+        if fd >= 0 {
+            flock(fd, LOCK_EX)
+            ftruncate(fd, 0)
+            fsync(fd)
+            flock(fd, LOCK_UN)
+            close(fd)
+            return
+        }
+        #endif
         try? FileManager.default.removeItem(at: fileURL)
     }
 }

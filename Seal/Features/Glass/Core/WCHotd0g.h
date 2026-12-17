@@ -35,6 +35,10 @@ void WCHotd0gRelease(int64_t handle);
 /// 重置连接与载体缓存（重新授权时用）。
 void WCHotd0gReset(void);
 
+/// 清除失败退避。用户主动开关时调用：列表刷新 inspect 失败攒下的退避
+/// 不能挡住用户这一次明确操作；inspect/后台刷新不调用，仍受退避保护。
+void WCHotd0gClearBackoff(void);
+
 /// 一次性诊断文本：连接、载体、最近一次授权耗时。不主动发消息。
 NSString *WCHotd0gDiagnostics(void);
 

@@ -570,12 +570,7 @@ struct BoxContainerStore {
             // No safety walk: a guest-created symlink or special file
             // must never make its own container undeletable. Removing
             // the tree removes links themselves, never their targets.
-            // Clear the guest's keychain items before the group returns
-            // to the pool; failure quarantines the group (see
-            // purgeKeychainGroup) so no new container inherits them.
-            if let entry = index.entries.first(where: { $0.id == id }) {
-                purgeKeychainGroup(for: entry)
-            }
+            let entryToPurge = index.entries.first(where: { $0.id == id })
             index.entries.removeAll { $0.id == id }
             guard let replacement = index.entries.first else { throw BoxContainerError.invalidIndex }
             index.activeID = replacement.id
@@ -592,6 +587,14 @@ struct BoxContainerStore {
             } catch {
                 try? fm.moveItem(at: trash, to: path(id))
                 throw error
+            }
+            // Purge only after the index commit: purging first meant a
+            // failed commit restored the container with its keychain
+            // login state already destroyed and its group quarantined.
+            // A crash between commit and purge is covered by registry
+            // reconciliation quarantining the vanished owner.
+            if let entryToPurge {
+                purgeKeychainGroup(for: entryToPurge)
             }
             try? fm.removeItem(at: trash)
         case .clearCache(let id):

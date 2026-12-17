@@ -19,6 +19,7 @@ void BoxUIKitFixesInit(void);
 @property(nonatomic) BOOL sceneReady;
 @property(nonatomic) BOOL sceneResourcesInvalidated;
 @property(nonatomic) UIView *contentView;
+@property(nonatomic) UIButton *homeButton;
 @property(nonatomic) _UIScenePresenter *presenter;
 @property(nonatomic) _UISceneHostingController *hostingController API_AVAILABLE(ios(17.0));
 @property(nonatomic) int resizeDebounceToken;
@@ -106,6 +107,7 @@ static void BoxAppendLogLine(NSString *path, NSString *entry) {
 
 - (instancetype)initWithAppID:(NSString *)appID
                   containerID:(NSString *)containerID
+                     rootPath:(NSString *)rootPath
                      delegate:(id<BoxGuestSceneViewControllerDelegate>)delegate {
     self = [super initWithNibName:nil bundle:nil];
     if (!self) return nil;
@@ -130,24 +132,49 @@ static void BoxAppendLogLine(NSString *path, NSString *entry) {
     }
     _extension.preferredLanguages = @[];
 
-    // The Box root lives in the App Group container (host and
-    // extension both entitled) so the extension can mmap guest code;
-    // bookmarking the whole root is a second grant covering the guest
-    // bundle, its container AND box.log. A fresh bookmark is minted
-    // on every launch, so staleness never accumulates.
-    NSString *boxRootPath = BoxStorageRootPath();
+    // Three narrow bookmarks (LiveContainer shape), never the whole
+    // BoxV2 root: one guest must not be granted every other guest's
+    // bundle and data. Guest bundle dir + this container's dir + the
+    // log file. In App Group mode the group entitlement itself still
+    // reaches the whole group container (bookmarks are then a second,
+    // narrower grant); in escape mode these bookmarks are the only
+    // grants into the host-private source root, and the guest bundle
+    // already lives in the extension's own container. Fresh bookmarks
+    // are minted on every launch, so staleness never accumulates.
+    NSString *boxRootPath = rootPath.length ? rootPath : BoxStorageRootPath();
     if (!boxRootPath) {
         [BoxGuestSceneViewController boxLog:@"box storage root unavailable"];
         return nil;
     }
     [NSFileManager.defaultManager createDirectoryAtPath:boxRootPath
                             withIntermediateDirectories:YES attributes:nil error:nil];
-    NSData *bookmark = [[NSURL fileURLWithPath:boxRootPath]
-        bookmarkDataWithOptions:(1 << 11) includingResourceValuesForKeys:nil
-                  relativeToURL:nil error:&error];
-    if (!bookmark) {
-        [BoxGuestSceneViewController boxLog:[NSString stringWithFormat:@"bookmark failed: %@", error]];
-        return nil;
+    NSString *appPath = [[boxRootPath stringByAppendingPathComponent:@"Library"]
+        stringByAppendingPathComponent:appID];
+    NSDictionary<NSString *, NSString *> *bookmarkPaths = @{
+        @"guest": [appPath stringByAppendingPathComponent:@"Guest"],
+        @"container": [[appPath stringByAppendingPathComponent:@"Containers"]
+            stringByAppendingPathComponent:containerID],
+        @"log": [boxRootPath stringByAppendingPathComponent:@"box.log"],
+    };
+    NSMutableDictionary<NSString *, NSData *> *bookmarks = [NSMutableDictionary dictionary];
+    for (NSString *name in bookmarkPaths) {
+        NSString *path = bookmarkPaths[name];
+        if ([name isEqualToString:@"log"] &&
+            ![NSFileManager.defaultManager fileExistsAtPath:path]) {
+            [NSData.data writeToFile:path atomically:YES];
+        }
+        NSData *bookmark = [[NSURL fileURLWithPath:path]
+            bookmarkDataWithOptions:(1 << 11) includingResourceValuesForKeys:nil
+                      relativeToURL:nil error:&error];
+        if (!bookmark) {
+            [BoxGuestSceneViewController boxLog:[NSString stringWithFormat:
+                @"bookmark %@ failed: %@", name, error]];
+            // The log bookmark is diagnostic only; guest/container
+            // access is the launch itself.
+            if (![name isEqualToString:@"log"]) return nil;
+            continue;
+        }
+        bookmarks[name] = bookmark;
     }
 
     NSExtensionItem *item = [NSExtensionItem new];
@@ -157,7 +184,7 @@ static void BoxAppendLogLine(NSString *path, NSString *entry) {
         @"box.hostHomePath": NSHomeDirectory(),
         @"box.rootPath": boxRootPath,
         @"box.hostBundleID": NSBundle.mainBundle.bundleIdentifier ?: @"",
-        @"bookmarks": @[bookmark],
+        @"bookmarks": [bookmarks copy],
     };
 
     __weak typeof(self) weakSelf = self;
@@ -216,6 +243,46 @@ static void BoxAppendLogLine(NSString *path, NSString *entry) {
     return _sceneReady;
 }
 
+// Host-drawn home button overlaying the guest scene (LiveContainer
+// dock-home shape): drawn and handled by the Seal process, so return
+// works even when the guest is hung, its tweak hooks never loaded, or
+// every guest-side return channel is dropped by the sandbox. The
+// guest-internal home button remains as an auxiliary path.
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = UIColor.blackColor;
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIImage *house = [UIImage systemImageNamed:@"house.fill"];
+    [button setImage:house forState:UIControlStateNormal];
+    button.tintColor = UIColor.whiteColor;
+    button.backgroundColor = [UIColor.blackColor colorWithAlphaComponent:0.45];
+    button.layer.cornerRadius = 24;
+    button.layer.borderWidth = 0.5;
+    button.layer.borderColor =
+        [UIColor.whiteColor colorWithAlphaComponent:0.35].CGColor;
+    button.accessibilityLabel = @"返回 Seal";
+    button.accessibilityIdentifier = @"box-host-home-button";
+    [button addTarget:self action:@selector(homeButtonTapped)
+     forControlEvents:UIControlEventTouchUpInside];
+    button.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view addSubview:button];
+    [NSLayoutConstraint activateConstraints:@[
+        [button.widthAnchor constraintEqualToConstant:48],
+        [button.heightAnchor constraintEqualToConstant:48],
+        [button.leadingAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.leadingAnchor
+                                             constant:16],
+        [button.bottomAnchor constraintEqualToAnchor:self.view.safeAreaLayoutGuide.bottomAnchor
+                                            constant:-16],
+    ]];
+    self.homeButton = button;
+}
+
+- (void)homeButtonTapped {
+    [BoxGuestSceneViewController boxLog:[NSString stringWithFormat:
+        @"host overlay home tapped container=%@", self.containerID]];
+    if (self.onReturnHome) self.onReturnHome();
+}
+
 - (void)failSceneSetup:(NSString *)reason {
     [BoxGuestSceneViewController boxLog:[NSString stringWithFormat:@"scene setup failed: %@", reason]];
     // A guest without a scene is a black screen with no way back; kill
@@ -231,10 +298,16 @@ static void BoxAppendLogLine(NSString *path, NSString *entry) {
         [self failSceneSetup:@"no guest pid"];
         return;
     }
-    RBSProcessPredicate *predicate = [PrivClass(RBSProcessPredicate) predicateMatchingIdentifier:@(self.pid)];
-    FBProcessManager *manager = [PrivClass(FBProcessManager) sharedInstance];
+    Class predicateClass = BoxResolvePrivateClass(
+        @"RBSProcessPredicate", @selector(predicateMatchingIdentifier:));
+    RBSProcessPredicate *predicate = [predicateClass predicateMatchingIdentifier:@(self.pid)];
+    Class processManagerClass = BoxResolvePrivateClass(
+        @"FBProcessManager", @selector(sharedInstance));
+    FBProcessManager *manager = [processManagerClass sharedInstance];
     RBSProcessHandle *processHandle = predicate
-        ? [PrivClass(RBSProcessHandle) handleForPredicate:predicate error:nil] : nil;
+        ? [BoxResolvePrivateClass(@"RBSProcessHandle",
+               @selector(handleForPredicate:error:))
+               handleForPredicate:predicate error:nil] : nil;
     if (!processHandle || !manager) {
         [self failSceneSetup:@"no process handle"];
         return;
@@ -373,6 +446,7 @@ static void BoxAppendLogLine(NSString *path, NSString *entry) {
     }
     self.contentView.frame = self.view.bounds;
     [self.view addSubview:self.contentView];
+    if (self.homeButton) [self.view bringSubviewToFront:self.homeButton];
     self.contentView.layer.anchorPoint = CGPointMake(0, 0);
     self.contentView.layer.position = CGPointMake(0, 0);
     self.sceneReady = YES;
@@ -450,6 +524,7 @@ static void BoxAppendLogLine(NSString *path, NSString *entry) {
 
 - (void)viewWillLayoutSubviews {
     [super viewWillLayoutSubviews];
+    if (self.homeButton) [self.view bringSubviewToFront:self.homeButton];
     if (!self.usesHostingControllerAPI && self.contentView) {
         // Legacy path: keep the container and presentation views glued
         // to the host bounds; nothing else sizes them.

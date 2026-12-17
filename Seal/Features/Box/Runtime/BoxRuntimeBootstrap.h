@@ -37,6 +37,45 @@ NSString *_Nullable BoxStorageRootPath(void);
 /// Pre-1.1.11 host-private Box root, for migration/compat reads only.
 NSString *_Nullable BoxLegacyStorageRootPath(void);
 
+/// This process's signed `com.apple.security.application-groups`
+/// entitlement values (exact registered names), or an empty array when
+/// the entitlement is absent/unreadable. Single source for the Swift
+/// (BoxStorage) and ObjC (BoxStorageRootPath) candidate lists.
+NSArray<NSString *> *BoxEntitledAppGroups(void);
+
+/// Escape staging root inside the BoxLiveProcess extension's own data
+/// container (`<ext container>/Library/Application Support/Seal/BoxV2`),
+/// for installs where no App Group container is usable by both host
+/// and extension. The host reaches the extension container through the
+/// hotd0g sandbox-extension channel (Glass/WCHotd0g, resolved by dlsym
+/// so the extension binary — which does not link Glass — still links);
+/// the grant handle is held for the host process lifetime, mirroring
+/// WCSandbox's container-tree escape. Returns nil and fills `failure`
+/// with the classified reason (carrier / hotd0g-unavailable / container
+/// not found) when the escape channel cannot be established; failure
+/// is not cached, so a later launch may retry.
+NSString *_Nullable BoxEscapeStagingRootPath(NSString *_Nullable *_Nullable failure);
+
+/// Stage one guest for multitask launch from the escape root: syncs
+/// `Library/<appID>/Guest` (the executable bundle the extension must
+/// mmap from its own container) from `sourceRoot`, and symlinks
+/// `Containers` and `box.log` back to the source root so guest data
+/// and the log stay single-copy. Idempotent; an unchanged guest bundle
+/// (stamp match) is not recopied. Returns the staging root, or nil
+/// with `failure` set. Host process only; may copy gigabytes, call
+/// off the main thread.
+/// Multi-level private-class resolution: exact name, module-prefixed
+/// variants, then a class-list scan for a name-suffix match — every
+/// level verified against `markerSelector` (class or instance method)
+/// so a same-named unrelated class is never accepted. Returns nil
+/// when no level verifies; callers must fail cleanly, not guess.
+Class _Nullable BoxResolvePrivateClass(NSString *name, SEL _Nullable markerSelector);
+
+NSString *_Nullable BoxPrepareEscapeStaging(NSString *appID,
+                                            NSString *containerID,
+                                            NSString *sourceRoot,
+                                            NSString *_Nullable *_Nullable failure);
+
 /// Host-side launch: records the selection in the host defaults, asks
 /// LaunchServices to relaunch Seal itself, then kills this process so the
 /// new process enters the guest in classic mode. appID/containerID are the

@@ -107,6 +107,46 @@ static void BoxWriteHostDefaults(NSDictionary<NSString *, id> *setValues, NSArra
     BoxPurgeCachedPrefsSourcesForDomain(hostBundleId);
 }
 
+// Remove defaults keys only when they still hold the values this
+// process read/wrote: a selection or marker written by a newer launch
+// intent must never be cleared by an older process finishing late.
+static void BoxRemoveDefaultsIfUnchanged(NSUserDefaults *defaults,
+                                         NSDictionary<NSString *, id> *captured) {
+    for (NSString *key in captured) {
+        id current = [defaults objectForKey:key];
+        if (current == captured[key] || [current isEqual:captured[key]]) {
+            [defaults removeObjectForKey:key];
+        }
+    }
+}
+
+static void BoxClearHostDefaultsIfMatching(NSDictionary<NSString *, id> *expected) {
+    NSString *hostBundleId = boxHostBundleIdValue ?: boxHostBundle.bundleIdentifier;
+    if (!hostBundleId) return;
+    bool previousBypass = boxHostPrefsBypass;
+    boxHostPrefsBypass = true;
+    @try {
+        for (NSString *key in expected) {
+            CFPropertyListRef current = CFPreferencesCopyValue(
+                (__bridge CFStringRef)key, (__bridge CFStringRef)hostBundleId,
+                kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+            BOOL matches = current &&
+                [(__bridge id)current isEqual:expected[key]];
+            if (current) CFRelease(current);
+            if (matches) {
+                CFPreferencesSetValue((__bridge CFStringRef)key, NULL,
+                                      (__bridge CFStringRef)hostBundleId,
+                                      kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+            }
+        }
+        CFPreferencesSynchronize((__bridge CFStringRef)hostBundleId,
+                                 kCFPreferencesCurrentUser, kCFPreferencesAnyHost);
+    } @finally {
+        boxHostPrefsBypass = previousBypass;
+    }
+    BoxPurgeCachedPrefsSourcesForDomain(hostBundleId);
+}
+
 // box.error carries its own attribution: which app failed and when.
 // Without it the host could only guess by consumption timing, and a
 // stale error from an earlier guest read as the current launch's
@@ -443,8 +483,16 @@ static BOOL BoxGuestExecutableIsConverted(NSString *executablePath) {
 // HOME. (Bundle overwrite and installed hooks cannot be undone; the
 // process exits after a launch failure.)
 static void BoxCleanupFailedGuestLaunch(NSString *containerHomePath) {
-    BoxWriteHostDefaults(@{}, @[@"boxGuestAppId", @"box.guestRunning"]);
-    [NSUserDefaults.standardUserDefaults removeObjectForKey:@"boxGuestAppId"];
+    // Only clear the gate/marker this launch wrote (matching values).
+    if (boxGuestAppIdValue.length) {
+        BoxClearHostDefaultsIfMatching(@{
+            @"boxGuestAppId": boxGuestAppIdValue,
+            @"box.guestRunning": boxGuestAppIdValue});
+        if ([[NSUserDefaults.standardUserDefaults stringForKey:@"boxGuestAppId"]
+                isEqualToString:boxGuestAppIdValue]) {
+            [NSUserDefaults.standardUserDefaults removeObjectForKey:@"boxGuestAppId"];
+        }
+    }
     [NSUserDefaults.standardUserDefaults synchronize];
     tweakLoaderLoaded = false;
     if (containerHomePath.length) {
@@ -786,15 +834,10 @@ static NSString *invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     }
     appMainImageIndex = guestImageIndex;
     tweakLoaderLoaded = BoxTweakLoaderImageLoaded();
-    // Ready marker for the host: dlopen of the guest executable
-    // succeeded, so presenting the scene will not black-screen.
-    // The host waits for this file before presenting and falls back
-    // to classic mode when it never appears.
-    if (getenv("BOX_ROOT_PATH") && selectedContainer.length) {
-        NSString *flag = [NSString stringWithFormat:@"%s/guest-ready-%@.flag",
-            getenv("BOX_ROOT_PATH"), selectedContainer.lowercaseString];
-        [NSData.data writeToFile:flag atomically:YES];
-    }
+    // The ready marker is written below, just before jumping to the
+    // guest main — after TweakLoader, bundle load and entry-point
+    // checks — so "ready" means the guest is actually about to run,
+    // not merely that dlopen succeeded.
 
     if (dontInjectTweakLoader && !dontLoadTweakLoader) {
         void *tweakHandle = dlopen(tweakLoaderTarget.UTF8String, RTLD_LAZY | RTLD_GLOBAL);
@@ -844,12 +887,26 @@ static NSString *invokeAppMain(NSString *selectedApp, NSString *selectedContaine
         // launch, the guest died without returning (crash/kill).
         BoxWriteHostDefaults(@{@"box.guestRunning": boxGuestAppIdValue}, @[]);
     }
+    // Ready marker for the host: every startup check passed and the
+    // guest main is about to run, so presenting the scene will not
+    // black-screen. The host waits for this file before presenting
+    // and falls back to classic mode when it never appears.
+    if (getenv("BOX_ROOT_PATH") && selectedContainer.length) {
+        NSString *flag = [NSString stringWithFormat:@"%s/guest-ready-%@.flag",
+            getenv("BOX_ROOT_PATH"), selectedContainer.lowercaseString];
+        BOOL wrote = [NSData.data writeToFile:flag atomically:YES];
+        NSLog(@"[BoxBootstrap] guest ready flag wrote=%d", wrote);
+    }
     NSLog(@"[BoxBootstrap] jumping to main %p", appMain);
     if (argc > 0 && argv) {
         argv[0] = (char *)appExecPath;
     }
     int ret = appMain(argc, argv, environ);
-    BoxWriteHostDefaults(@{}, @[@"box.guestRunning", @"boxGuestAppId"]);
+    if (boxGuestAppIdValue.length) {
+        BoxClearHostDefaultsIfMatching(@{
+            @"box.guestRunning": boxGuestAppIdValue,
+            @"boxGuestAppId": boxGuestAppIdValue});
+    }
     if (ret == 0) {
         // Clean exit is not an error; do not surface a fake box.error.
         return nil;
@@ -859,8 +916,12 @@ static NSString *invokeAppMain(NSString *selectedApp, NSString *selectedContaine
 
 static void exceptionHandler(NSException *exception) {
     NSString *error = [NSString stringWithFormat:@"%@\nCall stack: %@", exception.reason, exception.callStackSymbols];
-    BoxWriteHostDefaults(BoxLaunchErrorValues(error, boxGuestAppIdValue),
-                         @[@"box.guestRunning", @"boxGuestAppId"]);
+    BoxWriteHostDefaults(BoxLaunchErrorValues(error, boxGuestAppIdValue), @[]);
+    if (boxGuestAppIdValue.length) {
+        BoxClearHostDefaultsIfMatching(@{
+            @"box.guestRunning": boxGuestAppIdValue,
+            @"boxGuestAppId": boxGuestAppIdValue});
+    }
 }
 
 static void BoxReturnLog(NSString *line);
@@ -942,10 +1003,14 @@ int BoxBootstrapMain(int argc, char *argv[]) {
                 crashedGuest,
                 [boxHostDefaults stringForKey:@"box.error"] ? @"present" : @"none"]);
             // A stale crash error from before the return must not greet
-            // the user as this return's failure either.
-            [boxHostDefaults removeObjectForKey:@"box.error"];
-            [boxHostDefaults removeObjectForKey:@"box.errorAppID"];
-            [boxHostDefaults removeObjectForKey:@"box.errorAt"];
+            // the user as this return's failure either. Clear only the
+            // values read here, not a newer error written since.
+            NSMutableDictionary *capturedError = [NSMutableDictionary dictionary];
+            for (NSString *key in @[@"box.error", @"box.errorAppID", @"box.errorAt"]) {
+                id value = [boxHostDefaults objectForKey:key];
+                if (value) capturedError[key] = value;
+            }
+            BoxRemoveDefaultsIfUnchanged(boxHostDefaults, capturedError);
         } else if (crashedGuest.length && !getenv("BOX_LIVEPROCESS") &&
             ![boxHostDefaults stringForKey:@"box.error"]) {
             NSDictionary *values = BoxLaunchErrorValues(
@@ -955,20 +1020,28 @@ int BoxBootstrapMain(int argc, char *argv[]) {
                 [boxHostDefaults setObject:values[key] forKey:key];
             }
         }
-        // Host UI path: never leave a stale TweakLoader gate behind.
-        [boxHostDefaults removeObjectForKey:@"box.selectedAppID"];
-        [boxHostDefaults removeObjectForKey:@"box.selectedContainerID"];
-        [boxHostDefaults removeObjectForKey:@"box.launchURL"];
-        [boxHostDefaults removeObjectForKey:@"boxGuestAppId"];
-        [boxHostDefaults removeObjectForKey:@"box.guestRunning"];
+        // Host UI path: never leave a stale TweakLoader gate behind,
+        // but only clear the values this process consumed — a newer
+        // selection written since must survive.
+        NSMutableDictionary *captured = [NSMutableDictionary dictionary];
+        if (returnToHostSelection) captured[@"box.selectedAppID"] = @"ui";
+        if (selectedContainer) captured[@"box.selectedContainerID"] = selectedContainer;
+        if (launchUrl) captured[@"box.launchURL"] = launchUrl;
+        id gate = [boxHostDefaults objectForKey:@"boxGuestAppId"];
+        if (gate) captured[@"boxGuestAppId"] = gate;
+        if (crashedGuest) captured[@"box.guestRunning"] = crashedGuest;
+        BoxRemoveDefaultsIfUnchanged(boxHostDefaults, captured);
         [boxHostDefaults synchronize];
         return BOX_BOOTSTRAP_RUN_HOST;
     }
 
-    // Clear the selection before entering the guest so a crash cannot loop.
-    [boxHostDefaults removeObjectForKey:@"box.selectedAppID"];
-    [boxHostDefaults removeObjectForKey:@"box.selectedContainerID"];
-    [boxHostDefaults removeObjectForKey:@"box.launchURL"];
+    // Clear the selection before entering the guest so a crash cannot
+    // loop — only the values consumed here.
+    NSMutableDictionary *capturedSelection = [NSMutableDictionary dictionary];
+    capturedSelection[@"box.selectedAppID"] = selectedApp;
+    if (selectedContainer) capturedSelection[@"box.selectedContainerID"] = selectedContainer;
+    if (launchUrl) capturedSelection[@"box.launchURL"] = launchUrl;
+    BoxRemoveDefaultsIfUnchanged(boxHostDefaults, capturedSelection);
     [boxHostDefaults synchronize];
     boxLaunchURLValue = launchUrl;
 
@@ -976,8 +1049,12 @@ int BoxBootstrapMain(int argc, char *argv[]) {
     NSString *appError = invokeAppMain(selectedApp, selectedContainer, argc, argv);
     BoxReturnLog([NSString stringWithFormat:@"invokeAppMain returned error=%@", appError]);
     if (appError) {
-        BoxWriteHostDefaults(BoxLaunchErrorValues(appError, selectedApp),
-                             @[@"boxGuestAppId", @"box.guestRunning"]);
+        BoxWriteHostDefaults(BoxLaunchErrorValues(appError, selectedApp), @[]);
+        if (boxGuestAppIdValue.length) {
+            BoxClearHostDefaultsIfMatching(@{
+                @"boxGuestAppId": boxGuestAppIdValue,
+                @"box.guestRunning": boxGuestAppIdValue});
+        }
         // Potentially unrecoverable state; exit now. The next launch shows
         // the Seal UI, which consumes box.error.
         return 1;
@@ -1017,9 +1094,12 @@ NSString *BoxConsumeLaunchError(void) {
     NSUserDefaults *defaults = boxHostDefaults ?: NSUserDefaults.standardUserDefaults;
     NSString *error = [defaults stringForKey:@"box.error"];
     if (error) {
-        [defaults removeObjectForKey:@"box.error"];
-        [defaults removeObjectForKey:@"box.errorAppID"];
-        [defaults removeObjectForKey:@"box.errorAt"];
+        NSMutableDictionary *captured = [NSMutableDictionary dictionary];
+        for (NSString *key in @[@"box.error", @"box.errorAppID", @"box.errorAt"]) {
+            id value = [defaults objectForKey:key];
+            if (value) captured[key] = value;
+        }
+        BoxRemoveDefaultsIfUnchanged(defaults, captured);
         [defaults synchronize];
     }
     return error;
