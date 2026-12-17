@@ -17,6 +17,28 @@ import Testing
 struct DeviceChannelTransientPolicyTests {
 
     @Test
+    func onlyExternalTransportFailuresCanStopTheBatchForVPNSetup() {
+        for code in ["SEAL-INSTALL-701", "SEAL-INSTALL-710", "SEAL-VPN-011"] {
+            let failure = ImportFailure(title: "", reason: "", recovery: "", code: code, condition: .tunnelUnavailable)
+            #expect(DeviceChannelTransientPolicy.needsExternalVPN(failure))
+        }
+        for code in ["SEAL-INSTALL-709", "SEAL-INSTALL-708", "SEAL-PAIR-205", "SEAL-INSTALL-702t"] {
+            let failure = ImportFailure(title: "", reason: "", recovery: "", code: code, condition: .tunnelUnavailable)
+            #expect(!DeviceChannelTransientPolicy.needsExternalVPN(failure))
+        }
+    }
+
+    @Test
+    func waitingForVPNSelectionDoesNotRetryTheWholeSignature() {
+        let disabled = ImportFailure(title: "", reason: "", recovery: SealVPNRoutePolicy.enableTunnelTitle,
+                                     code: "SEAL-INSTALL-701", condition: .tunnelUnavailable)
+        #expect(!DeviceChannelTransientPolicy.needsExternalVPN(disabled))
+        #expect(!DeviceChannelTransientPolicy.isTransientChannelFailure(disabled))
+        #expect(!DeviceChannelTransientPolicy.isRetryableFailureCode("SEAL-VPN-011"))
+        #expect(DeviceChannelTransientPolicy.isRetryableFailureCode("SEAL-INSTALL-701"))
+    }
+
+    @Test
     func rustDeviceSocketFailureNeedsReconnection() {
         let socket = NSError(domain: "minimuxer", code: 1)
         #expect(DeviceChannelTransientPolicy.isTransientChannelFailure(socket))

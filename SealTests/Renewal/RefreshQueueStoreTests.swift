@@ -25,6 +25,23 @@ struct RefreshQueueStoreTests {
     }
 
     @Test
+    func previousBatchCannotConfirmANewManualOrShortcutRenewal() async throws {
+        for shortcut in [false, true] {
+            let store = makeStore()
+            let round = UUID()
+            var item = RefreshQueueItem(appID: UUID(), accountID: UUID(), state: .running)
+            if shortcut { item.shortcutRoundID = round } else { item.resultRoundID = round }
+            try await store.replace(with: [item])
+            let stale = try await store.recoverInterrupted(settled: [item.appID: .completed], settledRoundID: UUID())
+            #expect(stale.settledFromResult == 0)
+            #expect(try await store.load().first?.state == .unknown)
+            let current = try await store.recoverInterrupted(settled: [item.appID: .completed], settledRoundID: round)
+            #expect(current.settledFromResult == 1)
+            #expect(try await store.load().first?.state == .completed)
+        }
+    }
+
+    @Test
     func onlyMatchingInstallAttemptCanSettlePendingRenewal() async throws {
         let store = makeStore()
         let item = RefreshQueueItem(appID: UUID(), accountID: UUID())

@@ -30,12 +30,13 @@ struct ImportWorkflowTests {
             fileStore: environment.fileStore,
             appStore: environment.appStore,
             runningSealBundleIdentifier: "com.mjorb.seal",
-            importsSealAsNewApp: true
+            runningSealUsesDistributionCertificate: true
         )
 
         await workflow.prepare(sourceURL: source)
         let draft = try requireDraft(await workflow.state)
         #expect(draft.versionCheck == .alreadyLatest(version: "1.0", installedAppID: installed.id))
+        #expect(!draft.offersSealCopy)
         await workflow.confirm(target: target)
         let imported = try requireCompleted(await workflow.state)
         #expect(!imported.isSeal)
@@ -45,6 +46,128 @@ struct ImportWorkflowTests {
         #expect(imported.preferredBundleIdentifier == nil)
         let records = try await environment.appStore.fetchAll()
         #expect(records.contains { $0.id == installed.id && $0.belongsInInstalledList })
+    }
+
+    @Test(arguments: ["com.mjorb.seal", "app.example.installed"])
+    func certificateSealUpgradeBindsRunningRecord(sourceID: String) async throws {
+        let environment = try makeEnvironment()
+        defer { try? FileManager.default.removeItem(at: environment.root) }
+        let runningID = "app.example.installed"
+        let installed = AppRecord(
+            originalBundleIdentifier: "com.mjorb.seal", mappedBundleIdentifier: runningID,
+            name: "Seal", version: "1.1.1.17", buildNumber: "1", size: 1,
+            state: .installed, signingTeamID: "TEAM000001", ipaRelativePath: "",
+            isSeal: true, importedAt: Date()
+        )
+        try await environment.appStore.save(installed)
+        let source = try IPAArchiveFixture.make(apps: [
+            .init(directoryName: "Seal.app", bundleIdentifier: sourceID,
+                  name: "Seal", version: "1.1.1.18", buildNumber: "1")
+        ])
+        defer { try? FileManager.default.removeItem(at: source.deletingLastPathComponent()) }
+        let workflow = ImportWorkflow(
+            parser: IPAParserService(), fileStore: environment.fileStore, appStore: environment.appStore,
+            runningSealBundleIdentifier: runningID, runningSealUsesDistributionCertificate: true
+        )
+        await workflow.prepare(sourceURL: source)
+        let draft = try requireDraft(await workflow.state)
+        #expect(draft.versionCheck == .upgrade(oldVersion: "1.1.1.17", newVersion: "1.1.1.18"))
+        #expect(draft.isSelfUpdate)
+        #expect(draft.offersSealCopy)
+        #expect(draft.selfUpdateTargetRecordID == installed.id)
+        await workflow.confirm(target: .replaceInstalled(appID: installed.id))
+        let pending = try requireCompleted(await workflow.state)
+        #expect(pending.isSeal)
+        #expect(!pending.isStandaloneSealCopy)
+        #expect(pending.replacesInstalledAppID == installed.id)
+        #expect(pending.mappedBundleIdentifier == runningID)
+        #expect(pending.signingTeamID == installed.signingTeamID)
+        let records = try await environment.appStore.fetchAll()
+        #expect(records.contains { $0.id == installed.id && $0.version == "1.1.1.17" })
+    }
+
+    @Test(arguments: ["1.1.1.16", "1.1.1.18"], [true, false])
+    func differentSealVersionCanBeImportedIndependently(version: String, certificate: Bool) async throws {
+        for sourceID in ["com.mjorb.seal", "app.example.installed"] {
+            try await verifySealCopy(version: version, sourceID: sourceID, certificate: certificate)
+        }
+    }
+
+    private func verifySealCopy(version: String, sourceID: String, certificate: Bool) async throws {
+        let environment = try makeEnvironment()
+        defer { try? FileManager.default.removeItem(at: environment.root) }
+        let runningID = "app.example.installed"
+        let installed = AppRecord(
+            originalBundleIdentifier: "com.mjorb.seal", mappedBundleIdentifier: runningID,
+            name: "Seal", version: "1.1.1.17", buildNumber: "1", size: 1,
+            state: .installed, signingTeamID: "TEAM000001", ipaRelativePath: "",
+            isSeal: true, importedAt: Date()
+        )
+        try await environment.appStore.save(installed)
+        let source = try IPAArchiveFixture.make(apps: [
+            .init(directoryName: "Seal.app", bundleIdentifier: sourceID,
+                  name: "Seal", version: version, buildNumber: "1")
+        ])
+        defer { try? FileManager.default.removeItem(at: source.deletingLastPathComponent()) }
+        let workflow = ImportWorkflow(
+            parser: IPAParserService(), fileStore: environment.fileStore, appStore: environment.appStore,
+            runningSealBundleIdentifier: runningID, runningSealUsesDistributionCertificate: certificate
+        )
+        await workflow.prepare(sourceURL: source)
+        let draft = try requireDraft(await workflow.state)
+        #expect(draft.isSelfUpdate)
+        #expect(draft.offersSealCopy)
+        #expect(draft.selfUpdateTargetRecordID == installed.id)
+        await workflow.confirm(target: .newCopy)
+        let copy = try requireCompleted(await workflow.state)
+        #expect(copy.id != installed.id)
+        #expect(copy.version == version)
+        #expect(copy.isStandaloneSealCopy && !copy.isSeal)
+        #expect(copy.belongsInUnsignedList)
+        #expect(copy.replacesInstalledAppID == nil)
+        #expect(copy.mappedBundleIdentifier == nil && copy.preferredBundleIdentifier == nil)
+        #expect(copy.signingTeamID == nil && copy.accountID == nil)
+        let records = try await environment.appStore.fetchAll()
+        #expect(records.count == 2)
+        #expect(records.contains { $0.id == installed.id && $0.version == installed.version && $0.belongsInInstalledList })
+    }
+
+    @Test(arguments: [true, false])
+    func updateAndDownloadEntriesKeepTheirExistingTargets(certificate: Bool) async throws {
+        let environment = try makeEnvironment()
+        defer { try? FileManager.default.removeItem(at: environment.root) }
+        let runningID = "app.example.installed"
+        let installed = AppRecord(
+            originalBundleIdentifier: "com.mjorb.seal", mappedBundleIdentifier: runningID,
+            name: "Seal", version: "1.0", buildNumber: "1", size: 1, state: .installed,
+            ipaRelativePath: "", isSeal: true, importedAt: Date()
+        )
+        try await environment.appStore.save(installed)
+        let source = try IPAArchiveFixture.make(apps: [
+            .init(directoryName: "Seal.app", bundleIdentifier: "com.mjorb.seal",
+                  name: "Seal", version: "1.0", buildNumber: "2")
+        ])
+        defer { try? FileManager.default.removeItem(at: source.deletingLastPathComponent()) }
+        let workflow = ImportWorkflow(
+            parser: IPAParserService(), fileStore: environment.fileStore, appStore: environment.appStore,
+            runningSealBundleIdentifier: runningID, runningSealUsesDistributionCertificate: certificate
+        )
+        await workflow.prepare(sourceURL: source, isSelfUpdate: true)
+        let update = try requireDraft(await workflow.state)
+        #expect(update.isSelfUpdate && !update.offersSealCopy)
+        #expect(update.selfUpdateTargetRecordID == installed.id)
+        await workflow.cancel()
+
+        await workflow.prepare(sourceURL: source, directlyToPending: true)
+        let download = try requireDraft(await workflow.state)
+        #expect(!download.offersSealCopy)
+        #expect(download.isSelfUpdate == certificate)
+        await workflow.cancel()
+
+        await workflow.prepare(sourceURL: source)
+        let manual = try requireDraft(await workflow.state)
+        #expect(manual.offersSealCopy && manual.selfUpdateTargetRecordID == installed.id)
+        await workflow.cancel()
     }
 
     @Test

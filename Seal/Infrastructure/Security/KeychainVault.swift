@@ -120,7 +120,8 @@ actor KeychainVault {
     /// 命中即自愈回填当前 UUID 键与保险库关联，之后走回快路径。
     func load(accountID: UUID, accountIdentifier: String? = nil) async throws -> AccountSecret? {
         await ensureMigrated()
-        if let secret = try rawLoad(key: accountID.uuidString) {
+        if let secret = try rawLoad(key: accountID.uuidString),
+           accountIdentifier == nil || secret.accountIdentifier == accountIdentifier {
             // 主存命中顺手补齐保险库（旧版本只有钥匙串一份时，保险库靠读路径长出来）。
             _ = await synchronizeVault(secret, accountID: accountID)
             return secret
@@ -128,7 +129,8 @@ actor KeychainVault {
         var accountScopedVaultFailure: Error?
         if let vaultStore {
             do {
-                if let healed = try await vaultStore.secret(forAccountID: accountID) {
+                if let healed = try await vaultStore.secret(forAccountID: accountID),
+                   accountIdentifier == nil || healed.accountIdentifier == accountIdentifier {
                     try healKeychain(with: healed, accountID: accountID)
                     return healed
                 }
@@ -148,7 +150,7 @@ actor KeychainVault {
         var candidates: [AccountSecret] = []
         var keychainScanFailure: Error?
         do {
-            candidates.append(contentsOf: try allKeyedSecretsStrict().map(\.secret))
+            candidates.append(contentsOf: try allKeyedSecrets(strict: true).map(\.secret))
         } catch {
             keychainScanFailure = error
         }
@@ -195,7 +197,7 @@ actor KeychainVault {
             noteCredentialVaultProblem(
                 "账号已通过 Apple 验证；加密凭据副本或其钥匙不可用，已改从钥匙串查找原签名材料。"
             )
-            let keyedSecrets = try allKeyedSecretsStrict()
+            let keyedSecrets = try allKeyedSecrets(strict: true)
             return CredentialIdentityMatcher.match(
                 accountIdentifier: accountIdentifier,
                 in: keyedSecrets.map(\.secret)
@@ -225,7 +227,7 @@ actor KeychainVault {
             }
         }
         // 存量兜底：迁移未覆盖到的旧 UUID 条目按 secret 内容里的登录 ID 匹配。
-        let keyedSecrets = try allKeyedSecretsStrict()
+        let keyedSecrets = try allKeyedSecrets(strict: true)
         for item in keyedSecrets where LoginIDNormalizer.vaultKey(forLoginID: item.secret.email) == normalizedKey {
             try healKeychain(with: item.secret, accountID: nil)
             _ = await synchronizeVault(item.secret, accountID: nil)
@@ -244,19 +246,30 @@ actor KeychainVault {
     /// `loadAllSecretsIncludingVault()` —— 两个 R125 消费方（续签接管 / 证书页自管理）
     /// 切过去需要同步改 R125 断言，已列 part-7 报告「待拍板」，不在本批擅自迁移。
     func loadAllSecrets() throws -> [AccountSecret] {
+        try allKeyedSecrets().map(\.secret)
+    }
+
+    /// 扫描失败不等于没有凭据。普通迁移容忍无法解码的旧记录，账号恢复必须严格读取。
+    private func allKeyedSecrets(strict: Bool = false) throws -> [(key: String, secret: AccountSecret)] {
         var request = baseQuery()
-        request[kSecReturnData as String] = true
         request[kSecMatchLimit as String] = kSecMatchLimitAll
-
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(request as CFDictionary, &result)
-        if status == errSecItemNotFound { return [] }
-        guard status == errSecSuccess else { throw KeychainError(status: status) }
-
-        let dataItems = (result as? [Any])?.compactMap { $0 as? Data }
-            ?? (result as? Data).map { [$0] }
-            ?? []
-        return dataItems.compactMap { try? decoder.decode(AccountSecret.self, from: $0) }
+        let items = KeychainPasswordItems()
+        let rows = try items.metadata(matching: request)
+        var secrets: [(key: String, secret: AccountSecret)] = []
+        secrets.reserveCapacity(rows.count)
+        for row in rows {
+            guard let key = row[kSecAttrAccount as String] as? String else {
+                if strict { throw KeychainScanFailure.malformedEntry }
+                continue
+            }
+            let data = try items.read(row)
+            guard let secret = try? decoder.decode(AccountSecret.self, from: data) else {
+                if strict { throw KeychainScanFailure.unreadableEntry }
+                continue
+            }
+            secrets.append((key: key, secret: secret))
+        }
+        return secrets
     }
 
     /// `loadAllSecrets()` 的保险库合并版：钥匙串枚举 + 保险库条目（按指纹去重）。
@@ -495,62 +508,6 @@ actor KeychainVault {
         }
     }
 
-    /// 枚举本 service 下全部 (键, secret)：供幂等迁移与副本重建使用。
-    /// 解码失败的条目（如异形数据）跳过，不让一条坏数据挡住迁移；账号“是否缺失”
-    /// 判定必须使用下方严格版本，不能将被跳过的条目当成不存在。
-    private func allKeyedSecrets() throws -> [(key: String, secret: AccountSecret)] {
-        var request = baseQuery()
-        request[kSecReturnData as String] = true
-        request[kSecReturnAttributes as String] = true
-        request[kSecMatchLimit as String] = kSecMatchLimitAll
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(request as CFDictionary, &result)
-        if status == errSecItemNotFound { return [] }
-        guard status == errSecSuccess else { throw KeychainError(status: status) }
-        let items = (result as? [Any]) ?? (result.map { [$0] } ?? [])
-        return items.compactMap { item in
-            guard let dict = item as? [String: Any],
-                  let key = dict[kSecAttrAccount as String] as? String,
-                  let data = dict[kSecValueData as String] as? Data,
-                  let secret = try? decoder.decode(AccountSecret.self, from: data)
-            else { return nil }
-            return (key: key, secret: secret)
-        }
-    }
-
-    /// 账号恢复必须区分「扫描完毕且不存在」与「扫描到无法解码的条目」。
-    /// 普通迁移仍使用上面的容错扫描；这里遇到任何结构异常或解码失败都抛错，
-    /// 防止把未读完的钥匙串误判为凭据不存在，继而将 Apple ID 标成待验证。
-    private func allKeyedSecretsStrict() throws -> [(key: String, secret: AccountSecret)] {
-        var request = baseQuery()
-        request[kSecReturnData as String] = true
-        request[kSecReturnAttributes as String] = true
-        request[kSecMatchLimit as String] = kSecMatchLimitAll
-
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(request as CFDictionary, &result)
-        if status == errSecItemNotFound { return [] }
-        guard status == errSecSuccess else { throw KeychainError(status: status) }
-        guard let result else { throw KeychainScanFailure.unexpectedResult }
-        let items = (result as? [Any]) ?? [result]
-        var secrets: [(key: String, secret: AccountSecret)] = []
-        secrets.reserveCapacity(items.count)
-        for item in items {
-            guard let dict = item as? [String: Any],
-                  let key = dict[kSecAttrAccount as String] as? String,
-                  let data = dict[kSecValueData as String] as? Data
-            else {
-                throw KeychainScanFailure.malformedEntry
-            }
-            do {
-                secrets.append((key: key, secret: try decoder.decode(AccountSecret.self, from: data)))
-            } catch {
-                throw KeychainScanFailure.unreadableEntry
-            }
-        }
-        return secrets
-    }
-
     private func query(forKey key: String) -> [String: Any] {
         var request = baseQuery()
         request[kSecAttrAccount as String] = key
@@ -567,14 +524,11 @@ actor KeychainVault {
 }
 
 private enum KeychainScanFailure: LocalizedError {
-    case unexpectedResult
     case malformedEntry
     case unreadableEntry
 
     var errorDescription: String? {
         switch self {
-        case .unexpectedResult:
-            return "钥匙串扫描未返回结果，无法确认账号凭据是否存在。"
         case .malformedEntry:
             return "钥匙串包含无法识别的账号凭据条目，无法确认账号凭据是否存在。"
         case .unreadableEntry:

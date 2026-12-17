@@ -250,6 +250,7 @@ actor CoreDataAppStore: AppStore {
         }
 
         let candidateLegacyModels = [
+            CoreDataModel.makeLegacyV9(),
             CoreDataModel.makeLegacyV8(),
             CoreDataModel.makeLegacyV7(),
             CoreDataModel.makeLegacyV6(),
@@ -262,7 +263,12 @@ actor CoreDataAppStore: AppStore {
         guard let legacyModel = candidateLegacyModels.first(where: {
             $0.isConfiguration(withName: nil, compatibleWithStoreMetadata: metadata)
         }) else {
-            throw AppStoreError.invalidConfiguration
+            throw ImportFailure(
+                title: "本地数据版本不兼容",
+                reason: "请保留当前 Seal，不要卸载或清除数据。",
+                recovery: "使用原签名身份和应用标识，覆盖安装上次可用版本或更新版",
+                code: "SEAL-APP-006"
+            )
         }
 
         let mapping = try NSMappingModel.inferredMappingModel(
@@ -443,6 +449,7 @@ actor CoreDataAppStore: AppStore {
         object.setValue(record.signedArtifactStatus?.rawValue, forKey: "signedArtifactStatusRaw")
         object.setValue(record.appliedMemoryLimitMode, forKey: "appliedMemoryLimitMode")
         object.setValue(record.installedAppMarkerVersion, forKey: "installedAppMarkerVersion")
+        object.setValue(record.certificateBundleIDDraft, forKey: "certificateBundleIDDraft")
         object.setValue(record.preferredBundleIdentifier, forKey: "preferredBundleIdentifier")
         object.setValue(record.preferredDisplayName, forKey: "preferredDisplayName")
         object.setValue(record.preferredIconRelativePath, forKey: "preferredIconRelativePath")
@@ -577,6 +584,7 @@ actor CoreDataAppStore: AppStore {
             appliedMemoryLimitMode: (object.value(forKey: "appliedMemoryLimitMode") as? NSNumber)?.intValue,
             installedAppMarkerVersion: (object.value(forKey: "installedAppMarkerVersion") as? NSNumber)?.intValue,
             preferredBundleIdentifier: object.value(forKey: "preferredBundleIdentifier") as? String,
+            certificateBundleIDDraft: object.value(forKey: "certificateBundleIDDraft") as? String,
             preferredDisplayName: object.value(forKey: "preferredDisplayName") as? String,
             preferredIconRelativePath: object.value(forKey: "preferredIconRelativePath") as? String,
             lastInstallFailureCode: object.value(forKey: "lastInstallFailureCode") as? String,

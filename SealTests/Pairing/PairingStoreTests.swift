@@ -1,8 +1,80 @@
 import Foundation
+import Darwin
+import Network
 import Testing
 @testable import Seal
 
 struct PairingStoreTests {
+    @Test
+    func passiveDeviceAccessRequiresWiFiAndTheSameRoute() {
+        let allowed = DeviceNetworkPathPolicy.permitsPassiveCheck
+        #expect(!allowed(false, "loopback", "loopback"))
+        #expect(!allowed(false, "offline", "wifi"))
+        #expect(!allowed(true, "wifi", "changed"))
+        #expect(allowed(true, "wifi", "wifi"))
+    }
+
+    @Test
+    func networkAvailabilityUsesEitherUsablePathAndWaitsForBothNegatives() {
+        let supports = DeviceNetworkPathPolicy.supportsInterface
+        #expect(supports(.satisfied, true, false))
+        #expect(supports(.satisfied, false, true))
+        #expect(!supports(.satisfied, false, false))
+        #expect(!supports(.unsatisfied, true, true))
+
+        let availability = DeviceNetworkPathPolicy.availability
+        #expect(availability(true, false) == true)
+        #expect(availability(false, true) == true)
+        #expect(availability(false, nil) == nil)
+        #expect(availability(nil, false) == nil)
+        #expect(availability(false, false) == false)
+    }
+
+    @Test
+    func serviceAddressParserKeepsAllFamiliesAndTheirOwnPort() {
+        var first = sockaddr_in()
+        first.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        first.sin_family = sa_family_t(AF_INET)
+        _ = "127.0.0.1".withCString { inet_pton(AF_INET, $0, &first.sin_addr) }
+        var second = sockaddr_in6()
+        second.sin6_len = UInt8(MemoryLayout<sockaddr_in6>.size)
+        second.sin6_family = sa_family_t(AF_INET6)
+        _ = "::1".withCString { inet_pton(AF_INET6, $0, &second.sin6_addr) }
+        let data = [withUnsafeBytes(of: first) { Data($0) }, withUnsafeBytes(of: second) { Data($0) }]
+        let endpoints = RemotePairingPortDiscovery.endpoints(from: data + [data[0]],
+            servicePort: 50123, interfaceIndex: nil, requireLoopback: true)
+        #expect(endpoints == [.init(host: "127.0.0.1", port: 50123), .init(host: "::1", port: 50123)])
+        #expect(RemotePairingPortDiscovery.endpoints(from: [Data([16, 2])], servicePort: 50123,
+            interfaceIndex: nil, requireLoopback: false).isEmpty)
+    }
+
+    @Test
+    func localFallbackRequiresReachabilityAndKeepsAdvertisedEndpointsFirst() {
+        let discovered = RemotePairingServiceEndpoint(host: "127.0.0.1", port: 50123)
+        let remote = RemotePairingServiceEndpoint(host: "192.168.1.99", port: 49152)
+        let fallback = RemotePairingServiceEndpoint(host: "127.0.0.1", port: 49152)
+        #expect(RemotePairingServiceEndpoint.localFallbackCandidates(
+            advertised: [], knownPort: 49152, loopbackIsReachable: false).isEmpty)
+        #expect(RemotePairingServiceEndpoint.localFallbackCandidates(
+            advertised: [remote, discovered, discovered], knownPort: 49152, loopbackIsReachable: true) == [discovered, fallback])
+        #expect(RemotePairingServiceEndpoint.localFallbackCandidates(
+            advertised: [fallback], knownPort: 49152, loopbackIsReachable: true) == [fallback])
+        #expect(RemotePairingServiceEndpoint.localFallbackCandidates(
+            advertised: [], knownPort: 0, loopbackIsReachable: true).isEmpty)
+    }
+
+    @Test
+    func ipv6LoopbackIsPreservedButRemoteIPv6IsNotLocalFallback() {
+        let ipv6 = RemotePairingServiceEndpoint(host: "::1", port: 49152)
+        let remote = RemotePairingServiceEndpoint(host: "fe80::1234%en0", port: 49152)
+        #expect(RemotePairingServiceEndpoint.localFallbackCandidates(
+            advertised: [remote], knownPort: 49152, loopbackIsReachable: false,
+            ipv6LoopbackIsReachable: true) == [ipv6])
+        #expect(ipv6.diagnosticAddress == "[::1]:49152")
+        #expect(RemotePairingServiceEndpoint.isLoopbackHost("::1%lo0"))
+        #expect(!RemotePairingServiceEndpoint.isLoopbackHost("127.999.0.1"))
+    }
+
     @Test
     func firstPairingVerificationRequiresWiFiAndExistingLoopback() {
         for wifi in [false, true] {
@@ -26,6 +98,28 @@ struct PairingStoreTests {
         #expect(RemotePairingServiceEndpoint.orderedForRetry(endpoints, after: other) == endpoints)
         #expect(RemotePairingServiceEndpoint.orderedForRetry([first], after: other) == [first])
         #expect(RemotePairingServiceEndpoint.orderedForRetry([first, nextPort], after: other) == [first, nextPort])
+    }
+
+    @Test @MainActor
+    func pendingCredentialsDoNotReserveDeviceServicesForInventory() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let source = root.appending(path: "Source.plist")
+        try PropertyListSerialization.data(
+            fromPropertyList: standardPairingDictionary(udid: "device-123"), format: .binary, options: 0
+        ).write(to: source)
+        let store = PairingStore(fileURL: root.appending(path: "Pairing.plist"))
+        _ = try await store.importFile(at: source)
+        let coordinator = OperationCoordinator()
+        let scanner = DeviceInstalledAppScanner(operationCoordinator: coordinator, pairingStore: store)
+        #expect(await scanner.scanProfileSummaries() == nil)
+        #expect(await scanner.scanUserApplications() == nil)
+        #expect(!coordinator.hasActiveDeviceWork)
+        let lease = try #require(coordinator.begin(.resettingPairing))
+        defer { coordinator.end(lease) }
+        #expect(await scanner.scanProfileSummaries() == nil)
+        #expect(try await store.current()?.validationStatus == .unverified)
     }
 
     @Test
@@ -135,6 +229,28 @@ struct PairingStoreTests {
         #expect(rejected.effectiveDeviceIdentifier == "device-123")
         try await store.restoreVerificationIfRejected(for: contents, deviceIdentifier: "device-123")
         #expect(try await store.current()?.isPaired == true)
+    }
+
+    @Test
+    func validatingRejectedReplacementClosesTheOldPairingBackup() async throws {
+        let root = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let source = root.appending(path: "Source.plist")
+        let store = PairingStore(fileURL: root.appending(path: "Pairing.plist"))
+        for device in ["device-A", "device-B"] {
+            try PropertyListSerialization.data(
+                fromPropertyList: standardPairingDictionary(udid: device), format: .xml, options: 0
+            ).write(to: source)
+            _ = try await store.importFile(at: source)
+            if device == "device-A" { _ = try await store.markValidated(deviceIdentifier: device) }
+        }
+        let credentials = try await store.contents()
+        try await store.recordExplicitRejection(for: credentials)
+        #expect(try await store.current()?.validationStatus == .credentialsRejected)
+        try await store.restoreVerificationIfRejected(for: credentials, deviceIdentifier: "device-B")
+        #expect(try await store.restoreBackupIfPresent() == nil)
+        #expect(try await store.current()?.effectiveDeviceIdentifier == "device-B")
     }
 
     @Test

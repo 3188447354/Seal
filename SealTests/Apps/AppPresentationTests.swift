@@ -6,6 +6,59 @@ struct AppPresentationTests {
     private let now = Date(timeIntervalSince1970: 1_752_000_000)
 
     @Test
+    func pluginEmptyStateTracksVisibleItemsAndSavedChangesSeparately() {
+        let original = IPAPluginPlan()
+        var plan = original
+        #expect(plan.hasNoVisiblePlugins(in: []))
+        plan.additions.append(.init(id: UUID(), name: "Example.dylib"))
+        #expect(!plan.hasNoVisiblePlugins(in: []))
+        let saved = plan
+        plan.additions.removeAll()
+        #expect(plan.hasNoVisiblePlugins(in: []))
+        #expect(plan == original)
+        #expect(plan != saved)
+        let item = IPAPluginLibrary(path: "Frameworks/Example.dylib", components: [])
+        #expect(!plan.hasNoVisiblePlugins(in: [item]))
+        plan.removals.insert(item.path)
+        #expect(plan.hasNoVisiblePlugins(in: [item]))
+        #expect(plan != original)
+        plan.removals.remove(item.path)
+        #expect(plan == original)
+    }
+
+    @Test
+    func installedSealLeadsItsSigningGroup() {
+        var seal = makeApp(state: .installed, expiryDate: nil, isSeal: true)
+        var other = makeApp(state: .installed, expiryDate: .distantFuture)
+        other.capabilityValidationStatus = AppRecord.importedCertificateValidationStatus
+        var pinned = makeApp(state: .installed, expiryDate: now)
+        pinned.accountID = UUID()
+        pinned.isPinned = true
+        var regular = makeApp(state: .installed, expiryDate: .distantFuture)
+        regular.accountID = UUID()
+
+        func order(_ apps: [AppRecord]) -> [UUID] {
+            apps.sorted(by: AppsViewModel.installedListOrder).map(\.id)
+        }
+        #expect(order([regular, other, pinned, seal]) == [seal.id, pinned.id, regular.id, other.id])
+        seal.accountID = UUID()
+        #expect(order([regular, pinned, other, seal]) == [seal.id, pinned.id, regular.id, other.id])
+        seal.accountID = nil
+        seal.capabilityValidationStatus = AppRecord.importedCertificateValidationStatus
+        #expect(order([seal, regular, other, pinned]) == [pinned.id, regular.id, seal.id, other.id])
+        #expect(order([other, seal]) == [seal.id, other.id])
+        pinned.needsIPAImport = true
+        #expect(order([pinned, other, seal, regular]) == [regular.id, pinned.id, seal.id, other.id])
+        pinned.accountID = nil
+        pinned.capabilityValidationStatus = "已按 Apple App ID 与描述文件校验"
+        #expect(order([seal, pinned, other, regular]) == [regular.id, pinned.id, seal.id, other.id])
+        seal.capabilityValidationStatus = nil
+        seal.accountID = UUID()
+        seal.needsIPAImport = true
+        #expect(order([other, regular, pinned, seal]) == [seal.id, regular.id, pinned.id, other.id])
+    }
+
+    @Test
     func pendingAppsUseSigningPresentation() {
         let app = makeApp(state: .preflightPassed, expiryDate: nil)
 
@@ -206,6 +259,12 @@ struct AppPresentationTests {
             AppSigningPresentationHelpers.localCertificateCompactNote(for: .missingPrivateKey)
                 == AppSigningPresentationHelpers.localCertificateRebuildNote
         )
+        #expect(
+            AppSigningPresentationHelpers.localCertificateNote(for: .missingPrivateKey, isRunningSeal: true)
+                == AppSigningPresentationHelpers.firstSealRenewalNote
+        )
+        #expect(AppSigningPresentationHelpers.localCertificateNote(for: .ready, isRunningSeal: true) == nil)
+        #expect(AppSigningPresentationHelpers.localCertificateNote(for: .undetermined, isRunningSeal: true) == nil)
         // 正常状态（本机有可复用私钥）与**读不到账号密钥**都不说话 ——
         // 后者尤其重要：把「读不到」说成「你没有证书」，会把用户送去重签一次
         // 本来不需要重签的续签。

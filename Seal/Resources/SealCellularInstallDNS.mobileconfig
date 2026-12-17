@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>PayloadType</key>
+	<string>Configuration</string>
+	<key>PayloadVersion</key>
+	<integer>1</integer>
+	<key>PayloadIdentifier</key>
+	<string>com.mjorb.seal.cellular-install-dns</string>
+	<key>PayloadUUID</key>
+	<string>3775652A-CEF4-4B51-8729-573ABB14CC45</string>
+	<key>PayloadDisplayName</key>
+	<string>Seal 安装 DNS</string>
+	<key>PayloadDescription</key>
+	<string>仅使用 Google 加密 DNS 查询 Seal 安装域名，适用于 Wi-Fi 和蜂窝。可在系统设置中移除。</string>
+	<key>PayloadContent</key>
+	<array>
+		<dict>
+			<key>PayloadType</key>
+			<string>com.apple.dnsSettings.managed</string>
+			<key>PayloadVersion</key>
+			<integer>1</integer>
+			<key>PayloadIdentifier</key>
+			<string>com.mjorb.seal.cellular-install-dns.settings</string>
+			<key>PayloadUUID</key>
+			<string>71EC642F-577C-4136-94C3-C271C519613B</string>
+			<key>PayloadDisplayName</key>
+			<string>Seal 安装 DNS</string>
+			<key>DNSSettings</key>
+			<dict>
+				<key>DNSProtocol</key>
+				<string>HTTPS</string>
+				<key>ServerURL</key>
+				<string>https://dns.google/dns-query</string>
+				<key>ServerAddresses</key>
+				<array>
+					<string>8.8.8.8</string>
+					<string>8.8.4.4</string>
+					<string>2001:4860:4860::8888</string>
+					<string>2001:4860:4860::8844</string>
+				</array>
+				<key>SupplementalMatchDomains</key>
+				<array>
+					<string>install-loop.mjorb.eu.cc</string>
+				</array>
+			</dict>
+		</dict>
+	</array>
+</dict>
+</plist>

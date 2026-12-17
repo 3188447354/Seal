@@ -12,6 +12,45 @@ struct AppMaintenanceJobTests {
     // MARK: - 非空闲 ⇒ 一个文件都不动
 
     @Test
+    func storageEntrySkipsBusyWorkAndOnlySweepsOldFilesWhenIdle() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let old = try makeAppDirectory(fixture, appID: UUID(), backdated: true)
+        let recent = try makeAppDirectory(fixture, appID: UUID(), backdated: false)
+        let coordinator = OperationCoordinator()
+        let job = makeJob(fixture, gate: MaintenanceGate(coordinator: coordinator))
+
+        for kind in [OperationCoordinator.Kind.importing, .installing, .signing, .renewing, .maintainingStorage] {
+            let busy = try #require(coordinator.begin(kind))
+            let skipped = await job.sweepLocalStorageIfIdle()
+            #expect(skipped == nil)
+            #expect(coordinator.activeLease == busy)
+            #expect(FileManager.default.fileExists(atPath: old.path))
+            coordinator.end(busy)
+        }
+
+        let report = await job.sweepLocalStorageIfIdle()
+        #expect(report?.removedAppDirectories == 1)
+        #expect(!FileManager.default.fileExists(atPath: old.path))
+        #expect(FileManager.default.fileExists(atPath: recent.path))
+        #expect(!job.hasActiveWork)
+    }
+
+    @Test
+    func cancelledStorageEntryDoesNotStartCleanup() async throws {
+        let fixture = try makeFixture()
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let old = try makeAppDirectory(fixture, appID: UUID(), backdated: true)
+        let job = makeJob(fixture)
+        let entry = Task { @MainActor in await job.sweepLocalStorageIfIdle() }
+        entry.cancel()
+        let result = await entry.value
+        #expect(result == nil)
+        #expect(!job.hasActiveWork)
+        #expect(FileManager.default.fileExists(atPath: old.path))
+    }
+
+    @Test
     func skipsWithoutTouchingFilesWhenForegroundOperationIsActive() async throws {
         let fixture = try makeFixture()
         defer { try? FileManager.default.removeItem(at: fixture.root) }

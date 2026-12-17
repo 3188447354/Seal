@@ -43,6 +43,7 @@ enum CoreDataModel {
             attribute("appliedMemoryLimitMode", type: .integer16AttributeType, optional: true),
             attribute("installedAppMarkerVersion", type: .integer64AttributeType, optional: true),
             attribute("preferredBundleIdentifier", type: .stringAttributeType, optional: true),
+            attribute("certificateBundleIDDraft", type: .stringAttributeType, optional: true),
             attribute("preferredDisplayName", type: .stringAttributeType, optional: true),
             attribute("preferredIconRelativePath", type: .stringAttributeType, optional: true),
             attribute("lastInstallFailureCode", type: .stringAttributeType, optional: true),
@@ -81,8 +82,16 @@ enum CoreDataModel {
         return model
     }
 
-    static func makeLegacyV8() -> NSManagedObjectModel {
+    static func makeLegacyV9() -> NSManagedObjectModel {
         let model = make()
+        if let app = model.entitiesByName[appEntityName] {
+            app.properties = app.properties.filter { $0.name != "certificateBundleIDDraft" }
+        }
+        return model
+    }
+
+    static func makeLegacyV8() -> NSManagedObjectModel {
+        let model = makeLegacyV9()
         if let app = model.entitiesByName[appEntityName] {
             app.properties = app.properties.filter { $0.name != "isStandaloneSealCopy" }
         }

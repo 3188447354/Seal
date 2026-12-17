@@ -86,11 +86,76 @@ struct SelfAppPendingHandoffTests {
         #expect(app.provisioningProfileUUID == ReplacementRegistrarFixture.candidateProfileUUID)
         #expect(app.signingTeamID == ReplacementRegistrarFixture.candidateTeam)
         #expect(app.signedArtifactStatus == .installed)
+        #expect(await fixture.profileCleaner.requests.isEmpty)
+        #expect(try await fixture.transactionStore.loadPending() == nil)
+        #expect(try await fixture.transactionStore.pendingProfileCleanup() != nil)
+        _ = await fixture.registrar.cleanConfirmedProfilesIfNeeded { false }
+        #expect(await fixture.profileCleaner.requests.isEmpty)
+        _ = await fixture.registrar.cleanConfirmedProfilesIfNeeded { true }
+        _ = await fixture.registrar.cleanConfirmedProfilesIfNeeded { true }
+        #expect(try await fixture.transactionStore.pendingProfileCleanup() == nil)
         // 清理必须发生在记录推进之后，且保留的是候选身份的主 profile。
         #expect(await fixture.profileCleaner.requests.map(\.keepingProfileUUID) == [ReplacementRegistrarFixture.candidateProfileUUID])
         #expect(await fixture.profileCleaner.recordSerialAtCall == ReplacementRegistrarFixture.candidateSigner)
         // 事务已确认关闭：同一事务不会在下一次启动被重复结算。
         #expect(try await fixture.transactionStore.loadPending() == nil)
+    }
+
+    @Test
+    @MainActor
+    func startupPublishesNewVersionEvenWhileDeviceIsBusy() async throws {
+        let fixture = try await ReplacementRegistrarFixture.make(action: .settle, importedSealReplacement: true)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        let operations = OperationCoordinator()
+        let job = AppMaintenanceJob(
+            gate: MaintenanceGate(coordinator: operations), appStore: fixture.appStore,
+            fileStore: AppFileStore(documentsDirectory: fixture.root.appending(path: "Documents"),
+                                    cacheDirectory: fixture.root.appending(path: "Caches")),
+            recovery: nil, selfAppRegistrarTask: Task { fixture.registrar }, logStore: nil
+        )
+        let lease = try #require(operations.begin(.signing))
+        await job.syncSelfRecord(postNotification: false)
+        let app = try #require(try await fixture.appStore.fetchAll().first(where: { $0.isSeal }))
+        #expect(app.version == "2.0")
+        #expect(app.belongsInInstalledList)
+        #expect(try await fixture.transactionStore.loadPending() == nil)
+        _ = await job.cleanConfirmedProfilesIfIdle { true }
+        #expect(await fixture.profileCleaner.requests.isEmpty)
+        operations.end(lease)
+        _ = await job.cleanConfirmedProfilesIfIdle { false }
+        #expect(await fixture.profileCleaner.requests.isEmpty)
+        _ = await job.cleanConfirmedProfilesIfIdle { true }
+        #expect(await fixture.profileCleaner.requests.count == 1)
+        #expect(job.hasActiveWork == false)
+    }
+
+    @Test
+    func cleanupCannotRemoveProfileRenewedAfterStartup() async throws {
+        let fixture = try await ReplacementRegistrarFixture.make(action: .settle)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        try await fixture.registrar.ensureRegistered()
+        var app = try #require(try await fixture.appStore.fetchAll().first(where: { $0.isSeal }))
+        app.provisioningProfileUUID = "PROFILE-ONLY-RENEWAL"
+        try await fixture.appStore.save(app)
+        let outcome = await fixture.registrar.cleanConfirmedProfilesIfNeeded { true }
+        #expect(outcome?.stage == "skipped-identity-changed")
+        #expect(await fixture.profileCleaner.requests.isEmpty)
+        #expect(try await fixture.transactionStore.pendingProfileCleanup() == nil)
+    }
+
+    @Test
+    func deviceFailureRetriesCleanupWithoutReopeningInstallation() async throws {
+        let fixture = try await ReplacementRegistrarFixture.make(action: .settle)
+        defer { try? FileManager.default.removeItem(at: fixture.root) }
+        try await fixture.registrar.ensureRegistered()
+        await fixture.profileCleaner.failNextDump()
+        _ = await fixture.registrar.cleanConfirmedProfilesIfNeeded { true }
+        #expect(try await fixture.transactionStore.loadPending() == nil)
+        #expect(try await fixture.transactionStore.pendingProfileCleanup() != nil)
+        _ = await fixture.registrar.cleanConfirmedProfilesIfNeeded { true }
+        #expect(await fixture.profileCleaner.requests.count == 2)
+        #expect(try await fixture.transactionStore.pendingProfileCleanup() == nil)
+        #expect(await fixture.replacement.settleCallCount == 1)
     }
 
     @Test
@@ -124,6 +189,7 @@ struct SelfAppPendingHandoffTests {
         let fixture = try await ReplacementRegistrarFixture.make(action: .settle)
         defer { try? FileManager.default.removeItem(at: fixture.root) }
 
+        try await fixture.registrar.ensureRegistered()
         let otherMain = "com.example.livecontainer.seal.TEAM"
         let otherExtension = "com.example.livecontainer.seal.TEAM.ShareExtension"
         try await fixture.appStore.save(AppRecord(
@@ -149,8 +215,7 @@ struct SelfAppPendingHandoffTests {
             ]
         ))
 
-        try await fixture.registrar.ensureRegistered()
-
+        _ = await fixture.registrar.cleanConfirmedProfilesIfNeeded { true }
         let requests = await fixture.profileCleaner.requests
         #expect(requests.count == 1)
         let protected = requests.first?.protectedBundleIDs ?? []
@@ -181,8 +246,13 @@ struct SelfAppPendingHandoffTests {
         defer { try? FileManager.default.removeItem(at: fixture.root) }
 
         try await fixture.registrar.ensureRegistered()
-
+        try await fixture.registrar.ensureRegistered()
+        #expect(await fixture.replacement.settleCallCount == 1)
+        #expect(await fixture.profileCleaner.requests.isEmpty)
+        _ = await fixture.registrar.cleanConfirmedProfilesIfNeeded { true }
         let entries = try await logStore.entries()
+        let confirmations = entries.filter { $0.code == "SEAL-SELF-113" }
+        #expect(confirmations.count == 1)
         // 判定写在 `#expect` 外面：`#expect` 是宏，会把表达式重写成闭包、子表达式绑成 `$0`，
         // 把 `contains(where:)` 这类带闭包的调用塞进去容易被改写出意料之外的形状。
         let logged = entries.contains { $0.message.hasPrefix("自替换结算清理：") }
@@ -211,7 +281,12 @@ struct SelfAppPendingHandoffTests {
             try await fixture.registrar.ensureRegistered()
 
             let entries = try await logStore.entries()
-            let logged = entries.contains { $0.message.hasPrefix(expectedPrefix) }
+            let logged = entries.contains {
+                if outcome == .settle {
+                    return $0.code == "SEAL-SELF-113" && $0.message.contains(expectedPrefix)
+                }
+                return $0.message.hasPrefix(expectedPrefix)
+            }
             #expect(logged, "\(expectedPrefix) 必须写进日志，才能从导出的证据判断 Seal 自替换的真实终态")
         }
     }
@@ -287,7 +362,6 @@ private actor StubSelfReplacement: SelfReplacing {
     private(set) var prepareCallCount = 0
     private(set) var submitCallCount = 0
     private(set) var settleCallCount = 0
-    private(set) var finishCleanupSummaries: [ProfileCleanupSummary] = []
     private(set) var closeAsNotInstalledCount = 0
     private(set) var recoveryReasons: [String] = []
 
@@ -311,7 +385,10 @@ private actor StubSelfReplacement: SelfReplacing {
 
     func dropPreparedData(transactionID: UUID) async {}
 
-    func reconcileAtLaunch() async throws -> SelfReplacementReconcileAction { action }
+    func reconcileAtLaunch() async throws -> SelfReplacementReconcileAction {
+        if let store, try await store.loadPending() == nil { return .none }
+        return action
+    }
 
     func settle() async throws -> SettledSelfReplacement {
         settleCallCount += 1
@@ -333,11 +410,16 @@ private actor StubSelfReplacement: SelfReplacing {
         }
     }
 
-    func finishCleanup(_ summary: ProfileCleanupSummary) async throws {
-        finishCleanupSummaries.append(summary)
-        if let store, let pending = try await store.loadPending() {
-            try await store.close(transactionID: pending.id, phase: .confirmed, cleanupSummary: summary.logMessage)
-        }
+    func confirmInstalled(transactionID: UUID, cleanupRequestedAt: Date?) async throws {
+        try await store?.close(transactionID: transactionID, phase: .confirmed, profileCleanupRequestedAt: cleanupRequestedAt)
+    }
+
+    func pendingProfileCleanup() async throws -> SelfReplacementTransaction? {
+        try await store?.pendingProfileCleanup()
+    }
+
+    func recordProfileCleanup(transactionID: UUID, summary: String, retry: Bool) async throws {
+        try await store?.recordProfileCleanup(transactionID: transactionID, summary: summary, retry: retry)
     }
 }
 
@@ -345,6 +427,8 @@ private actor RecordingProfileCleaner: SelfReplacementProfileCleaning {
     private let appStore: CoreDataAppStore
     private(set) var requests: [ProfileCleanupRequest] = []
     private(set) var recordSerialAtCall: String?
+    private var shouldFail = false
+    func failNextDump() { shouldFail = true }
 
     init(appStore: CoreDataAppStore) {
         self.appStore = appStore
@@ -352,6 +436,10 @@ private actor RecordingProfileCleaner: SelfReplacementProfileCleaning {
 
     func removeStaleProfiles(_ request: ProfileCleanupRequest) async -> ProfileCleanupSummary {
         requests.append(request)
+        if shouldFail {
+            shouldFail = false
+            return ProfileCleanupSummary(stage: "dump")
+        }
         recordSerialAtCall = try? await appStore.fetchAll().first(where: { $0.isSeal })?.certificateSerialNumber
         return ProfileCleanupSummary(stage: "done")
     }
@@ -380,8 +468,7 @@ private struct ReplacementRegistrarFixture {
             .appending(path: "SealReplacementRegistrar-\(UUID().uuidString)", directoryHint: .isDirectory)
         let documents = root.appending(path: "Documents", directoryHint: .isDirectory)
         let cache = root.appending(path: "Caches", directoryHint: .isDirectory)
-        // `.settle` 后会按当前运行包重建 Seal 的本地 IPA；该夹具必须提供一个
-        // 与真机运行包等价的源目录，不能只伪造 metadata 而让文件系统分支失真。
+        // 已导入的更新包、运行身份和元数据必须指向同一构建，才能接管待安装记录。
         let runningBundle = root.appending(path: "Running.app", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: documents, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: cache, withIntermediateDirectories: true)
@@ -418,6 +505,10 @@ private struct ReplacementRegistrarFixture {
         let importedReplacementID: UUID?
         if importedSealReplacement {
             let replacementID = UUID()
+            let replacementPath = "Apps/\(replacementID.uuidString)/Original.ipa"
+            let replacementURL = documents.appending(path: replacementPath)
+            try FileManager.default.createDirectory(at: replacementURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data("replacement".utf8).write(to: replacementURL)
             try await appStore.save(AppRecord(
                 id: replacementID,
                 originalBundleIdentifier: "com.mjorb.seal",
@@ -427,7 +518,7 @@ private struct ReplacementRegistrarFixture {
                 buildNumber: "2",
                 size: 1,
                 state: .imported,
-                ipaRelativePath: "Apps/\(replacementID.uuidString)/Original.ipa",
+                ipaRelativePath: replacementPath,
                 isSeal: true,
                 importedAt: Date(),
                 replacesInstalledAppID: sealID
@@ -442,6 +533,8 @@ private struct ReplacementRegistrarFixture {
         )
         let running = InstalledIdentity.fixtureMain(
             bundleIdentifier: "com.mjorb.seal",
+            version: importedSealReplacement ? "2.0" : "1.0",
+            buildNumber: importedSealReplacement ? "2" : "1",
             teamIdentifier: candidateTeam,
             profileUUID: candidateProfileUUID,
             signerSerialNumber: candidateSigner
@@ -472,8 +565,8 @@ private struct ReplacementRegistrarFixture {
                 bundleIdentifier: "com.mjorb.seal",
                 originalBundleIdentifier: nil,
                 name: "Seal",
-                version: "1.0",
-                buildNumber: "1",
+                version: running.version,
+                buildNumber: running.buildNumber,
                 iconData: nil,
                 expirationDate: candidateExpiry,
                 signingTeamIdentifier: candidateTeam,

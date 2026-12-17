@@ -9,6 +9,12 @@ struct CreatedCertificateMaterial: Sendable {
     let machineName: String
 }
 
+struct ImportedDevelopmentIdentity: Sendable {
+    let secret: AccountSecret
+    let serial: String
+    let inventory: ApplePortalInventory
+}
+
 actor ApplePortalCertificateService {
     private let anisetteProvider: any AnisetteProvider
     private let logStore: SealLogStore?
@@ -25,6 +31,81 @@ actor ApplePortalCertificateService {
         self.anisetteProvider = anisetteProvider
         self.logStore = logStore
         self.teamCache = teamCache
+    }
+
+    /// Read-only portal operation. An imported certificate belongs to an existing
+    /// installation and must never enter the creation/rollback revocation path.
+    func developmentIdentity(
+        account: AppleAccountRecord, secret: AccountSecret, expectedSerial: String?,
+        p12: Data, password: String
+    ) async throws -> ImportedDevelopmentIdentity {
+        guard account.accountIdentifier == secret.accountIdentifier, !account.teamID.isEmpty else {
+            throw Self.importFailure("请重新验证当前 Apple ID。")
+        }
+        guard !p12.isEmpty, p12.count <= 1_048_576, !password.utf8.contains(0),
+              let identity = try? ALTCertificate(p12Data: p12, password: password.isEmpty ? nil : password),
+              !identity.privateKey.isEmpty, let data = identity.data,
+              let der = X509CertificateValidityReader.normalizedDER(from: data) else {
+            throw Self.importFailure("请检查证书密码，或重新选择包含私钥的 P12 文件。")
+        }
+        let normalize = SigningCertificateSelectionPolicy.normalizedSerialNumber
+        let serial = normalize(identity.serialNumber)
+        guard serial != "0", expectedSerial.map({ normalize($0) == serial }) ?? true else {
+            throw Self.importFailure("请选择与当前证书序列号一致的 P12 文件。")
+        }
+        guard SigningCertificateMaterialPolicy.reuseStatus(identity) == .reusable else {
+            throw Self.importFailure("请选择已生效且剩余有效期超过 7 天的开发证书。")
+        }
+
+        let remote: [ALTX509Certificate]
+        do {
+            let context = try await context(account: account, secret: secret)
+            remote = try await fetchCertificates(team: context.team, session: context.session)
+        } catch ALTAppleAPIError.invalidAnisetteData {
+            await anisetteProvider.resetProvisioning()
+            let context = try await context(account: account, secret: secret)
+            remote = try await fetchCertificates(team: context.team, session: context.session)
+        }
+        try Task.checkCancellation()
+        // Only accept the exact leaf from Apple's live development list for this team.
+        guard !CertificateDismissalStore.isDismissed(serialNumber: serial),
+              let certificate = remote.first(where: { normalize($0.serialNumber) == serial }),
+              let remoteData = certificate.data,
+              X509CertificateValidityReader.normalizedDER(from: remoteData) == der else {
+            throw Self.importFailure("请确认这张开发证书仍有效，且属于当前 Apple ID 的团队。")
+        }
+        // Rebuild with the portal leaf and the supplied key. OpenSSL checks the key
+        // pair while creating the P12. Re-open with the actual signing decoder.
+        let pair = ALTCertificate(x509: certificate, privateKey: identity.privateKey)
+        guard let stored = try? pair.unencryptedP12Data(),
+              let checked = try? ALTCertificate(p12Data: stored, password: nil),
+              !checked.privateKey.isEmpty, normalize(checked.serialNumber) == serial,
+              checked.data.flatMap(X509CertificateValidityReader.normalizedDER(from:)) == der else {
+            throw Self.importFailure("私钥与证书不匹配，请从原 Seal 重新导出。")
+        }
+        var updated = secret
+        updated.storeCertificateMaterial(p12: stored, serialNumber: certificate.serialNumber,
+                                         machineIdentifier: certificate.machineIdentifier)
+        let snapshots = remote.map { item in
+            ApplePortalCertificateSnapshot(
+                serialNumber: item.serialNumber, certificateName: item.name,
+                machineName: item.machineName ?? "Apple Development", machineIdentifier: item.machineIdentifier,
+                hasLocalPrivateKey: SigningCertificateMaterialPolicy.availableCertificate(
+                    secret: updated, serialNumber: item.serialNumber
+                ) != nil,
+                expirationDate: item.data.flatMap(X509CertificateValidityReader.validity(from:))?.notAfter
+            )
+        }
+        let now = Date()
+        let inventory = ApplePortalInventory(
+            accountID: account.id, teamID: account.teamID, teamName: account.teamName,
+            appIDs: [], certificates: snapshots, fetchedAt: now, certificatesFetchedAt: now
+        )
+        return ImportedDevelopmentIdentity(secret: updated, serial: certificate.serialNumber, inventory: inventory)
+    }
+
+    private static func importFailure(_ reason: String) -> ImportFailure {
+        ImportFailure(title: "无法导入开发证书", reason: reason, recovery: "重新选择", code: "SEAL-CERT-IMPORT-101")
     }
 
     func createLocalCertificate(

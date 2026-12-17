@@ -2,6 +2,8 @@ import Foundation
 import Minimuxer
 
 protocol VPNOnDemandActivating: Sendable {
+    /// Release only services owned by this process. Never disconnect a system VPN here.
+    func releaseLocalService() async
     func probeTunnel() async -> Bool
     /// For an operation that needs the route now. The default keeps test and
     /// alternate activators source-compatible; Seal's router overrides it for
@@ -15,9 +17,16 @@ protocol VPNOnDemandActivating: Sendable {
     /// 不限定 VPN App 名称；最终设备身份由 Minimuxer 配对和 UDID 握手核验。
     func reachableDeviceHost() async -> String?
     func reachableDeviceHosts() async -> [String]
+    func reachableDeviceHosts(port: UInt16) async -> [String]
 }
 
 extension VPNOnDemandActivating {
+    func releaseLocalService() async {}
+
+    func reachableDeviceHosts(port: UInt16) async -> [String] {
+        await reachableDeviceHosts()
+    }
+
     func ensureTunnel() async -> Bool {
         await probeTunnel()
     }
@@ -56,7 +65,13 @@ struct LocalDevVPNOnDemandActivator: VPNOnDemandActivating {
         return await Self.reachableHosts(DeviceTunnelLink.deviceHostCandidates())
     }
 
-    static func reachableHosts(_ hosts: [String]) async -> [String] {
+    func reachableDeviceHosts(port: UInt16) async -> [String] {
+        guard DeviceTunnelLink.isInterfacePresent else { return [] }
+        return await Self.reachableHosts(DeviceTunnelLink.deviceHostCandidates(), port: port)
+    }
+
+    static func reachableHosts(_ hosts: [String], port: UInt16? = nil) async -> [String] {
+        let servicePort = port ?? (Minimuxer.isRemotePairing ? Minimuxer.remotePairingPort : UInt16(62078))
         guard hosts.isEmpty == false else { return [] }
         // Use the same bounded BSD socket probe as Minimuxer readiness. The
         // local tunnel must remain testable while the default network is offline.
@@ -64,7 +79,7 @@ struct LocalDevVPNOnDemandActivator: VPNOnDemandActivating {
             for (index, host) in hosts.enumerated() {
                 group.addTask {
                     let result = await BlockingCall.run {
-                        Minimuxer.testDeviceConnection(ifaddr: host)
+                        Minimuxer.testDeviceConnection(ifaddr: host, port: servicePort)
                     }
                     return (index, (try? result.get()) == true)
                 }

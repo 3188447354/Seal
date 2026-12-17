@@ -4,6 +4,31 @@ import Testing
 
 struct AppRecordRecoveryTests {
     @Test
+    func otaCheckWithoutConfirmationCanProceedToLocalInspection() async throws {
+        let environment = try makeEnvironment()
+        defer { try? FileManager.default.removeItem(at: environment.root) }
+        let journal = InstallRecoveryJournalStore(fileURL: environment.root.appending(path: "attempts.json"))
+        let entry = InstallRecoveryJournalEntry(
+            attemptID: UUID(), appRecordID: UUID(), replacesInstalledRecordID: nil,
+            bundleIdentifier: "org.example.pending", relatedBundleIdentifiers: [],
+            expectedVersion: "1", expectedBuildNumber: "1", teamIdentifier: nil,
+            markerVersion: 2, canReconcileFromInventory: true, pendingSnapshot: nil,
+            expiryDate: nil, wasInstalledBeforeAttempt: false, startedAt: Date()
+        )
+        try await journal.begin(entry)
+        let recovery = AppRecordRecovery(
+            appStore: environment.appStore, fileStore: environment.fileStore,
+            deviceScanner: OfflineIconInstalledAppScanner(bundleIdentifier: entry.bundleIdentifier, iconData: Data()),
+            installRecoveryJournal: journal
+        )
+        let result = await recovery.restoreInstalledApps(localInventoryOnly: true, installationsOnly: true)
+        #expect(result.stage == "done")
+        #expect(result.installAttemptsReconciled == 0)
+        #expect(try await journal.entries() == [entry])
+        #expect(try await environment.appStore.fetchAll().isEmpty)
+    }
+
+    @Test
     func restoresPendingRecordFromAPreservedOriginalIPA() async throws {
         let environment = try makeEnvironment()
         defer { try? FileManager.default.removeItem(at: environment.root) }

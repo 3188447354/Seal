@@ -83,7 +83,7 @@ struct LogDedupPolicyTests {
             timestamp: base, category: .account, message: "merged", repeatCount: 4
         )
         let text = SealLogTextFormatter.exportText([repeated], capacity: 3000, buildLabel: "test")
-        #expect(text.contains("merged  ×4"))
+        #expect(text.contains("账号  ×4\n    merged"))
         let single = SealLogEntry(timestamp: base, category: .account, message: "once")
         let singleText = SealLogTextFormatter.exportText([single], capacity: 3000, buildLabel: "test")
         #expect(singleText.contains("×") == false)
@@ -150,7 +150,8 @@ struct LogDedupPolicyTests {
         let fileURL = directory.appending(path: "Logs.json")
         let store = SealLogStore(
             fileURL: fileURL,
-            fileProtector: MarkerFileProtector()
+            fileProtector: MarkerFileProtector(),
+            documentsDirectory: directory
         )
         // 两条原始 message 只差 UUID 后段：脱敏后同为「12345678…[uuid]」同键，
         // 必须合并（证明脱敏在去重比对之前）。
@@ -168,7 +169,7 @@ struct LogDedupPolicyTests {
         #expect(export.contains("因容量限制被丢弃") == false)
 
         await store.flush()
-        let reopened = SealLogStore(fileURL: fileURL, fileProtector: MarkerFileProtector())
+        let reopened = SealLogStore(fileURL: fileURL, fileProtector: MarkerFileProtector(), documentsDirectory: directory)
         #expect(try await reopened.entries().last?.repeatCount == 2)
     }
 }

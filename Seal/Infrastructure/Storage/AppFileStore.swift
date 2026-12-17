@@ -28,9 +28,6 @@ struct SettingsStorageUsage: Equatable, Sendable {
         originalIPAs + signedIPAs + iconFiles + records + temporary + orphaned + sourceDownloads + otherFiles
     }
 
-    var appData: Int64 {
-        iconFiles + records
-    }
 }
 
 struct StoredOriginalIPA: Sendable {
@@ -63,7 +60,7 @@ struct OrphanSweepReport: Equatable, Sendable {
     }
 }
 
-actor AppFileStore {
+actor AppFileStore: ImportFileStore {
     private let documentsDirectory: URL
     private let applicationSupportDirectory: URL
     private let temporaryDirectory: URL
@@ -115,7 +112,10 @@ actor AppFileStore {
         return AppFileStore(
             documentsDirectory: documents,
             cacheDirectory: cache,
-            applicationSupportDirectory: applicationSupport.appending(path: "Seal", directoryHint: .isDirectory)
+            applicationSupportDirectory: applicationSupport.appending(
+                path: AppConfiguration.Paths.applicationSupportSubdirectory,
+                directoryHint: .isDirectory
+            )
         )
     }
 
@@ -329,11 +329,11 @@ actor AppFileStore {
         var nestedIPAEntry: Entry?
         var nestedIPAEntryCount = 0
         for entry in archive {
-            if entry.path.hasPrefix("Payload/") {
+            if IPAArchivePathPolicy.containsPayload(entry.path) {
                 hasPayload = true
                 break
             }
-            if entry.type == .file && entry.path.lowercased().hasSuffix(".ipa") {
+            if entry.type == .file && entry.path.lowercased().hasSuffix(".ipa") && !IPAArchivePathPolicy.isPackagingMetadata(entry.path) {
                 nestedIPAEntryCount += 1
                 if nestedIPAEntryCount == 1 {
                     nestedIPAEntry = entry
@@ -393,14 +393,14 @@ actor AppFileStore {
 
     private func archiveContainsPayloadApp(_ archive: Archive) -> Bool {
         archive.contains { entry in
-            let path = entry.path.lowercased()
-            return path.hasPrefix("payload/") && path.contains(".app/")
+            let path = entry.path
+            return IPAArchivePathPolicy.containsPayload(path) && path.lowercased().contains(".app/")
         }
     }
 
     private func extractSingleIPA(from archive: Archive, to stagedURL: URL) throws {
         let ipaEntries = archive.filter { entry in
-            entry.type == .file && entry.path.lowercased().hasSuffix(".ipa")
+            entry.type == .file && entry.path.lowercased().hasSuffix(".ipa") && !IPAArchivePathPolicy.isPackagingMetadata(entry.path)
         }
 
         guard ipaEntries.count == 1, let ipaEntry = ipaEntries.first else {
@@ -737,6 +737,15 @@ actor AppFileStore {
     func read(relativePath: String) throws -> Data {
         let url = try fileURL(relativePath: relativePath)
         return try Data(contentsOf: url, options: .mappedIfSafe)
+    }
+
+    func iconData(for app: AppRecord) -> Data? {
+        for path in AppIconDataResolver.iconRelativePaths(for: app) {
+            if let data = try? read(relativePath: path) {
+                return data
+            }
+        }
+        return nil
     }
 
     func fileURL(relativePath: String) throws -> URL {
@@ -1126,24 +1135,24 @@ actor AppFileStore {
         return try Self.streamingSHA256(url: url)
     }
 
+    nonisolated func fingerprint(of staged: StagedIPA) throws -> String {
+        try Self.streamingSHA256(url: staged.url)
+    }
+
     func validateSHA256(relativePath: String, expected: String) throws -> Bool {
         try sha256(relativePath: relativePath).caseInsensitiveCompare(expected) == .orderedSame
     }
 
     func storePreferredIcon(data: Data, appID: UUID) throws -> String {
-        let relativePath = "Apps/\(appID.uuidString)/PreferredIcon.png"
-        let destination = try fileURL(relativePath: relativePath)
-        try FileManager.default.createDirectory(
-            at: destination.deletingLastPathComponent(),
-            withIntermediateDirectories: true
-        )
-        try data.write(to: destination, options: .atomic)
-        try protect(destination)
-        return relativePath
+        try writeIcon(data, appID: appID, filename: "PreferredIcon.png")
     }
 
     func storeIcon(data: Data, appID: UUID) throws -> String {
-        let relativePath = "Apps/\(appID.uuidString)/Icon.png"
+        try writeIcon(data, appID: appID, filename: "Icon.png")
+    }
+
+    private func writeIcon(_ data: Data, appID: UUID, filename: String) throws -> String {
+        let relativePath = "Apps/\(appID.uuidString)/\(filename)"
         let destination = try fileURL(relativePath: relativePath)
         try FileManager.default.createDirectory(
             at: destination.deletingLastPathComponent(),

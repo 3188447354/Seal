@@ -2,25 +2,6 @@ import Foundation
 import ImageIO
 @preconcurrency import Minimuxer
 
-struct DeviceJITApplicationSummary: Equatable, Sendable {
-    let bundleIdentifier: String
-    let displayName: String
-    let shortVersion: String
-    let iconData: Data?
-}
-
-struct DeviceJITApplicationScanResult: Equatable, Sendable {
-    let listedApplicationCount: Int
-    let candidateApplicationCount: Int
-    let iconCount: Int
-    let applications: [DeviceJITApplicationSummary]
-    let issue: DeviceJITApplicationScanIssue?
-}
-
-enum DeviceJITApplicationScanIssue: Equatable, Sendable {
-    case installationProxyFallback
-}
-
 struct InstalledCertificateEvidence: Sendable {
     let serial: String
     let binding: ProvisioningProfileBinding
@@ -35,6 +16,7 @@ struct DeviceInstalledApplicationSummary: Equatable, Sendable {
     let teamIdentifier: String?
     let sealManagedMarkerVersion: Int?
     let signingEvidence: SealInstalledAppMarker.Evidence?
+    let allowsJITDebugging: Bool?
 
     init(
         bundleIdentifier: String,
@@ -44,7 +26,8 @@ struct DeviceInstalledApplicationSummary: Equatable, Sendable {
         profileValidated: Bool?,
         teamIdentifier: String? = nil,
         sealManagedMarkerVersion: Int? = nil,
-        signingEvidence: SealInstalledAppMarker.Evidence? = nil
+        signingEvidence: SealInstalledAppMarker.Evidence? = nil,
+        allowsJITDebugging: Bool? = nil
     ) {
         self.bundleIdentifier = bundleIdentifier
         self.displayName = displayName
@@ -54,6 +37,7 @@ struct DeviceInstalledApplicationSummary: Equatable, Sendable {
         self.teamIdentifier = teamIdentifier
         self.sealManagedMarkerVersion = sealManagedMarkerVersion
         self.signingEvidence = signingEvidence
+        self.allowsJITDebugging = allowsJITDebugging
     }
 }
 
@@ -86,11 +70,6 @@ protocol InstalledAppScanning: Sendable {
         managedBundleIDs: Set<String>
     ) async -> [String: InstalledCertificateEvidence]
 
-
-    /// JIT 列表展示设备上全部用户应用；不按签名来源或 get-task-allow 预先过滤，
-    /// 点击启用时再由设备实际判断目标进程是否可调试。
-    func scanJITApplications() async -> DeviceJITApplicationScanResult?
-
     /// 按归一化 Bundle ID 读取本机 LaunchServices 图标；失败或不可用时返回空字典。
     /// Reads icon bytes from local LaunchServices metadata; this call does not use the paired device channel.
     func scanIconData(for normalizedBundleIdentifiers: Set<String>) async -> [String: Data]
@@ -110,7 +89,6 @@ extension InstalledAppScanning {
         for bundleIDs: Set<String>, knownSerialsByTeam: [String: Set<String>],
         managedBundleIDs: Set<String>
     ) async -> [String: InstalledCertificateEvidence] { [:] }
-    func scanJITApplications() async -> DeviceJITApplicationScanResult? { nil }
     func scanIconData(for normalizedBundleIdentifiers: Set<String>) async -> [String: Data] { [:] }
 }
 
@@ -149,14 +127,32 @@ enum InstalledAppInventoryOperationLease {
 /// 查询类调用用 `BlockingCall.bounded`；设备会话租约在原生调用真正结束前不会释放。
 struct DeviceInstalledAppScanner: InstalledAppScanning, Sendable {
     private let operationCoordinator: OperationCoordinator?
+    private let pairingStore: PairingStore?
     private let logStore: SealLogStore?
 
     init(
         operationCoordinator: OperationCoordinator? = nil,
+        pairingStore: PairingStore? = nil,
         logStore: SealLogStore? = nil
     ) {
         self.operationCoordinator = operationCoordinator
+        self.pairingStore = pairingStore
         self.logStore = logStore
+    }
+
+    /// 在取得租约后检查，避免等待期间刚好换了配对文件。本地清单和图标不依赖此通道。
+    private func beginPairedScan(
+        kind: OperationCoordinator.Kind = .scanningDeviceInventory,
+        waitForAvailability: Bool = false
+    ) async -> OperationCoordinator.Lease? {
+        guard let lease = await InstalledAppInventoryOperationLease.begin(
+            using: operationCoordinator, kind: kind, waitForAvailability: waitForAvailability
+        ) else { return nil }
+        if let pairingStore, (try? await pairingStore.current())?.isPaired != true {
+            await InstalledAppInventoryOperationLease.end(lease, using: operationCoordinator)
+            return nil
+        }
+        return lease
     }
 
     func scanProfileSummaries() async -> [DeviceProvisioningProfileSummary]? {
@@ -171,7 +167,8 @@ struct DeviceInstalledAppScanner: InstalledAppScanning, Sendable {
         guard let applications = await InstalledAppScanner().scanAllSnapshot(
             allowPartialForRecovery: true
         ) else { return nil }
-        return applications.map { application in
+        let removed = await RecentUninstalls.shared.identifiers()
+        return applications.filter { !removed.contains($0.bundleIdentifier.lowercased()) }.map { application in
             DeviceInstalledApplicationSummary(
                 bundleIdentifier: application.bundleIdentifier,
                 displayName: application.name,
@@ -194,54 +191,11 @@ struct DeviceInstalledAppScanner: InstalledAppScanning, Sendable {
         )
     }
 
-    func scanJITApplications() async -> DeviceJITApplicationScanResult? {
-        // JIT 页面列出全部用户应用。签名类型和 get-task-allow 只影响设备最终
-        // 是否允许 attach，不应在扫描阶段把应用隐藏或拦截。
-        guard let installedApplications = await userApplications() else {
-            try? await logStore?.append(
-                category: .system,
-                level: .warning,
-                message: "JIT 应用扫描失败：InstallationProxy 未能读取设备应用清单。",
-                code: "SEAL-JIT-011"
-            )
-            return nil
-        }
-        let bundleIdentifiers = Set(installedApplications.map {
-            $0.bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        }.filter { !$0.isEmpty })
-        let icons = await scanIconData(for: bundleIdentifiers)
-        let applications = installedApplications.map { application in
-            let normalizedBundleID = application.bundleIdentifier
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-                .lowercased()
-            return DeviceJITApplicationSummary(
-                bundleIdentifier: application.bundleIdentifier,
-                displayName: application.displayName,
-                shortVersion: application.shortVersion,
-                iconData: icons[normalizedBundleID]
-            )
-        }
-        let iconCount = applications.filter { $0.iconData != nil }.count
-        try? await logStore?.append(
-            category: .system,
-            level: .info,
-            message: "JIT 应用扫描完成：InstallationProxy 返回全部用户应用 \(applications.count) 个，成功读取图标 \(iconCount) 个；不按签名类型或调试权限预先筛选。",
-            code: "SEAL-JIT-012"
-        )
-        return DeviceJITApplicationScanResult(
-            listedApplicationCount: applications.count,
-            candidateApplicationCount: applications.count,
-            iconCount: iconCount,
-            applications: applications,
-            issue: .installationProxyFallback
-        )
-    }
-
     func scanIconData(for normalizedBundleIdentifiers: Set<String>) async -> [String: Data] {
         var icons = await InstalledAppScanner().scanIconData(for: normalizedBundleIdentifiers)
         let missing = normalizedBundleIdentifiers.subtracting(icons.keys).sorted()
         guard !missing.isEmpty, Minimuxer.isRemotePairing,
-              let lease = await InstalledAppInventoryOperationLease.begin(using: operationCoordinator) else {
+              let lease = await beginPairedScan() else {
             return icons
         }
         let coordinator = operationCoordinator
@@ -306,8 +260,7 @@ struct DeviceInstalledAppScanner: InstalledAppScanning, Sendable {
         waitForAvailability: Bool,
         allowConnectionRecovery: Bool = true
     ) async -> [DeviceProvisioningProfileSummary]? {
-        guard let operationLease = await InstalledAppInventoryOperationLease.begin(
-            using: operationCoordinator,
+        guard let operationLease = await beginPairedScan(
             kind: .managingDeviceProfiles,
             waitForAvailability: waitForAvailability
         ) else { return nil }
@@ -368,9 +321,7 @@ struct DeviceInstalledAppScanner: InstalledAppScanning, Sendable {
     }
 
     private func userApplications() async -> [DeviceInstalledApplicationSummary]? {
-        guard let operationLease = await InstalledAppInventoryOperationLease.begin(
-            using: operationCoordinator
-        ) else { return nil }
+        guard let operationLease = await beginPairedScan() else { return nil }
         let probeID: UUID
         switch await InstalledAppRefreshProbeGate.inventory.begin() {
         case .ready(let id):
@@ -414,7 +365,8 @@ struct DeviceInstalledAppScanner: InstalledAppScanning, Sendable {
                     SealInstalledAppMarker.markerVersion(in: $0, for: application.bundleIdentifier)
                 } ?? ((evidence != nil || SealInstalledAppMarker.isDeclared(for: application.bundleIdentifier))
                     ? SealInstalledAppMarker.version : nil),
-                signingEvidence: evidence
+                signingEvidence: evidence,
+                allowsJITDebugging: JITEligibility.permission(in: info?["Entitlements"] as? [String: Any])
             )
         }
     }

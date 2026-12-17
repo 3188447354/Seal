@@ -208,7 +208,11 @@ actor PairingStore {
             var validatedAt = existingMetadata.validatedAt
             if existingMetadata.status == .credentialsRejected {
                 validatedAt = Date()
-                try saveMetadata(ValidationMetadata(status: .verified, validatedDeviceIdentifier: boundDeviceIdentifier, validatedAt: validatedAt))
+                try saveMetadata(ValidationMetadata(
+                    status: .verified, validatedDeviceIdentifier: boundDeviceIdentifier, validatedAt: validatedAt,
+                    prefersLockdownForInstallation: existingMetadata.prefersLockdownForInstallation
+                ))
+                try? discardBackup()
             }
             return PairingRecord(
                 deviceIdentifier: inspection.udid,

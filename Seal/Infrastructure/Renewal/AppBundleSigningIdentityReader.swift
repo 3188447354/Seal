@@ -291,6 +291,10 @@ struct AppBundleSigningIdentityReader: Sendable {
         readSignedEntitlements(executableURL: executableURL).flatMap(accessIdentity(from:))
     }
 
+    func allowsJITDebugging(executableURL: URL) -> Bool? {
+        JITEligibility.permission(in: readSignedEntitlements(executableURL: executableURL))
+    }
+
     private func readSignedEntitlements(executableURL: URL) -> [String: Any]? {
         guard let xml = try? MachOParser.entitlements(at: executableURL),
               let data = xml.data(using: .utf8),

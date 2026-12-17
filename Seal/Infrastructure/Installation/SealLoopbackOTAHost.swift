@@ -211,31 +211,6 @@ final class SealLoopbackOTAHost: @unchecked Sendable {
         return SealLoopbackOTALink.installURL(manifest: URL(string: "\(base)/manifest.plist")!)
     }
 
-    /// True when every address `name` resolves to is a loopback address (127.0.0.0/8 or ::1).
-    static func resolvesOnlyToLoopback(_ name: String) -> Bool {
-        var hints = addrinfo(); hints.ai_family = AF_UNSPEC; hints.ai_socktype = SOCK_STREAM
-        var result: UnsafeMutablePointer<addrinfo>?
-        guard getaddrinfo(name, nil, &hints, &result) == 0, let first = result else { return false }
-        defer { freeaddrinfo(result) }
-        var node: UnsafeMutablePointer<addrinfo>? = first
-        while let n = node {
-            guard let addr = n.pointee.ai_addr else { return false }
-            switch Int32(addr.pointee.sa_family) {
-            case AF_INET:
-                let ip = addr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { UInt32(bigEndian: $0.pointee.sin_addr.s_addr) }
-                if ip >> 24 != 127 { return false }
-            case AF_INET6:
-                let loop = addr.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { p -> Bool in
-                    var a = p.pointee.sin6_addr; return withUnsafeBytes(of: &a) { Array($0) } == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
-                }
-                if !loop { return false }
-            default: return false
-            }
-            node = n.pointee.ai_next
-        }
-        return true
-    }
-
     /// Closes the listener. Safe to call more than once.
     private static func sessionID() throws -> String {
         var bytes = [UInt8](repeating: 0, count: 24)

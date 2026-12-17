@@ -153,6 +153,41 @@ struct ApplicationOperationCoordinatorTests {
     }
 
     @Test
+    func deferredInventoryRefreshWaitsForLastBlocker() throws {
+        let coordinator = OperationCoordinator()
+        let scan = try #require(coordinator.begin(.scanningDeviceInventory))
+        let renewal = try #require(coordinator.begin(.renewing))
+        var readyOnRelease = [Bool]()
+        coordinator.onLeaseReleased = { [weak coordinator] in
+            readyOnRelease.append(coordinator?.shouldDeferInstalledAppRefresh == false)
+        }
+        #expect(coordinator.shouldDeferInstalledAppRefresh)
+        coordinator.end(renewal)
+        #expect(coordinator.shouldDeferInstalledAppRefresh)
+        coordinator.end(scan)
+        #expect(readyOnRelease == [false, true])
+        #expect(!coordinator.shouldDeferInstalledAppRefresh)
+    }
+
+    @Test
+    func deferredInventoryRefreshOnlyWaitsForScanOrMutationConflicts() throws {
+        let coordinator = OperationCoordinator()
+        for kind in [OperationCoordinator.Kind.resettingPairing, .scanningDeviceInventory,
+                     .signing, .installing, .renewing, .maintainingStorage, .importing,
+                     .updatingApp, .enablingJIT, .simulatingLocation] {
+            let lease = try #require(coordinator.begin(kind))
+            #expect(coordinator.shouldDeferInstalledAppRefresh)
+            coordinator.end(lease)
+            #expect(!coordinator.shouldDeferInstalledAppRefresh)
+        }
+        for kind in [OperationCoordinator.Kind.managingAccount, .managingCertificate, .managingDeviceProfiles] {
+            let lease = try #require(coordinator.begin(kind))
+            #expect(!coordinator.shouldDeferInstalledAppRefresh)
+            coordinator.end(lease)
+        }
+    }
+
+    @Test
     func deviceInventoryCanRunAlongsideIndependentOperations() throws {
         let coordinator = OperationCoordinator()
         let importing = try #require(coordinator.begin(.importing))

@@ -11,7 +11,10 @@ import os
 struct SealVPNOnDemandActivator: VPNOnDemandActivating {
     private let logStore: SealLogStore?
 
-    init(logStore: SealLogStore? = nil) {
+    private let emProxy: EMProxyService?
+
+    init(logStore: SealLogStore? = nil, emProxy: EMProxyService? = nil) {
+        self.emProxy = emProxy
         self.logStore = logStore
     }
 
@@ -20,22 +23,50 @@ struct SealVPNOnDemandActivator: VPNOnDemandActivating {
         category: "DeviceTunnel"
     )
 
+    func releaseLocalService() async {
+        await emProxy?.stop()
+    }
+
     func probeTunnel() async -> Bool {
-        // 被动探测只检查当前系统路由，不要求存在 Seal 自己的 VPN 配置。
+        // No system VPN configuration is started by this probe.
         await reachableDeviceHost() != nil
     }
 
     func reachableDeviceHost() async -> String? {
-        // 内置隧道和其他 VPN 都通过系统 utun 暴露接口。统一探测实际可达的配对服务，
-        // 不因当前 Seal 的签名类型或隧道提供方隐藏一个已经可用的设备 IP。
-        return await LocalDevVPNOnDemandActivator().reachableDeviceHost()
+        await reachableDeviceHosts().first
     }
 
     func reachableDeviceHosts() async -> [String] {
-        await LocalDevVPNOnDemandActivator().reachableDeviceHosts()
+        await probeHosts(port: nil)
+    }
+
+    func reachableDeviceHosts(port: UInt16) async -> [String] {
+        await probeHosts(port: port)
+    }
+
+    private func probeHosts(port: UInt16?) async -> [String] {
+        guard let emProxy else {
+            let external = LocalDevVPNOnDemandActivator()
+            if let port { return await external.reachableDeviceHosts(port: port) }
+            return await external.reachableDeviceHosts()
+        }
+        guard let present = DeviceTunnelLink.emProxyClientPresent() else { return [] }
+        do {
+            try await emProxy.prepare(clientPresent: present)
+        } catch is CancellationError {
+            return []
+        } catch {
+            let occupied = error as? EMProxyFailure == .portOccupied
+            await recordActivation(occupied ? "回环端口已占用，请关闭另一份回环服务后重试。" :
+                "WireGuard 本机服务未启动，请重新连接后重试。", level: .warning)
+            return []
+        }
+        guard present, !Task.isCancelled else { return [] }
+        return await LocalDevVPNOnDemandActivator.reachableHosts([EMProxyPeer.device], port: port)
     }
 
     func ensureTunnel() async -> Bool {
+        if emProxy != nil { return await probeTunnel() }
         guard SealVPNRoutePolicy.usesBuiltInTunnel else {
             // 外部隧道由各自客户端管理；检查当前系统是否已暴露可达的设备端点。
             return await LocalDevVPNOnDemandActivator().ensureTunnel()
@@ -61,6 +92,8 @@ struct SealVPNOnDemandActivator: VPNOnDemandActivating {
             }
             await recordActivation("SealTunnel 已连接，设备服务端口可达。", level: .info)
             return true
+        } catch is CancellationError {
+            return await LocalDevVPNOnDemandActivator().probeTunnel()
         } catch {
             Self.logger.error("SealTunnel activation failed: \(error.localizedDescription, privacy: .public)")
             return await fallBackToLocalDevVPN(error)
@@ -68,6 +101,11 @@ struct SealVPNOnDemandActivator: VPNOnDemandActivating {
     }
 
     func reconnectTunnel() async -> Bool {
+        if let emProxy {
+            guard !Task.isCancelled else { return false }
+            await emProxy.stop()
+            return await probeTunnel()
+        }
         guard SealVPNRoutePolicy.usesBuiltInTunnel else {
             return await LocalDevVPNOnDemandActivator().reconnectTunnel()
         }
@@ -120,10 +158,14 @@ enum SealVPNRoutePolicy {
     }
 
     static let builtInVPNPreferenceKey = "seal.device.builtInVPNEnabled"
-    static let enableTunnelTitle = "开启隧道 VPN"
+    static let enableTunnelTitle = "开启内置回环"
 
     static var supportsBuiltInTunnel: Bool {
         ProvisioningProfileReader.runningSealDistribution != nil && packagedPacketTunnel != false
+    }
+
+    static var canOfferBuiltInSetup: Bool {
+        supportsBuiltInTunnel && packagedPacketTunnel == true && builtInTunnelUnavailableReason == nil
     }
 
     static var builtInVPNEnabled: Bool {
@@ -165,7 +207,7 @@ enum SealVPNRoutePolicy {
         if promptsToEnableBuiltInVPN {
             return ImportFailure(
                 title: "设备连接未就绪",
-                reason: "请开启隧道 VPN 后重试。",
+                reason: "请开启内置回环后重试。",
                 recovery: enableTunnelTitle,
                 code: "SEAL-INSTALL-701",
                 condition: .tunnelUnavailable,
@@ -179,7 +221,7 @@ enum SealVPNRoutePolicy {
         if usesBuiltInTunnel {
             return ImportFailure(
                 title: "Seal 设备通道未就绪",
-                reason: "Seal 已尝试启动内置 VPN，但 iOS 未授权或设备服务端口不可达。主 App 与 SealTunnel 必须分别使用 Bundle ID 匹配、且都授权 packet-tunnel-provider 的签名描述文件；缺少授权时 iOS 不会显示 VPN 确认，也无法由应用绕过。",
+                reason: "请在「我的」→「设备」检查回环。若其他 VPN 无法连接设备，请先断开它，再开启内置回环。",
                 recovery: tunnelUnavailableRecovery,
                 code: "SEAL-INSTALL-701",
                 condition: .tunnelUnavailable,
@@ -192,7 +234,7 @@ enum SealVPNRoutePolicy {
         }
         return ImportFailure(
             title: "设备连接未就绪",
-            reason: "没有发现可访问的设备地址。请确认配对设备已解锁，并检查网络或设备通道后重试。",
+            reason: "请检查网络和回环连接后重试。",
             recovery: "检查设备连接后重试",
             code: "SEAL-INSTALL-701",
             condition: .tunnelUnavailable,
@@ -206,7 +248,7 @@ enum SealVPNRoutePolicy {
     static var unreachableFailure: ImportFailure {
         ImportFailure(
             title: "设备地址暂不可达",
-            reason: "已发现设备地址，但设备服务暂时没有响应。请确认配对设备已解锁、网络可用后重试。",
+            reason: "请检查回环连接后重试。仍无法连接时，请在设备页重新检测。",
             recovery: "检查设备连接后重试",
             code: "SEAL-INSTALL-710",
             condition: .tunnelUnavailable,
@@ -218,122 +260,224 @@ enum SealVPNRoutePolicy {
     }
 }
 
+/// Preference is permission to connect for a task. The switch reflects only the live session.
+struct SealTunnelPolicy {
+    enum Owner { case none, manual, automatic }
+    var owner: Owner = .none
+
+    private var shortcutStopDeadline: ContinuousClock.Instant?
+
+    init(owner: Owner = .none) { self.owner = owner }
+
+    mutating func expectShortcutStop(now: ContinuousClock.Instant = .now) {
+        if owner != .none { shortcutStopDeadline = now.advanced(by: .seconds(15)) }
+    }
+
+    mutating func sessionEnded(requestedStop: Bool, shortcut: Bool, now: ContinuousClock.Instant = .now) -> Bool {
+        defer {
+            owner = .none
+            shortcutStopDeadline = nil
+        }
+        let expected = shortcutStopDeadline.map { now < $0 } ?? false
+        return owner != .none && !requestedStop && !shortcut && !expected
+    }
+
+    static func mayStart(allowed: Bool, work: Bool, shortcut: Bool, otherVPN: Bool?) -> Bool {
+        allowed && work && !shortcut && otherVPN == false
+    }
+
+    static func switchIsOn(_ status: NEVPNStatus) -> Bool {
+        switch status {
+        case .connected, .connecting, .reasserting: true
+        default: false
+        }
+    }
+
+    func shouldRelease(busy: Bool, requestedStop: Bool) -> Bool {
+        !busy && (requestedStop || owner == .automatic)
+    }
+}
+
 @MainActor
 final class SealPacketTunnelController: ObservableObject {
     static let shared = SealPacketTunnelController()
 
-    @Published private(set) var isEnabled = SealVPNRoutePolicy.builtInVPNEnabled
     @Published private(set) var status: NEVPNStatus = .disconnected
     @Published private(set) var isWaitingToDisconnect = false
     @Published private(set) var connectionMessage: String?
-
-    private var preferenceTask: Task<Void, Never>?
+    @Published private(set) var isConfigured = false
+    @Published private(set) var changingConfiguration = false
+    @Published var asksToSwitchVPN = false
+    private var policy = SealTunnelPolicy()
+    private weak var operations: OperationCoordinator?
+    private weak var location: LocationSimulationCoordinator?
+    private var locationObserver: AnyCancellable?
+    private var releaseTask: Task<Void, Never>?
     private var pendingConnection: (id: UUID, task: Task<Void, Error>)?
     private var lastAutomaticRestart: ContinuousClock.Instant?
     private var managerLoadTask: Task<Void, Error>?
     private var managerWasLoaded = false
     private var managedTunnel: NETunnelProviderManager?
     private var managedConnection: NEVPNConnection?
-    private weak var startRequestedConnection: NEVPNConnection?
     private var statusObservation: AnyCancellable?
     private var statusObservationID = UUID()
+    private var restarting = false
+    private var shortcutDepth = 0
+
+    var isEnabled: Bool { SealTunnelPolicy.switchIsOn(status) }
+    var isBusy: Bool {
+        changingConfiguration || isWaitingToDisconnect || status == .connecting ||
+            status == .reasserting || status == .disconnecting
+    }
 
     var statusText: String {
         if isWaitingToDisconnect { return "任务完成后关闭" }
-        if let connectionMessage { return connectionMessage }
+        if changingConfiguration && !isEnabled { return "正在配置…" }
         switch status {
         case .connected: return "已连接"
         case .connecting, .reasserting: return "正在连接…"
         case .disconnecting: return "正在断开…"
-        case .disconnected, .invalid: return "未连接"
-        @unknown default: return "未连接"
+        default: return connectionMessage ?? (isConfigured ? "未连接" : "未配置")
         }
     }
 
-    func setEnabled(_ enabled: Bool, deviceOperationInProgress: @escaping @MainActor () -> Bool) {
-        guard SealVPNRoutePolicy.supportsBuiltInTunnel, enabled != isEnabled else { return }
-        UserDefaults.standard.set(enabled, forKey: SealVPNRoutePolicy.builtInVPNPreferenceKey)
-        isEnabled = enabled
+    var shouldOfferSetup: Bool {
+        SealVPNRoutePolicy.canOfferBuiltInSetup && !isConfigured &&
+            UserDefaults.standard.object(forKey: SealVPNRoutePolicy.builtInVPNPreferenceKey) == nil
+    }
+
+    func bind(operations: OperationCoordinator, location: LocationSimulationCoordinator?) {
+        self.operations = operations
+        self.location = location
+        locationObserver = location?.$phase.removeDuplicates().sink { [weak self] _ in
+            Task { @MainActor in self?.workDidChange() }
+        }
+    }
+
+    private var needsConnection: Bool {
+        operations?.activeLeases.contains {
+            switch $0.kind {
+            case .signing, .installing, .renewing, .resettingPairing, .enablingJIT, .simulatingLocation: true
+            default: false
+            }
+        } == true
+    }
+
+    private var deviceBusy: Bool {
+        if operations?.hasActiveDeviceWork == true || shortcutDepth > 0 { return true }
+        switch location?.phase {
+        case .some(.idle), .some(.uncertain), .none: return false
+        default: return true
+        }
+    }
+
+    func expectShortcutDisconnect() {
+        policy.expectShortcutStop()
+    }
+
+    func enterShortcut() { shortcutDepth += 1 }
+    func leaveShortcut() {
+        shortcutDepth = max(0, shortcutDepth - 1)
+        workDidChange()
+    }
+
+    private func allowAutomaticUse(_ allowed: Bool) {
+        UserDefaults.standard.set(allowed, forKey: SealVPNRoutePolicy.builtInVPNPreferenceKey)
+    }
+
+    func setAutomaticUse(_ allowed: Bool) {
+        guard isConfigured, !isBusy, !isEnabled else { return }
         connectionMessage = nil
-        preferenceTask?.cancel()
-        preferenceTask = nil
-        if enabled {
-            startRequestedConnection = nil
-            isWaitingToDisconnect = false
-            status = .connecting
-            preferenceTask = Task {
-                defer { if !Task.isCancelled { preferenceTask = nil } }
-                do {
-                    try await ensureConnected()
-                } catch is CancellationError {
-                    return
-                } catch {
-                    guard !Task.isCancelled, isEnabled else { return }
-                    // A rejected authorization should return the switch to off so it
-                    // can be retried explicitly on this device.
-                    UserDefaults.standard.set(false, forKey: SealVPNRoutePolicy.builtInVPNPreferenceKey)
-                    isEnabled = false
-                    connectionMessage = "连接失败，可重新开启"
-                    if let startRequestedConnection {
-                        await stopIfDisabled(expectedConnection: startRequestedConnection)
-                    }
-                }
+        allowAutomaticUse(allowed)
+    }
+
+    /// Only save the profile here. The system asks for consent; connecting remains on demand.
+    func configureForAutomaticUse() async {
+        guard managerWasLoaded, shouldOfferSetup, !isBusy, !deviceBusy else { return }
+        changingConfiguration = true
+        defer { changingConfiguration = false }
+        do {
+            _ = try await configuredConnection()
+            connectionMessage = nil
+            allowAutomaticUse(true)
+        } catch {
+            allowAutomaticUse(false)
+            connectionMessage = "配置失败，请重新开启"
+        }
+    }
+
+    func setEnabled(_ enabled: Bool, confirmedSwitch: Bool = false) {
+        guard SealVPNRoutePolicy.supportsBuiltInTunnel, !isBusy, enabled != isEnabled else { return }
+        connectionMessage = nil
+        if !enabled {
+            allowAutomaticUse(false)
+            isWaitingToDisconnect = true
+            workDidChange()
+            return
+        }
+        changingConfiguration = true
+        Task {
+            defer { changingConfiguration = false }
+            if !confirmedSwitch, await DeviceTunnelLink.shortcutTunnelSnapshot()?.isEmpty != true {
+                asksToSwitchVPN = true
+                return
             }
-        } else {
-            let connectionBeingStarted = pendingConnection?.task
-            connectionBeingStarted?.cancel()
-            isWaitingToDisconnect = deviceOperationInProgress()
-            preferenceTask = Task {
-                defer {
-                    if !Task.isCancelled {
-                        preferenceTask = nil
-                        isWaitingToDisconnect = false
-                    }
-                }
-                while deviceOperationInProgress() && !Task.isCancelled {
-                    do { try await Task.sleep(for: .milliseconds(250)) }
-                    catch { return }
-                }
-                guard !Task.isCancelled else { return }
-                _ = await connectionBeingStarted?.result
-                guard !Task.isCancelled, !isEnabled else { return }
-                isWaitingToDisconnect = false
-                await stopIfDisabled()
+            do {
+                _ = try await configuredConnection()
+                allowAutomaticUse(true)
+                try await ensureConnected(manual: true)
+            } catch {
+                allowAutomaticUse(false)
+                connectionMessage = "连接失败，请重新开启"
             }
         }
     }
 
-    func refreshStatus() async {
-        guard SealVPNRoutePolicy.supportsBuiltInTunnel else { return }
+    func refreshStatus(reload: Bool = false) async {
+        guard SealVPNRoutePolicy.supportsBuiltInTunnel, !changingConfiguration,
+              pendingConnection == nil, !restarting else { return }
+        if reload || managedConnection?.status == .invalid { managerWasLoaded = false }
         do {
             _ = try await existingManager()
             publishConnectionStatus()
+            if !isConfigured, SealVPNRoutePolicy.builtInVPNEnabled { allowAutomaticUse(false) }
         } catch {
-            // A transient preferences error should not replace the last observed status.
+            managerWasLoaded = false
+            connectionMessage = "暂时无法确认回环状态"
         }
     }
 
-    private func stopIfDisabled(expectedConnection: NEVPNConnection? = nil) async {
-        guard !isEnabled else { return }
-        do {
-            _ = try await existingManager()
-            guard !isEnabled, !Task.isCancelled else { return }
-            guard let connection = try ownedTunnelSession(),
-                  expectedConnection == nil || expectedConnection === connection else {
-                status = .disconnected
+    func workDidChange() {
+        releaseTask?.cancel()
+        releaseTask = nil
+        guard policy.shouldRelease(busy: deviceBusy, requestedStop: isWaitingToDisconnect) else { return }
+        // A subsequent lease may immediately take over the same channel.
+        releaseTask = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+            guard let self, !self.restarting, self.pendingConnection == nil,
+                  self.policy.shouldRelease(busy: self.deviceBusy, requestedStop: self.isWaitingToDisconnect)
+            else { return }
+            self.isWaitingToDisconnect = false
+            self.policy = SealTunnelPolicy()
+            guard let session = try? self.ownedTunnelSession(),
+                  SealTunnelPolicy.switchIsOn(session.status) else {
+                self.publishConnectionStatus()
                 return
             }
-            switch connection.status {
-            case .connected, .connecting, .reasserting:
-                status = .disconnecting
-                connection.stopVPNTunnel()
-            default:
-                status = connection.status
-            }
+            self.status = .disconnecting
+            session.stopVPNTunnel()
+        }
+    }
+
+    func prepareForDeviceWork() async {
+        guard SealVPNRoutePolicy.usesBuiltInTunnel, needsConnection, shortcutDepth == 0,
+              !changingConfiguration, !isWaitingToDisconnect, !Task.isCancelled else { return }
+        do {
+            try await ensureConnected()
+        } catch is CancellationError {
+            return
         } catch {
-            if !isEnabled, !Task.isCancelled {
-                connectionMessage = "暂时无法确认回环状态"
-            }
+            connectionMessage = "连接失败，请重新开启"
         }
     }
 
@@ -350,19 +494,27 @@ final class SealPacketTunnelController: ObservableObject {
     }
 
     func restartIfConnected() async throws -> Bool {
-        guard SealVPNRoutePolicy.usesBuiltInTunnel else { return false }
+        guard SealVPNRoutePolicy.usesBuiltInTunnel, needsConnection, shortcutDepth == 0,
+              !restarting, policy.owner == .automatic else { return false }
         _ = try await existingManager()
         guard SealVPNRoutePolicy.usesBuiltInTunnel, let session = try ownedTunnelSession(),
               session.status == .connected || session.status == .reasserting else { return false }
         try Task.checkCancellation()
         let now = ContinuousClock.now
         if let lastAutomaticRestart, now < lastAutomaticRestart.advanced(by: .seconds(45)) { return false }
+        restarting = true
+        defer {
+            restarting = false
+            publishConnectionStatus()
+            workDidChange()
+        }
         lastAutomaticRestart = now
         session.stopVPNTunnel()
         for _ in 0..<20 {
             try Task.checkCancellation()
             if session.status == .disconnected {
-                guard SealVPNRoutePolicy.usesBuiltInTunnel else { return false }
+                guard await DeviceTunnelLink.shortcutTunnelSnapshot()?.isEmpty == true,
+                      SealVPNRoutePolicy.usesBuiltInTunnel, needsConnection, shortcutDepth == 0 else { return false }
                 try session.startVPNTunnel()
                 try await waitUntilConnected(session)
                 return true
@@ -372,7 +524,10 @@ final class SealPacketTunnelController: ObservableObject {
         return false
     }
 
-    func ensureConnected() async throws {
+    func ensureConnected(manual: Bool = false) async throws {
+        guard manual || (needsConnection && shortcutDepth == 0 && !changingConfiguration) else {
+            throw CancellationError()
+        }
         guard SealVPNRoutePolicy.usesBuiltInTunnel else { throw CancellationError() }
         while let pendingConnection {
             let result = await pendingConnection.task.result
@@ -382,15 +537,34 @@ final class SealPacketTunnelController: ObservableObject {
             if self.pendingConnection?.id == pendingConnection.id { self.pendingConnection = nil }
         }
         let id = UUID()
-        let task = Task { try await connect() }
+        let task = Task { try await connect(manual: manual) }
         pendingConnection = (id, task)
-        defer { if pendingConnection?.id == id { pendingConnection = nil } }
-        try await task.value
+        defer {
+            if pendingConnection?.id == id {
+                pendingConnection = nil
+                publishConnectionStatus()
+            }
+            workDidChange()
+        }
+        do { try await task.value }
+        catch {
+            if policy.owner != .none, let session = try? ownedTunnelSession(), session.status == .connecting {
+                session.stopVPNTunnel()
+            }
+            publishConnectionStatus()
+            throw error
+        }
     }
 
-    private func connect() async throws {
+    private func connect(manual: Bool) async throws {
         try Task.checkCancellation()
-        let connection = try await configuredConnection()
+        _ = try await existingManager()
+        guard managedTunnel?.isEnabled == true, let connection = try ownedTunnelSession(),
+              connection.status != .invalid else {
+            managerWasLoaded = false
+            allowAutomaticUse(false)
+            throw ActivationError.invalidSession
+        }
         let disconnectDeadline = ContinuousClock.now.advanced(by: .seconds(3))
         while connection.status == .disconnecting {
             try Task.checkCancellation()
@@ -408,11 +582,19 @@ final class SealPacketTunnelController: ObservableObject {
         case .connecting, .reasserting:
             break
         default:
-            guard let session = connection as? NETunnelProviderSession else {
-                throw ActivationError.invalidSession
+            if !manual {
+                let otherVPN = await DeviceTunnelLink.shortcutTunnelSnapshot().map { !$0.isEmpty }
+                try Task.checkCancellation()
+                guard SealTunnelPolicy.mayStart(allowed: SealVPNRoutePolicy.usesBuiltInTunnel,
+                        work: needsConnection, shortcut: shortcutDepth > 0, otherVPN: otherVPN),
+                      connection.status == .disconnected, connection === managedConnection else {
+                    throw CancellationError()
+                }
             }
-            try session.startVPNTunnel()
-            startRequestedConnection = session
+            try connection.startVPNTunnel()
+            policy.owner = manual ? .manual : .automatic
+            connectionMessage = nil
+            status = .connecting
         }
 
         try await waitUntilConnected(connection)
@@ -479,9 +661,23 @@ final class SealPacketTunnelController: ObservableObject {
 
     private func publishConnectionStatus() {
         let current = managedConnection?.status ?? .disconnected
-        if current == .disconnected, isEnabled && preferenceTask != nil { return }
+        let configured = managedTunnel?.isEnabled == true && current != .invalid && (try? ownedTunnelSession()) != nil
+        if isConfigured != configured { isConfigured = configured }
+        if current == .disconnected || current == .invalid {
+            if !restarting && pendingConnection == nil {
+                // A system stop or another VPN taking over cancels automatic reuse.
+                if policy.sessionEnded(requestedStop: isWaitingToDisconnect, shortcut: shortcutDepth > 0) {
+                    allowAutomaticUse(false)
+                }
+                isWaitingToDisconnect = false
+            }
+            if current == .invalid { managerWasLoaded = false }
+        }
         if status != current { status = current }
-        if current == .connected, connectionMessage != nil { connectionMessage = nil }
+        if current == .connected {
+            if policy.owner == .none { policy.owner = .manual }
+            if connectionMessage != nil { connectionMessage = nil }
+        }
     }
 
     private func configuredConnection() async throws -> NEVPNConnection {
@@ -496,7 +692,6 @@ final class SealPacketTunnelController: ObservableObject {
             manager = existing ?? NETunnelProviderManager()
         }
         try Task.checkCancellation()
-        guard SealVPNRoutePolicy.usesBuiltInTunnel else { throw CancellationError() }
         let tunnelProtocol = (manager.protocolConfiguration as? NETunnelProviderProtocol)
             ?? NETunnelProviderProtocol()
         let providerConfiguration = [

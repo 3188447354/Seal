@@ -3,6 +3,22 @@ import Testing
 @testable import Seal
 
 struct SealAppearanceTests {
+    @MainActor
+    @Test
+    func pickerReadsExistingAppearanceAndPersistsSystemMode() throws {
+        let suite = "SealAppearanceTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("dark", forKey: "appearance.mode")
+        let mode = AppStorage(wrappedValue: SealAppearance.system, SealAppearance.storageKey, store: defaults)
+        #expect(mode.wrappedValue == .dark)
+        mode.wrappedValue = .light
+        #expect(defaults.string(forKey: "appearance.mode") == "light")
+        mode.wrappedValue = .system
+        #expect(defaults.string(forKey: "appearance.mode") == "system")
+        #expect(mode.wrappedValue.colorScheme == nil)
+    }
+
     @Test(arguments: [
         (SealAppearance.system, "system", "跟随系统"),
         (SealAppearance.light, "light", "浅色"),

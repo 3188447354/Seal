@@ -53,28 +53,32 @@ final class CertificateExportHandler {
 
     func certificateForFile(
         account: AppleAccountRecord,
-        serialNumber: String
+        serialNumber: String,
+        password: String
     ) async throws -> Data {
         guard let secret = try await keychain.load(accountID: account.id, accountIdentifier: account.accountIdentifier),
+              secret.accountIdentifier == account.accountIdentifier,
               let p12 = secret.p12(for: serialNumber), !p12.isEmpty else {
             throw ImportFailure(title: "无法导出证书", reason: "本机没有这张证书对应的私钥。", recovery: "请先使用本机证书完成签名", code: "SEAL-CERT-EXPORT-101")
         }
-        // The file export always uses the documented fixed password. Callback
-        // exports to LiveContainer remain unchanged and continue using a blank password.
-        let exportPassword = "1"
+        guard !password.isEmpty, !password.utf8.contains(0) else {
+            throw ImportFailure(title: "无法导出证书", reason: "请输入有效的导出密码。", recovery: "重试", code: "SEAL-CERT-EXPORT-102")
+        }
         do {
-            let certificate = try ALTCertificate(p12Data: p12, password: nil)
-            let protectedP12 = try certificate.compatibleEncryptedP12Data(password: exportPassword)
-            // Re-open the finished archive with the exact password before
-            // exposing it in Files; this catches a mismatched MAC/password or
-            // a missing private key while the export can still be discarded.
-            _ = try ALTCertificate(p12Data: protectedP12, password: exportPassword)
-            return protectedP12
+            return try await Task.detached(priority: .userInitiated) {
+                let certificate = try ALTCertificate(p12Data: p12, password: nil)
+                let normalize = SigningCertificateSelectionPolicy.normalizedSerialNumber
+                guard normalize(certificate.serialNumber) == normalize(serialNumber) else { throw CocoaError(.fileReadCorruptFile) }
+                let output = try certificate.compatibleEncryptedP12Data(password: password)
+                let check = try ALTCertificate(p12Data: output, password: password)
+                guard check.data == certificate.data, !check.privateKey.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+                return output
+            }.value
         } catch {
             throw ImportFailure(
                 title: "无法导出证书",
                 reason: "Seal 未能生成受密码保护的证书文件，没有保存文件。",
-                recovery: "请重试；导入证书时输入密码 1。",
+                recovery: "请重试",
                 code: "SEAL-CERT-EXPORT-104"
             )
         }

@@ -12,6 +12,40 @@ import UIKit
 /// 被测函数跟着隔离，测试也跟着走（与 `ApplicationOperationCoordinatorTests` 同一写法）。
 @MainActor
 struct SelfInstallAutoBackgroundTests {
+    @Test
+    func publicOTAOnlyReturnsHomeForCurrentSubmittedSelfUpdate() {
+        func allowed(_ target: String?, submitted: Bool = true, copy: Bool = false, current: Bool = true) -> Bool {
+            SelfInstallAutoBackground.shouldReturnHomeForPublicOTA(
+                target: target, running: "com.example.seal", submitted: submitted,
+                standaloneCopy: copy, sessionIsCurrent: current
+            )
+        }
+        #expect(allowed("COM.EXAMPLE.SEAL"))
+        #expect(!allowed("com.example.other"))
+        #expect(!allowed(nil))
+        #expect(!allowed("com.example.seal", submitted: false))
+        #expect(!allowed("com.example.seal", copy: true))
+        #expect(!allowed("com.example.seal", current: false))
+    }
+
+    @Test
+    func onlySubmittedCompleteLocalSelfDeliveryMayReturnHome() {
+        func allowed(_ target: String, running: String? = "com.example.seal",
+                     submitted: Bool = true, delivered: Bool = true, detached: Bool = false) -> Bool {
+            SelfInstallAutoBackground.shouldReturnHomeForLocalOTA(
+                target: target, running: running, submitted: submitted, delivered: delivered, detached: detached
+            )
+        }
+        #expect(allowed("com.example.Seal"))
+        #expect(!allowed("com.example.other"))
+        #expect(!allowed("com.example.seal.copy"))
+        #expect(!allowed("com.example.seal", running: nil))
+        #expect(!allowed("", running: ""))
+        #expect(!allowed("com.example.seal", submitted: false))
+        #expect(!allowed("com.example.seal", delivered: false))
+        #expect(!allowed("com.example.seal", detached: true))
+    }
+
 
     @Test
     func activeStateTriggersTheHomeTransition() {

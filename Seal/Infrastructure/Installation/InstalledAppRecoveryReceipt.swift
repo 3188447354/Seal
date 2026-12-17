@@ -102,8 +102,9 @@ struct InstalledAppRecoveryReceipt: Codable, Equatable, Sendable {
                 && previous?.serial == serial && previous?.team == team
             let icon = sourceIcon.flatMap(thumbnail) ?? (sameInstallation ? previous?.icon : nil)
             let certificates = (try? ImportedSigningCertificate.loadAll()) ?? []
-            let certificateName = ImportedSigningCertificate.matching(record, in: certificates)?.name
-                ?? (sameInstallation ? previous?.certificateName : nil)
+            let certificateName = ImportedSigningCertificate.matching(record, in: certificates).map {
+                $0.displayName(in: certificates)
+            } ?? (sameInstallation ? previous?.certificateName : nil)
             let receipt = Self(
                 bundleIdentifier: bundle, originalBundleIdentifier: record.originalBundleIdentifier,
                 name: record.name, version: record.version, build: record.buildNumber,

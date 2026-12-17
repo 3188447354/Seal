@@ -18,8 +18,8 @@ struct SourcePackageBrowser: View {
     @State private var issue: String?
 
     var body: some View {
-        SealDrawer(title: request.app.name, showsFooter: false, scrollsContent: false,
-                   onClose: onClose, heightTier: .fullScreen, horizontalPadding: 0) {
+        SealDrawer(showsFooter: false, scrollsContent: false, heightTier: .fullScreen,
+                   horizontalPadding: 0, fixedHeader: AnyView(header)) {
             VStack(spacing: 0) {
                 if let progress {
                     HStack(spacing: 8) {
@@ -50,6 +50,27 @@ struct SourcePackageBrowser: View {
         } footer: {
             EmptyView()
         }
+    }
+
+    private var header: some View {
+        // Keep the title on the sheet's center line even with only a trailing button.
+        Text(request.app.name)
+            .font(.title3.weight(.bold))
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .accessibilityAddTraits(.isHeader)
+            .frame(maxWidth: .infinity, minHeight: SealHeaderAction.diameter, alignment: .center)
+            .padding(.horizontal, SealHeaderAction.diameter + 12)
+            .overlay(alignment: .trailing) {
+                Button(action: onClose) {
+                    SealIPAActionIcon("xmark")
+                        .foregroundStyle(.primary)
+                }
+                .buttonStyle(.plain)
+                .modifier(SealHeaderActionSurface())
+                .accessibilityLabel("关闭")
+            }
+            .padding(.horizontal, SealLayout.drawerHorizontalInset)
     }
 }
 

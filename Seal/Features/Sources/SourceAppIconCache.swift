@@ -84,13 +84,13 @@ private actor SourceAppIconDiskCache {
     func image(for url: URL) -> UIImage? {
         if let fileURL = cacheFileURL(for: url),
            let data = try? Data(contentsOf: fileURL), let image = UIImage(data: data) {
-            return image
+            return image.preparingForDisplay() ?? image
         }
         // Move legacy cache hits into Application Support without downloading again.
         guard let legacyURL = legacyCacheFileURL(for: url),
               let data = try? Data(contentsOf: legacyURL), let image = UIImage(data: data) else { return nil }
         if let fileURL = cacheFileURL(for: url) { persist(data, at: fileURL) }
-        return image
+        return image.preparingForDisplay() ?? image
     }
 
     func store(_ data: Data, for url: URL) -> UIImage? {
@@ -200,6 +200,7 @@ private actor SourceAppIconDiskCache {
 
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: maximumDimension
         ]

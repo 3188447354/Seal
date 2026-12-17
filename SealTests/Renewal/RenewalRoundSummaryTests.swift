@@ -4,6 +4,16 @@ import Testing
 
 struct RenewalRoundSummaryTests {
     @Test
+    func batchHeaderShowsAllocatedNumberAndOmitsLegacyZero() {
+        func message(_ number: Int) -> String {
+            RenewalRoundSummary(roundNumber: number, triggerSource: .cellularShortcut, operation: .batchRenewal,
+                startedAt: Date(), endedAt: Date(), items: []).humanReadableMessage()
+        }
+        #expect(message(17).contains("第17轮"))
+        #expect(!message(0).contains("第0轮"))
+    }
+
+    @Test
     func singleSigningUsesTheSameCardGrammarAndRealSharedDurationAsBatchRenewal() {
         let summary = RenewalRoundSummary(
             roundNumber: 0,

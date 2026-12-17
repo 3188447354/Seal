@@ -42,7 +42,7 @@ enum X509CertificateValidityReader {
         return X509CertificateValidity(notBefore: notBefore, notAfter: notAfter)
     }
 
-    private static func normalizedDER(from data: Data) -> Data? {
+    static func normalizedDER(from data: Data) -> Data? {
         guard data.isEmpty == false else { return nil }
         if data.first == 0x30 { return data }
         guard let text = String(data: data, encoding: .utf8),

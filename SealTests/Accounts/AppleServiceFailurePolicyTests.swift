@@ -190,6 +190,19 @@ struct AppleServiceFailurePolicyTests {
         #expect(AccountAvailabilityPolicy.isSelectable(account))
     }
     @Test
+    func recoveredLocalCredentialOnlyRepairsMissingStatus() {
+        var account = AppleAccountRecord(maskedEmail: "a***@example.com", accountIdentifier: "account",
+            teamID: "TEAM", teamName: "Team", status: .needsVerification,
+            verificationFailureReason: .localCredentialsMissing, lastVerifiedAt: Date())
+        #expect(AccountAvailabilityPolicy.repairedStatus(for: account, hasLocalSecret: false) == .needsVerification)
+        #expect(AccountAvailabilityPolicy.repairedStatus(for: account, hasLocalSecret: true) == .availableOffline)
+        for reason in [AccountVerificationFailureReason.sessionExpired, .credentialsRejected, .localCredentialsMismatch] {
+            account.verificationFailureReason = reason
+            #expect(AccountAvailabilityPolicy.repairedStatus(for: account, hasLocalSecret: true) == .needsVerification)
+        }
+    }
+
+    @Test
     func explicitAuthenticationFailureReasonPreventsLegacyAutoRepair() {
         let account = AppleAccountRecord(
             maskedEmail: "a***@icloud.com",

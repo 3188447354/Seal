@@ -1,8 +1,25 @@
+import Foundation
 import Testing
 @testable import Seal
 
 @MainActor
 struct VerificationCodeBrokerTests {
+    @Test
+    func resendRequiresFullMinuteForTheSameNumberOnly() {
+        let start = Date(timeIntervalSince1970: 1_000)
+        var policy = SMSResendPolicy()
+        let first = policy.reserve(7, at: start)
+        let duplicate = policy.reserve(7, at: start.addingTimeInterval(59.9))
+        let other = policy.reserve(8, at: start.addingTimeInterval(2))
+        #expect(first && !duplicate && other)
+        #expect(policy.secondsRemaining(for: 7, at: start.addingTimeInterval(59.9)) == 1)
+        let retry = policy.reserve(7, at: start.addingTimeInterval(60))
+        #expect(retry)
+        policy.release(7)
+        #expect(policy.secondsRemaining(for: 7, at: start.addingTimeInterval(60)) == 0)
+        #expect(policy.secondsRemaining(for: 8, at: start.addingTimeInterval(60)) == 2)
+    }
+
     @Test
     func submitCodeCompletesRequestAndMarksSubmission() async {
         let broker = VerificationCodeBroker()

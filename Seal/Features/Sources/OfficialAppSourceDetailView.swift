@@ -13,7 +13,10 @@ struct OfficialAppSourceDetailView: View {
     private let onImportAccepted: () -> Void
     @State private var presentation: AppSheet?
     @State private var errorMessage: String?
+    @State private var ipaExport: SourceIPAExportRequest?
     @State private var pluginShare: SourcePluginShare?
+    @State private var selectedVersions: [String: AppSourceVersion] = [:]
+    @State private var announcementExpanded = true
 
     private struct OfficialDetails: Identifiable {
         let id = UUID()
@@ -71,7 +74,7 @@ struct OfficialAppSourceDetailView: View {
                 }
             }
         ) {
-            await installChannel?.storedDeviceIdentifier()
+            await sources.officialDeviceIdentifier()
         }
         self.onOpenDevice = onOpenDevice
     }
@@ -91,6 +94,7 @@ struct OfficialAppSourceDetailView: View {
             performDownloadAction(app: app, source: source, version: version)
         }
         .sourcePluginShare($pluginShare)
+        .modifier(SourceIPAExportPresenter(downloads: sources, request: $ipaExport))
         .sheet(item: $presentation) { item in
             switch item {
             case .details(let item):
@@ -108,7 +112,9 @@ struct OfficialAppSourceDetailView: View {
     }
 
     private func performDownloadAction(app: AppSourceApp, source: AppSourceSubscription, version: AppSourceVersion) {
-        guard let item = sources.performSourceDownloadAction(app: app, version: version, source: source) else { return }
+        guard let item = sources.performSourceDownloadAction(app: app, version: version, source: source, onAccessRequired: {
+            sources.openSourceDestination($0) { errorMessage = $0 }
+        }) else { return }
         Task { @MainActor in
             if item.pluginKind != nil {
                 do { pluginShare = try await SourcePluginShare.prepare([item]) }
@@ -153,7 +159,8 @@ struct OfficialAppSourceDetailView: View {
             warningText: .sealWarning,
             sourceNoticeText: officialNoticeText,
             makeSourceNotice: { text in
-                AnyView(SourceNoticeCard(text: text, loadDeviceIdentifier: { await sources.pairedSourceUDID() }))
+                AnyView(SourceNoticeCard(text: text, loadDeviceIdentifier: { await sources.officialDeviceIdentifier() },
+                                         announcementExpanded: $announcementExpanded))
             },
             makeNewsSection: { AnyView(OfficialSourceNewsSection(items: $0)) },
             decorate: { view, decoration in
@@ -196,8 +203,9 @@ struct OfficialAppSourceDetailView: View {
                     },
                     onGet: { performDownloadAction(app: app, source: source, version: $0) }, onUnlock: actions.onUnlock,
                     availability: (item.locked, item.downloadable),
-                    downloads: sources,
-                    downloadID: AppSourceDownloadStatus.key(app: app, source: source)))
+                    downloads: sources, ipaExport: $ipaExport,
+                    downloadID: AppSourceDownloadStatus.key(app: app, source: source),
+                    selectedVersion: $selectedVersions[app.id]))
             }
         )
     }

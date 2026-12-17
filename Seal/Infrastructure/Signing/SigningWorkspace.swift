@@ -6,6 +6,53 @@ import CodeSignKit
 import ZIPFoundation
 import MachO
 
+/// Check the volume that hosts this operation. Unreadable capacity is never a pass.
+enum SealStorageBudget {
+    static let reserve: UInt64 = 2 * 1024 * 1024 * 1024
+
+    static func adding(_ a: UInt64, _ b: UInt64) -> UInt64 {
+        let sum = a.addingReportingOverflow(b)
+        return sum.overflow ? .max : sum.partialValue
+    }
+
+    static func required(expanded: UInt64, package: UInt64) -> UInt64 {
+        adding(reserve, adding(expanded, package))
+    }
+
+    static func available(at url: URL) -> UInt64? {
+        guard let attrs = try? FileManager.default.attributesOfFileSystem(forPath: url.path),
+              let bytes = (attrs[.systemFreeSize] as? NSNumber)?.int64Value, bytes >= 0 else { return nil }
+        return UInt64(bytes)
+    }
+
+    static func permits(available: UInt64?, required: UInt64) -> Bool {
+        guard let available, required != .max else { return false }
+        return available >= required
+    }
+
+    static func snapshot(available: UInt64?, required: UInt64) -> String {
+        let free = available.map { "\($0 / 1_048_576) MiB" } ?? "读取失败"
+        return "可用储存空间 \(free)，含系统预留需 \(required / 1_048_576) MiB"
+    }
+
+    static func check(available: UInt64?, required: UInt64, code: String) throws {
+        guard !permits(available: available, required: required) else { return }
+        let install = code.hasPrefix("SEAL-INSTALL")
+        let unknown = available == nil
+        throw ImportFailure(
+            title: unknown ? "请检查储存空间" : "储存空间不足",
+            reason: unknown ? "请在设置中确认剩余储存空间后重试。" : "请留出至少 \((required - 1) / 1_073_741_824 + 1) GB 可用空间后重试。",
+            recovery: "设置 → 通用 → iPhone 储存空间",
+            code: code,
+            condition: unknown ? .unexpected : .deviceStorageFull,
+            action: .freeDeviceStorage,
+            retryDisposition: .manual,
+            operation: install ? .install : .sign,
+            origin: .fileStore
+        )
+    }
+}
+
 struct SigningWorkspace: Sendable {
 
     /// `prepare` 的**用途** —— 决定要不要做那些「只为让产物能装能跑」的重活（2026-09-26）。
@@ -174,8 +221,12 @@ struct SigningWorkspace: Sendable {
             let data = try Data(contentsOf: url)
             var format = PropertyListSerialization.PropertyListFormat.binary
             guard let info = try PropertyListSerialization.propertyList(from: data, format: &format) as? [String: Any],
-                  let updated = rewrite(info) as? [String: Any],
+                  var updated = rewrite(info) as? [String: Any],
                   !NSDictionary(dictionary: info).isEqual(to: updated) else { continue }
+            if includesIdentifiers, let prior = info["CFBundleIdentifier"] as? String,
+               prior != updated["CFBundleIdentifier"] as? String {
+                updated["ALTBundleID"] = IPAPluginEdit.savedIdentifier(info) ?? prior
+            }
             try PropertyListSerialization.data(fromPropertyList: updated, format: format, options: 0)
                 .write(to: url, options: .atomic)
         }
@@ -263,11 +314,10 @@ struct SigningWorkspace: Sendable {
         // 那个字段在本仓从未被使用过，无法确认这个 ZIPFoundation 版本有没有它）。
         let ipaBytes = ((try? fileManager.attributesOfItem(atPath: ipaURL.path))?[.size] as? NSNumber)
             .map { UInt64(max(0, $0.int64Value)) } ?? 0
-        try validateFreeSpace(
-            expandedBytes: expandedBytes,
-            ipaBytes: ipaBytes,
-            at: workspaceRoot
-        )
+        let required = Self.requiredTemporarySpace(expandedBytes: expandedBytes, ipaBytes: ipaBytes)
+        let free = SealStorageBudget.available(at: workspaceRoot)
+        onProgress?("解压前：" + SealStorageBudget.snapshot(available: free, required: required))
+        try SealStorageBudget.check(available: free, required: required, code: "SEAL-SIGN-406")
         // ⚠️ **解压单独计时**（2026-09-18 真机，构建 133）：抖音的 `prepare` 整体 **118 秒**，
         // 而它内部有**四次全树遍历**（解压 / 结构改写 / 瘦身 arm64e / 归一化）
         // ⇒ 不拆开就不知道 118 秒花在哪一段，「优化大包签名」只能靠猜。
@@ -300,6 +350,10 @@ struct SigningWorkspace: Sendable {
                     onProgress: onProgress
                 )
             try Task.checkCancellation()
+            let outputBudget = SealStorageBudget.required(expanded: 0, package: purpose == .signing ? ipaBytes : 0)
+            let remaining = SealStorageBudget.available(at: workspaceRoot)
+            onProgress?("解压后：" + SealStorageBudget.snapshot(available: remaining, required: outputBudget))
+            try SealStorageBudget.check(available: remaining, required: outputBudget, code: "SEAL-SIGN-406")
             let unzipSeconds = Date().timeIntervalSince(unzipStartedAt)
 
             let payloadURL = workspaceRoot.appending(
@@ -998,42 +1052,9 @@ struct SigningWorkspace: Sendable {
         return expandedSize
     }
 
-    /// 解压**之前**按「解压后」体积判可用空间（2026-09-18，2026-10-16 修正）。
-    ///
-    /// 原先只有签名服务里那道 `IPA × 4 + 200MB`，用的是**压缩**体积。它对抖音这种
-    /// 「压缩比 ≈1.9×」的包偏保守（780MB ⇒ 门槛 3.32GB，实测峰值 ≈3.0GB）；
-    /// 但**对高压缩比的包会严重低估** —— 例：100MB 压缩 → 1.5GB 解压，
-    /// 实际峰值 ≈ 100 + 1500 + 100 = 1700MB，而那道门槛只有 600MB
-    /// ⇒ 可能在**签名中途写满磁盘**，比「直接拒绝」更糟（工作区停在半成品状态）。
-    ///
-    /// 这里逐项校验 IPA 并累计解压后总量，顺手拿它判一次真实空间。
-    /// **必须排在真正解压之前**，否则就变成「解压到一半没空间」。
-    ///
-    /// ## 峰值的真实构成（2026-10-16 按真机日志修正）
-    ///
-    /// 打包时同时存在的只有三样：
-    ///   1. 解压产物 `expanded`（必须在，边读边打包）；
-    ///   2. **输出包 ≈ `ipa`**（压缩后写入）；
-    ///   3. 原包 `ipa`（在 Documents/Caches，**不在工作区内**，但同样占设备空闲空间）。
-    ///
-    /// ⇒ `expanded + ipa + ipa`。
-    ///
-    /// ⚠️ 旧实现是 `expanded + 2 × ipa + 200MB` —— **把 `ipa` 算了两遍**，
-    /// 而输出的那一份是**压缩**体积（本文件 `compressionMethod(forEntry:)` 对已压过的
-    /// 载荷用 store、其余 deflate），不是解压体积。真机证据：日志报「约需 3.2GB」，
-    /// 而实际已用约 2.3GB。
-    ///
-    /// 这个高估有真实代价：手机剩余空间介于「真实峰值」与「高估门槛」之间时，
-    /// 签名会被直接拒绝（`SEAL-SIGN-405` / `SEAL-SIGN-406`），
-    /// 用户清理到远超所需的程度才能签 —— 而免费账号常见的场景恰恰是快满的机器。
-    ///
-    /// 余量从 200MB 提到 300MB：少算的那一份 `ipa` 是压缩体积，与真实输出之间的
-    /// 偏差有界，300MB 足够覆盖元数据重写（Info.plist / 签名块）带来的膨胀。
+    // Source IPA is already on disk. Budget extraction, output, and system headroom.
     static func requiredTemporarySpace(expandedBytes: UInt64, ipaBytes: UInt64) -> UInt64 {
-        let (required, requiredOverflow) = expandedBytes.addingReportingOverflow(ipaBytes)
-        guard requiredOverflow == false else { return expandedBytes }
-        let (total, totalOverflow) = required.addingReportingOverflow(300 * 1024 * 1024)
-        return totalOverflow ? required : total
+        SealStorageBudget.required(expanded: expandedBytes, package: ipaBytes)
     }
 
     /// 按**解压后**体积估算签名这个 IPA 需要的临时空间（2026-09-18）。
@@ -1064,29 +1085,22 @@ struct SigningWorkspace: Sendable {
         at workspaceRoot: URL,
         guestWorkspace: Bool = false
     ) throws {
-        guard expandedBytes > 0 else { return }
-        let total = guestWorkspace
-            ? expandedBytes + 100 * 1024 * 1024
-            : Self.requiredTemporarySpace(expandedBytes: expandedBytes, ipaBytes: ipaBytes)
-
-        // 读不到可用空间就**放行**（宁可让后面的写入失败，也不要因为读不到属性就拒绝签名）。
-        guard let attributes = try? FileManager.default.attributesOfFileSystem(
-            forPath: workspaceRoot.path
-        ),
-        let freeBytes = (attributes[.systemFreeSize] as? NSNumber)?.int64Value,
-        freeBytes > 0,
-        UInt64(freeBytes) < total else {
+        if guestWorkspace {
+            // Guest peak is the expanded tree only (no output IPA);
+            // the signing budget's system reserve would over-reject
+            // on nearly-full devices. Unreadable free space passes:
+            // the write itself will fail clearly if truly full.
+            guard expandedBytes > 0,
+                  let free = SealStorageBudget.available(at: workspaceRoot) else { return }
+            try SealStorageBudget.check(
+                available: free,
+                required: SealStorageBudget.adding(expandedBytes, 100 * 1024 * 1024),
+                code: "SEAL-SIGN-406")
             return
         }
-        func gigabytes(_ bytes: UInt64) -> String {
-            String(format: "%.1fGB", Double(bytes) / 1_000_000_000)
-        }
-        throw Self.signingFailure(
-            reason: "解压这个 IPA 需要约 \(gigabytes(total)) 空间（按**解压后**体积算："
-                + "解压产物 \(gigabytes(expandedBytes))，加一份压缩输出包与原包，另留 300MB 余量），"
-                + "当前剩余 \(gigabytes(UInt64(freeBytes)))。",
-            code: "SEAL-SIGN-406"
-        )
+        let total = Self.requiredTemporarySpace(expandedBytes: expandedBytes, ipaBytes: ipaBytes)
+        try SealStorageBudget.check(available: SealStorageBudget.available(at: workspaceRoot),
+                                    required: total, code: "SEAL-SIGN-406")
     }
 
     private func appExtensionURLs(in appURL: URL) throws -> [URL] {
@@ -1159,7 +1173,7 @@ struct SigningWorkspace: Sendable {
         info["CFBundleIdentifier"] = identifier
         // 对齐 SideStore/AltStore：保留原始 Bundle ID 供运行时识别
         if let originalIdentifier, originalIdentifier.isEmpty == false {
-            info["ALTBundleID"] = originalIdentifier
+            info["ALTBundleID"] = IPAPluginEdit.savedIdentifier(info) ?? originalIdentifier
         }
         // 对齐 AltStore：占位符，实际配对字符串由运行时注入
         info["ALTDevicePairingString"] = "<insert pairing file here>"
@@ -1281,6 +1295,12 @@ struct SigningWorkspace: Sendable {
         return png
     }
 
+    func applyAppGroup(_ choice: String, to target: SignedBundleTarget, plan: CertificateAppGroups) throws {
+        try mutateInfoPlist(at: target.bundleURL.appending(path: "Info.plist")) {
+            plan.updateMetadata(&$0, selected: choice)
+        }
+    }
+
     private func mutateInfoPlist(
         at infoURL: URL,
         mutation: (inout [String: Any]) -> Void
@@ -1396,6 +1416,10 @@ struct SigningWorkspace: Sendable {
             // 原始没有 CFBundleURLTypes 或格式不符时，不修改，保留原始状态
             guard var urlTypes = info["CFBundleURLTypes"] as? [[String: Any]], !urlTypes.isEmpty else {
                 return
+            }
+            if info["SealOriginalBundleIdentifier"] as? String == BundleIDPolicy.canonicalSealBundleIdentifier() {
+                SealShortcutCallback.rewrite(&urlTypes, for: newBundleID)
+                info["CFBundleURLTypes"] = urlTypes
             }
             let newScheme = newBundleID.replacingOccurrences(of: ".", with: "-")
             // 已有相同 scheme 则不重复添加
@@ -2122,8 +2146,8 @@ struct SigningWorkspace: Sendable {
     }
 }
 
-struct IPAPluginPlan: Codable, Sendable {
-    struct Addition: Codable, Identifiable, Sendable {
+struct IPAPluginPlan: Codable, Equatable, Sendable {
+    struct Addition: Codable, Equatable, Identifiable, Sendable {
         let id: UUID
         let name: String
     }
@@ -2287,7 +2311,10 @@ enum IPAPluginEdit: Sendable {
         guard suffix.utf8.count == 10, suffix.utf8.allSatisfy({
             (48...57).contains($0) || (65...90).contains($0)
         }) else { return false }
-        return String(candidate[..<dot]).caseInsensitiveCompare(target) == .orderedSame
+        let base = String(candidate[..<dot])
+        if base.caseInsensitiveCompare(target) == .orderedSame { return true }
+        // Older Seal builds used <bundle>.seal.<team> instead of <bundle>.<team>.
+        return base.caseInsensitiveCompare(target + ".seal") == .orderedSame
     }
 
     static func preflightImports(_ urls: [URL], appIPA: URL? = nil, targetBundleIdentifier: String? = nil) throws {
@@ -2306,7 +2333,8 @@ enum IPAPluginEdit: Sendable {
             let deviceLibraries = try IPAPluginMachO.read(library, fileType: 6, ignoringLegacyArchitectures: true)
                 .filter(IPAPluginMachO.isDeviceIOS)
             guard !deviceLibraries.isEmpty else { throw failure("「\(library.lastPathComponent)」没有 iOS 真机架构。") }
-            guard let source, let main else { return }
+            guard let source else { return }
+            guard let main else { throw failure("无法找到主程序，请检查应用安装包。") }
             let selected = try matchingHosts(for: library.lastPathComponent, filters: filters, hosts: hosts, main: main,
                                              targetBundleIdentifier: targetBundleIdentifier)
             for host in selected {
@@ -2345,8 +2373,9 @@ enum IPAPluginEdit: Sendable {
             case .add(let library):
                 try validate(library, filters: [])
             case .addDeb(let package):
-                for path in try pluginCodePaths(in: package.files) {
-                    try validate(pluginBinary(for: path, in: package.files), filters: package.filters)
+                let selected = try components(of: package, hosts: hosts, target: targetBundleIdentifier)
+                for path in try pluginCodePaths(in: selected.files) {
+                    try validate(pluginBinary(for: path, in: selected.files), filters: selected.filters)
                 }
             default:
                 break
@@ -3519,13 +3548,22 @@ enum IPAPluginEdit: Sendable {
     static func applyAdditions(
         _ edits: [Self], to app: URL, targetBundleIdentifier: String? = nil, originalBundleIdentifier: String? = nil
     ) throws {
+        guard !edits.isEmpty else { return }
+        let hosts = diskHosts(in: app, files: try bundleFiles(in: app))
         var providers: [String: DependencyProvider] = [:]
+        var pending: [(Self, PluginComponents?)] = []
         for edit in edits {
             try Task.checkCancellation()
             let files: [URL]
             switch edit {
-            case .add(let url): files = [url]
-            case .addDeb(let package): files = package.files
+            case .add(let url):
+                pending.append((edit, nil))
+                files = [url]
+            case .addDeb(let package):
+                let selected = try components(of: package, hosts: hosts, target: targetBundleIdentifier,
+                                              original: originalBundleIdentifier)
+                pending.append((edit, selected))
+                files = selected.files
             default: throw failure("批量添加只能包含插件文件。")
             }
             guard let name = edit.proposedName else { throw failure("插件文件名无效。") }
@@ -3538,12 +3576,10 @@ enum IPAPluginEdit: Sendable {
                 }
             }
         }
-        guard !edits.isEmpty else { return }
-        let hosts = diskHosts(in: app, files: try bundleFiles(in: app))
-        for edit in edits {
+        for (edit, selected) in pending {
             try Task.checkCancellation()
             try edit.apply(to: app, batchProviders: providers, targetBundleIdentifier: targetBundleIdentifier,
-                           originalBundleIdentifier: originalBundleIdentifier, hosts: hosts)
+                           originalBundleIdentifier: originalBundleIdentifier, hosts: hosts, selected: selected)
         }
     }
 
@@ -3553,7 +3589,7 @@ enum IPAPluginEdit: Sendable {
 
     private func apply(
         to app: URL, batchProviders: [String: DependencyProvider], targetBundleIdentifier: String? = nil,
-        originalBundleIdentifier: String? = nil, hosts: [PluginHost]? = nil
+        originalBundleIdentifier: String? = nil, hosts: [PluginHost]? = nil, selected: PluginComponents? = nil
     ) throws {
         switch self {
         case .remove(let path):
@@ -3563,9 +3599,15 @@ enum IPAPluginEdit: Sendable {
             // in place only when the incoming component supports the same architectures.
             let group = app.appendingPathComponent(path)
             let files: [URL]
+            var replacement: PluginComponents?
             switch edit {
             case .add(let url): files = [url]
-            case .addDeb(let package): files = package.files
+            case .addDeb(let package):
+                let available = try hosts ?? Self.diskHosts(in: app, files: Self.bundleFiles(in: app))
+                let choice = try Self.components(of: package, hosts: available, target: targetBundleIdentifier,
+                                                 original: originalBundleIdentifier)
+                replacement = choice
+                files = choice.files
             default: throw Self.failure("请选择替换插件。")
             }
             var retained = Set<String>()
@@ -3589,7 +3631,7 @@ enum IPAPluginEdit: Sendable {
             }
             try Self.removeLibraries([path], from: app, retaining: retained)
             try edit.apply(to: app, batchProviders: batchProviders, targetBundleIdentifier: targetBundleIdentifier,
-                           originalBundleIdentifier: originalBundleIdentifier, hosts: hosts)
+                           originalBundleIdentifier: originalBundleIdentifier, hosts: hosts, selected: replacement)
         case .add(let source):
             let accessing = source.startAccessingSecurityScopedResource()
             defer { if accessing { source.stopAccessingSecurityScopedResource() } }
@@ -3598,9 +3640,12 @@ enum IPAPluginEdit: Sendable {
                             targetBundleIdentifier: targetBundleIdentifier, originalBundleIdentifier: originalBundleIdentifier,
                             hosts: hosts, batchProviders: batchProviders)
         case .addDeb(let package):
-            try Self.inject(package.files, named: package.filename, into: app, filters: package.filters,
+            let available = try hosts ?? Self.diskHosts(in: app, files: Self.bundleFiles(in: app))
+            let choice = try selected ?? Self.components(of: package, hosts: available, target: targetBundleIdentifier,
+                                                        original: originalBundleIdentifier)
+            try Self.inject(choice.files, named: package.filename, into: app, filters: choice.filters,
                             targetBundleIdentifier: targetBundleIdentifier, originalBundleIdentifier: originalBundleIdentifier,
-                            hosts: hosts, batchProviders: batchProviders)
+                            hosts: available, batchProviders: batchProviders)
         }
     }
 
@@ -3648,6 +3693,20 @@ enum IPAPluginEdit: Sendable {
         let executable: String
         let kind: UInt64
         let identifier: String?
+        let savedIdentifier: String?
+    }
+
+    /// Metadata for matching a package's declared targets only, never a signing identity.
+    fileprivate static func savedIdentifier(_ info: [String: Any]) -> String? {
+        for key in ["ALTBundleIdentifier", "ALTBundleID"] {
+            guard let raw = info[key] as? String, raw.utf8.count <= 255 else { continue }
+            let id = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard id.contains("."), !id.contains(".."), !id.hasPrefix("."), !id.hasSuffix("."),
+                  id.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) ||
+                      (97...122).contains($0) || $0 == 45 || $0 == 46 }) else { continue }
+            return id
+        }
+        return nil
     }
 
     private static func host(
@@ -3659,7 +3718,8 @@ enum IPAPluginEdit: Sendable {
         let executable = folder.isEmpty ? name : folder + "/" + name
         guard files.contains(executable) else { return nil }
         return PluginHost(executable: executable, kind: folder.hasSuffix(".framework") ? 6 : 2,
-                          identifier: plist["CFBundleIdentifier"] as? String)
+                          identifier: plist["CFBundleIdentifier"] as? String,
+                          savedIdentifier: savedIdentifier(plist))
     }
 
     private static func isHostInfo(_ path: String) -> Bool {
@@ -3731,22 +3791,69 @@ enum IPAPluginEdit: Sendable {
         }
     }
 
+    private typealias PluginComponents = (files: [URL], filters: [DebPluginPackage.Filter])
+
+    // Only omit a component explicitly targeting another app when a sibling explicitly
+    // matches. An unfiltered helper or a resource cannot make a wrong package eligible.
+    private static func components(
+        of package: DebPluginPackage, hosts: [PluginHost], target: String?, original: String? = nil
+    ) throws -> PluginComponents {
+        let all = (package.files, package.filters)
+        guard package.filters.contains(where: \.hasTargets),
+              let main = hosts.first(where: { !$0.executable.contains("/") }) else { return all }
+        var matched = false
+        var excluded = Set<String>()
+        var excludedFilters = Set<URL>()
+        var firstMismatch: ImportFailure?
+        for path in try pluginCodePaths(in: package.files) {
+            try Task.checkCancellation()
+            let rules = filters(for: path, in: package.filters)
+            guard rules.contains(where: \.hasTargets) else { continue }
+            do {
+                _ = try matchingHosts(for: path, filters: rules, hosts: hosts, main: main,
+                                     targetBundleIdentifier: target, originalBundleIdentifier: original)
+                matched = true
+            } catch let error as ImportFailure where error.code == "SEAL-PLUGIN-004" {
+                firstMismatch = firstMismatch ?? error
+                excluded.insert(String(path.prefix { $0 != "/" }))
+                excludedFilters.formUnion(rules.map(\.source))
+            }
+        }
+        guard let firstMismatch else { return all }
+        guard matched else { throw firstMismatch }
+        return (package.files.filter { !excluded.contains($0.lastPathComponent) },
+                package.filters.filter { !excludedFilters.contains($0.source) })
+    }
+
+    private static func filters(for library: String, in filters: [DebPluginPackage.Filter]) -> [DebPluginPackage.Filter] {
+        let file = (library as NSString).lastPathComponent
+        let name = (file as NSString).deletingPathExtension
+        return filters.filter {
+            $0.basename.caseInsensitiveCompare(name) == .orderedSame ||
+                $0.basename.caseInsensitiveCompare(file) == .orderedSame
+        }
+    }
+
     private static func matchingHosts(
         for library: String, filters: [DebPluginPackage.Filter], hosts: [PluginHost],
         main: PluginHost, targetBundleIdentifier: String?, originalBundleIdentifier: String? = nil
     ) throws -> [PluginHost] {
         let name = (((library as NSString).lastPathComponent) as NSString).deletingPathExtension
-        let applicable = filters.filter { $0.basename.caseInsensitiveCompare(name) == .orderedSame }
-        guard applicable.contains(where: { !$0.bundles.isEmpty || !$0.executables.isEmpty }) else { return [main] }
+        let applicable = Self.filters(for: library, in: filters)
+        guard applicable.contains(where: \.hasTargets) else { return [main] }
         let matched = hosts.filter { host in
             let executable = (host.executable as NSString).lastPathComponent
-            var identifiers = host.identifier.map { [$0] } ?? []
+            var identifiers = [host.identifier, host.savedIdentifier].compactMap { $0 }
             let original = originalBundleIdentifier ?? main.identifier
-            if host.executable == main.executable, let original { identifiers.append(original) }
-            if let original, let effective = targetBundleIdentifier, let identifier = host.identifier {
-                if host.executable == main.executable { identifiers.append(effective) }
-                if identifier.hasPrefix(original + ".") {
-                    identifiers.append(effective + identifier.dropFirst(original.count))
+            if host.executable == main.executable {
+                if let original { identifiers.append(original) }
+                if let targetBundleIdentifier { identifiers.append(targetBundleIdentifier) }
+            } else if let original, let identifier = host.identifier,
+                      identifier.lowercased().hasPrefix(original.lowercased() + ".") {
+                let suffix = identifier.dropFirst(original.count)
+                if let targetBundleIdentifier { identifiers.append(targetBundleIdentifier + suffix) }
+                if host.kind == 2, let saved = main.savedIdentifier {
+                    identifiers.append(saved + suffix)
                 }
             }
             return applicable.contains { rule in
@@ -3755,7 +3862,28 @@ enum IPAPluginEdit: Sendable {
             }
         }
         guard !matched.isEmpty else {
-            throw failure("「\(name)」的目标与此应用的主程序、扩展及 Framework 均不匹配。")
+            func summary(_ values: [String]) -> String {
+                var seen = Set<String>()
+                let unique = values.filter { seen.insert($0).inserted }
+                let labels = unique.prefix(3).map { value in
+                    String(value.prefix(96)).components(separatedBy: .controlCharacters).joined()
+                }
+                return labels.joined(separator: "、") + (unique.count > 3 ? " 等" : "")
+            }
+            var lines = ["「\(summary([name]))」未找到适用的应用组件。"]
+            let executables = applicable.flatMap(\.executables)
+            let bundles = applicable.flatMap(\.bundles)
+            if !executables.isEmpty {
+                lines.append("要求的程序名：\(summary(executables))")
+                lines.append("当前主程序：\(summary([main.executable]))")
+            }
+            if !bundles.isEmpty {
+                lines.append("要求的 Bundle ID：\(summary(bundles))")
+                let ids = [main.savedIdentifier, originalBundleIdentifier, main.identifier, targetBundleIdentifier].compactMap { $0 }
+                lines.append("本应用：\(ids.isEmpty ? "未读取到标识" : summary(ids))")
+            }
+            throw ImportFailure(title: "插件与应用不匹配", reason: lines.joined(separator: "\n"),
+                                recovery: "请选择适用于此应用版本的插件。", code: "SEAL-PLUGIN-004")
         }
         return matched
     }

@@ -13,6 +13,16 @@ import Testing
 @Suite("Apple 要求双重认证：分类与提示")
 struct AppleAuthenticationDiagnosisTests {
     @Test
+    func smsVerificationRejectionOnlyMatchesSignInAndPhoneDomain() {
+        let error = NSError(domain: "AltSign.PhoneVerification", code: 400)
+        let result = AppleAuthenticationFailure.make(stage: .signIn, error: error)
+        #expect(result.code == "SEAL-AUTH-107s")
+        #expect(result.reason.contains("最新验证码"))
+        #expect(AppleAuthenticationFailure.make(stage: .teamLookup, error: error).code != result.code)
+        #expect(AppleAuthenticationFailure.make(stage: .signIn, error: NSError(domain: "other", code: 400)).code != result.code)
+    }
+
+    @Test
     func legacyMacRejectionRequiresAppleDomainAndSpecificCode() {
         #expect(AppleAuthenticationDiagnosis.isLegacyMacRejected(NSError(domain: "Apple.APIError", code: -23782)))
         #expect(!AppleAuthenticationDiagnosis.isLegacyMacRejected(NSError(domain: "other", code: -23782)))

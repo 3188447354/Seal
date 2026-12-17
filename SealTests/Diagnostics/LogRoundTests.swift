@@ -18,7 +18,7 @@ struct LogViewerPolicyTests {
         let decoded = try JSONDecoder().decode(SealLogEntry.self, from: JSONEncoder().encode(entry))
         #expect(LogViewerPolicy.visibleEntries([decoded]).count == 1)
         #expect(LogViewerPolicy.operationSummary(for: decoded)?.isCellularSigning == true)
-        #expect(decoded.message.contains("Demo 已签名·待安装"))
+        #expect(decoded.message.contains("Demo 待安装"))
         #expect(!decoded.message.contains("1/1 成功"))
     }
 

@@ -8,11 +8,43 @@ struct InstallChannelDiagnosticClassificationTests {
     typealias Channel = MinimuxerInstallChannel
 
     @Test
-    func classifiesPairVerifyRejectionAsUntrusted() {
+    func passiveProbeYieldsUntilAllActiveStartsHaveLeft() {
+        var priority = DeviceStartPriority()
+        #expect(!priority.shouldYield(passiveStart: true, checkingInstallation: true))
+        priority.enter()
+        priority.enter()
+        #expect(priority.shouldYield(passiveStart: true, checkingInstallation: true))
+        #expect(!priority.shouldYield(passiveStart: false, checkingInstallation: true))
+        #expect(!priority.shouldYield(passiveStart: true, checkingInstallation: false))
+        priority.leave()
+        #expect(priority.shouldYield(passiveStart: true, checkingInstallation: true))
+        priority.leave()
+        #expect(!priority.shouldYield(passiveStart: true, checkingInstallation: true))
+    }
+
+    @Test
+    func cachedDeviceProbeExpiresAndRejectsClockRollback() {
+        #expect(DeviceStartPriority.freshIdentity(age: 0))
+        #expect(DeviceStartPriority.freshIdentity(age: 4.99))
+        #expect(!DeviceStartPriority.freshIdentity(age: 5))
+        #expect(!DeviceStartPriority.freshIdentity(age: -1))
+    }
+
+    @Test
+    func routeChangeDuringRemotePairingRechecksOnceOnTheSameSession() {
+        #expect(Channel.diagnosticRouteDecision(sameSession: true, sameRoute: false, canRecheck: true) == .recheck)
+        #expect(Channel.diagnosticRouteDecision(sameSession: true, sameRoute: true, canRecheck: false) == .accept)
+        #expect(Channel.diagnosticRouteDecision(sameSession: true, sameRoute: false, canRecheck: false) == .reject)
+        #expect(Channel.diagnosticRouteDecision(sameSession: false, sameRoute: true, canRecheck: true) == .reject)
+        #expect(Channel.diagnosticRouteDecision(sameSession: false, sameRoute: false, canRecheck: true) == .reject)
+    }
+
+    @Test
+    func distinguishesAmbiguousHandshakeFromExplicitRejection() {
         #expect(
             Channel.classifyDiscoveryFailure(
                 "minimuxer (15): UnknownErrorType(\"PairVerifyFailed\")"
-            ) == .pairingNotTrusted
+            ) == .handshake
         )
         #expect(
             Channel.classifyDiscoveryFailure("RemotePairingError::UserDeniedPairing")
@@ -48,14 +80,21 @@ struct InstallChannelDiagnosticClassificationTests {
     func untrustedPairingProducesDedicatedRepairGuidance() {
         let failure = Channel.discoveryFailure(
             tunnelReachable: true,
-            detail: "UnknownErrorType(\"PairVerifyFailed\")"
+            detail: "UnknownErrorType(\"InvalidHostID\")"
         )
         #expect(failure.code == "SEAL-PAIR-211")
         #expect(failure.condition == .pairingRequired)
         #expect(failure.action == .repairPairing)
         #expect(failure.route == .pairing)
-        #expect(failure.reason.contains("配对助手"))
-        #expect(failure.reason.contains("PairVerifyFailed"))
+        #expect(failure.reason.contains("重新配对"))
+        #expect(failure.reason.contains("InvalidHostID"))
+    }
+
+    @Test
+    func failedPairVerifyKeepsCredentialsForRetry() {
+        let failure = Channel.discoveryFailure(tunnelReachable: true, detail: "PairVerifyFailed")
+        #expect(failure.code == "SEAL-INSTALL-709")
+        #expect(failure.action != .repairPairing)
     }
 
     @Test
@@ -208,7 +247,7 @@ struct InstallChannelDiagnosticClassificationTests {
     }
 
     @Test(arguments: [
-        ("yeet/打开暂存包: Afc(InternalError)", true),
+        ("yeet/打开暂存包: Afc(InternalError)", false),
         ("Minimuxer.DeviceEndpointError(0)", true),
         ("yeet/连接AFC: Afc(ServiceNotConnected)", true),
         ("yeet/打开暂存包: Afc(NoSpaceLeft)", false),
@@ -218,6 +257,25 @@ struct InstallChannelDiagnosticClassificationTests {
     func sameRoundStagingRecoveryDistinguishesFailureTypes(detail: String, retryable: Bool) {
         let error = NSError(domain: "Seal.InstallTests", code: 1)
         #expect(Channel.isRecoverableBeforeInstallSubmission(error, detail: detail) == retryable)
+    }
+
+    @Test(arguments: ["RwAfc", "AFCUnsafeStaging", "yeet/建PublicStaging目录: Afc(ObjectNotFound)",
+                      "yeet/写入暂存包: Afc(OpTimeout)", "yeet/暂存包大小校验失败", "Afc(ObjectIsDir)"])
+    func stagingFailureNeverRestartsUpload(detail: String) {
+        #expect(Channel.isTerminalInstallError(detail))
+        #expect(!Channel.isRecoverableBeforeInstallSubmission(NSError(domain: "Seal.Tests", code: 1), detail: detail))
+        #expect(InstallFailureActionPolicy.acknowledgeCodes.contains("SEAL-INSTALL-702a"))
+    }
+
+    @Test
+    func storageBudgetFailsClosed() {
+        let required = SealStorageBudget.required(expanded: 4096, package: 1024)
+        #expect(required == 2_147_483_648 + 5120)
+        #expect(!SealStorageBudget.permits(available: nil, required: required))
+        #expect(!SealStorageBudget.permits(available: 0, required: required))
+        #expect(!SealStorageBudget.permits(available: required - 1, required: required))
+        #expect(SealStorageBudget.permits(available: required, required: required))
+        #expect(!SealStorageBudget.permits(available: .max, required: SealStorageBudget.required(expanded: .max, package: 1)))
     }
 
     // MARK: - 错误码 → 主处置动作（显式集合，不许用数字区间）

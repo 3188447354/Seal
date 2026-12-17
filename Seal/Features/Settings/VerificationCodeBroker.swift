@@ -1,5 +1,25 @@
 import AltSign
+import Combine
 import Foundation
+
+struct SMSResendPolicy {
+    private var deadlines: [Int: Date] = [:]
+
+    func secondsRemaining(for id: Int, at now: Date) -> Int {
+        guard let deadline = deadlines[id] else { return 0 }
+        return max(0, Int(ceil(deadline.timeIntervalSince(now))))
+    }
+
+    mutating func reserve(_ id: Int, at now: Date) -> Bool {
+        guard secondsRemaining(for: id, at: now) == 0 else { return false }
+        deadlines[id] = now.addingTimeInterval(60)
+        return true
+    }
+
+    mutating func release(_ id: Int) {
+        deadlines[id] = nil
+    }
+}
 
 @MainActor
 final class VerificationCodeBroker: ObservableObject {
@@ -9,7 +29,8 @@ final class VerificationCodeBroker: ObservableObject {
     @Published private(set) var isChoosingPhone = false
     @Published private(set) var isRequestingSMS = false
     @Published private(set) var phoneError: String?
-    @Published private(set) var sentPhone: ALTTrustedPhone?
+    @Published private(set) var codePhone: ALTTrustedPhone?
+    @Published private(set) var resendPolicy = SMSResendPolicy()
     @Published private(set) var needsPhone = false
     @Published private(set) var offersSMS = false
     @Published private(set) var canUseDeviceCode = true
@@ -64,45 +85,69 @@ final class VerificationCodeBroker: ObservableObject {
         phoneTask = Task { [weak self] in
             defer { self?.stopPhoneTask(for: requestID) }
             do {
+                guard self?.requestID == requestID, !Task.isCancelled else { return }
                 let phones = try await challenge.loadPhones()
                 guard let self, self.requestID == requestID, !Task.isCancelled else { return }
                 self.phoneOptions = phones
-                if phones.isEmpty { self.phoneError = "Apple 未返回可用的受信任号码。" }
+                if phones.isEmpty { self.phoneError = self.readPhoneHint }
             } catch {
-                self?.setPhoneError(error, for: requestID, fallback: "暂时无法读取受信任号码，请重试。")
+                guard let self else { return }
+                self.setPhoneError(error, for: requestID, fallback: self.readPhoneHint)
             }
         }
     }
 
-    func hidePhoneOptions() {
-        guard !needsPhone || sentPhone != nil else { return }
+    private var readPhoneHint: String {
+        canUseDeviceCode ? "请重新读取号码，或使用受信任设备上的验证码。" : "请重新读取号码，或取消后重新登录。"
+    }
+
+    func useDeviceCode() {
+        guard isChoosingPhone, canUseDeviceCode, phoneTask == nil else { return }
+        codePhone = nil
+        isChoosingPhone = false
+        phoneError = nil
+    }
+
+    func useExistingSMS(to id: Int) {
+        guard isChoosingPhone, requestID != nil, phoneTask == nil,
+              let phone = phoneOptions.first(where: { $0.id == id }) else { return }
+        codePhone = phone
         isChoosingPhone = false
         phoneError = nil
     }
 
     func sendSMS(to id: Int) {
-        guard let challenge, let requestID, phoneTask == nil,
-              let phone = phoneOptions.first(where: { $0.id == id }) else { return }
+        guard isChoosingPhone, let challenge, let requestID, phoneTask == nil,
+              let phone = phoneOptions.first(where: { $0.id == id }),
+              resendPolicy.reserve(id, at: .now) else { return }
         isRequestingSMS = true
         phoneError = nil
         phoneTask = Task { [weak self] in
             defer { self?.stopPhoneTask(for: requestID) }
             do {
+                guard self?.requestID == requestID, !Task.isCancelled else { return }
                 try await challenge.sendSMS(id)
                 guard let self, self.requestID == requestID, !Task.isCancelled else { return }
-                self.sentPhone = phone
+                self.codePhone = phone
                 self.isChoosingPhone = false
             } catch {
-                self?.setPhoneError(error, for: requestID, fallback: "短信发送失败，请稍后重试。")
+                guard let self, self.requestID == requestID, !Task.isCancelled else { return }
+                // A lost response can still mean delivery. Only release on a definite rejection.
+                let failure = error as NSError
+                if failure.domain == "AltSign.PhoneVerification", (400..<500).contains(failure.code),
+                   failure.code != 429, failure.code != 408 {
+                    self.resendPolicy.release(id)
+                }
+                self.setPhoneError(error, for: requestID, fallback: "若已收到短信，请直接输入验证码。未收到请稍后重试。")
             }
         }
     }
 
     func submit(_ code: String) {
         let normalized = code.filter { $0.isASCII && $0.isNumber }
-        guard normalized.count == 6, continuation != nil, !isRequestingSMS else { return }
+        guard normalized.count == 6, continuation != nil, !isChoosingPhone, !isRequestingSMS else { return }
         let answer: ALTPhoneVerificationChallenge.Answer
-        if let sentPhone { answer = .sms(normalized, phoneID: sentPhone.id) }
+        if let codePhone { answer = .sms(normalized, phoneID: codePhone.id) }
         else if canUseDeviceCode { answer = .trustedDevice(normalized) }
         else { return }
         hasSubmittedCode = true
@@ -120,7 +165,8 @@ final class VerificationCodeBroker: ObservableObject {
         phoneOptions = []
         isChoosingPhone = false
         phoneError = nil
-        sentPhone = nil
+        codePhone = nil
+        resendPolicy = SMSResendPolicy()
     }
 
     private func finish(with answer: ALTPhoneVerificationChallenge.Answer) {
@@ -143,6 +189,6 @@ final class VerificationCodeBroker: ObservableObject {
 
     private func setPhoneError(_ error: Error, for id: UUID, fallback: String) {
         guard requestID == id, !Task.isCancelled else { return }
-        phoneError = (error as NSError).code == 429 ? "请求过于频繁，请稍后再试。" : fallback
+        phoneError = (error as NSError).code == 429 ? "请稍后再试。" : fallback
     }
 }

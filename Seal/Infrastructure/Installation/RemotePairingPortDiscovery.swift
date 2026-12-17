@@ -1,9 +1,43 @@
 import Foundation
+import Darwin
 import Network
 
 struct RemotePairingServiceEndpoint: Equatable, Sendable {
     let host: String
     let port: UInt16
+
+    var diagnosticAddress: String { host.contains(":") ? "[\(host)]:\(port)" : "\(host):\(port)" }
+
+    static func isLoopbackHost(_ host: String) -> Bool {
+        let literal = String(host.split(separator: "%", maxSplits: 1).first ?? "")
+        if let ipv6 = IPv6Address(literal) {
+            if ipv6.isLoopback { return true }
+            if let mapped = ipv6.asIPv4 { return mapped.rawValue.first == 127 }
+            return false
+        }
+        let octets = literal.split(separator: ".", omittingEmptySubsequences: false)
+        return octets.count == 4 && octets.first == "127"
+            && octets.allSatisfy { UInt8($0) != nil }
+    }
+
+    /// A reachable TCP socket is a candidate only; pairing and UDID checks remain mandatory.
+    static func localFallbackCandidates(
+        advertised: [Self], knownPort: UInt16, loopbackIsReachable: Bool, ipv6LoopbackIsReachable: Bool = false
+    ) -> [Self] {
+        var endpoints: [Self] = []
+        for endpoint in advertised where isLoopbackHost(endpoint.host) && endpoint.port != 0 {
+            if !endpoints.contains(endpoint) { endpoints.append(endpoint) }
+        }
+        let fallback = Self(host: "127.0.0.1", port: knownPort)
+        if loopbackIsReachable, knownPort != 0, !endpoints.contains(fallback) {
+            endpoints.append(fallback)
+        }
+        let ipv6 = Self(host: "::1", port: knownPort)
+        if ipv6LoopbackIsReachable, knownPort != 0, !endpoints.contains(ipv6) {
+            endpoints.append(ipv6)
+        }
+        return endpoints
+    }
 
     static func orderedForRetry(
         _ endpoints: [Self],
@@ -61,23 +95,21 @@ enum RemotePairingPortDiscovery {
             return String(describing: first.endpoint) < String(describing: second.endpoint)
         }
 
-        let endpoints = await withTaskGroup(of: (Int, RemotePairingServiceEndpoint?).self) { group in
+        let endpoints = await withTaskGroup(of: (Int, [RemotePairingServiceEndpoint]).self) { group in
             for (index, candidate) in candidates.enumerated() {
                 group.addTask {
-                    guard !Task.isCancelled else { return (index, nil) }
-                    let resolved = await resolveReachableEndpoint(
+                    guard !Task.isCancelled else { return (index, []) }
+                    let resolved = await resolveReachableEndpoints(
                         of: candidate.endpoint, timeout: resolveTimeout, requireLoopback: requireLoopback
                     )
                     return (index, resolved)
                 }
             }
-            var resolved: [(Int, RemotePairingServiceEndpoint)] = []
-            for await (index, endpoint) in group {
-                if let endpoint { resolved.append((index, endpoint)) }
-            }
+            var resolved: [(Int, [RemotePairingServiceEndpoint])] = []
+            for await result in group { resolved.append(result) }
             var unique: [RemotePairingServiceEndpoint] = []
-            for (_, endpoint) in resolved.sorted(by: { $0.0 < $1.0 }) where !unique.contains(endpoint) {
-                unique.append(endpoint)
+            for (_, endpoints) in resolved.sorted(by: { $0.0 < $1.0 }) {
+                for endpoint in endpoints where !unique.contains(endpoint) { unique.append(endpoint) }
             }
             return unique
         }
@@ -197,70 +229,63 @@ enum RemotePairingPortDiscovery {
         return port
     }
 
-    /// 只接受 TCP 已经连通的设备服务端点；`.waiting` 只用于旧的端口发现回退，不能
-    /// 当成直连 IP 可用的证明。
-    private static func resolveReachableEndpoint(
-        of endpoint: NWEndpoint,
-        timeout: TimeInterval,
-        requireLoopback: Bool
-    ) async -> RemotePairingServiceEndpoint? {
-        let parameters = NWParameters.tcp
-        parameters.includePeerToPeer = !requireLoopback
-        if requireLoopback { parameters.requiredInterfaceType = .loopback }
-        let connection = NWConnection(to: endpoint, using: parameters)
-        let holder = ConnectionHolder(connection)
-
-        let resolved: RemotePairingServiceEndpoint? = try? await withCheckedThrowingContinuation { continuation in
-            let box = ContinuationBox<RemotePairingServiceEndpoint?>(continuation)
-            connection.stateUpdateHandler = { state in
-                switch state {
-                case .ready:
-                    guard let remote = holder.connection.currentPath?.remoteEndpoint,
-                          case .hostPort(let remoteHost, let remotePort) = remote,
-                          let host = ipv4String(from: remoteHost),
-                          !requireLoopback || host.hasPrefix("127."),
-                          remotePort.rawValue != 0 else {
-                        box.resume(returning: nil)
-                        return
-                    }
-                    box.resume(
-                        returning: RemotePairingServiceEndpoint(
-                            host: host,
-                            port: remotePort.rawValue
-                        )
-                    )
-                case .failed, .cancelled:
-                    box.resume(returning: nil)
-                default:
-                    break
+    /// Resolve the service's full sockaddr list before probing. A connection to
+    /// only the first address cannot tell us whether another family can handshake.
+    private static func resolveReachableEndpoints(
+        of endpoint: NWEndpoint, timeout: TimeInterval, requireLoopback: Bool
+    ) async -> [RemotePairingServiceEndpoint] {
+        guard case .service(let name, let type, let domain, let interface) = endpoint else { return [] }
+        let resolver = await DeviceServiceAddressResolver(name: name, type: type, domain: domain,
+                                                         interfaceIndex: interface.map { UInt32($0.index) })
+        let endpoints = await resolver.resolve(timeout: timeout, requireLoopback: requireLoopback)
+        let reachable = await withTaskGroup(of: (Int, Bool).self) { group in
+            for (index, candidate) in endpoints.enumerated() {
+                group.addTask {
+                    guard !Task.isCancelled else { return (index, false) }
+                    let hosts = await LocalDevVPNOnDemandActivator.reachableHosts([candidate.host], port: candidate.port)
+                    return (index, !hosts.isEmpty)
                 }
             }
-            connection.start(queue: .global(qos: .userInitiated))
-            Task {
-                try? await Task.sleep(for: .seconds(timeout))
-                box.resume(returning: nil)
-            }
+            var indices = Set<Int>()
+            for await (index, isReachable) in group where isReachable { indices.insert(index) }
+            return indices
         }
-        connection.stateUpdateHandler = nil
-        connection.cancel()
-        return resolved
+        return endpoints.indices.compactMap { reachable.contains($0) ? endpoints[$0] : nil }
     }
 
-    private static func ipv4String(from host: NWEndpoint.Host) -> String? {
-        switch host {
-        case .ipv4(let address):
-            // Network may include an interface scope in debugDescription.
-            // The device bridge expects a numeric IPv4 address.
-            return address.rawValue.map { String($0) }.joined(separator: ".")
-        case .name(let name, _):
-            return IPv4Address(name)?.rawValue.map { String($0) }.joined(separator: ".")
-        case .ipv6:
-            // Rust RemotePairing 主机覆盖当前只接受 IPv4。
-            return nil
-        @unknown default:
-            return nil
+    static func endpoints(
+        from addresses: [Data], servicePort: Int, interfaceIndex: UInt32?, requireLoopback: Bool
+    ) -> [RemotePairingServiceEndpoint] {
+        guard let port = UInt16(exactly: servicePort), port != 0 else { return [] }
+        var endpoints: [RemotePairingServiceEndpoint] = []
+        for data in addresses {
+            guard data.count >= 2, data.count <= MemoryLayout<sockaddr_storage>.size else { continue }
+            var storage = sockaddr_storage()
+            _ = withUnsafeMutableBytes(of: &storage) { data.copyBytes(to: $0) }
+            let family = Int32(storage.ss_family)
+            let minimum = family == AF_INET ? MemoryLayout<sockaddr_in>.size : MemoryLayout<sockaddr_in6>.size
+            guard family == AF_INET || family == AF_INET6,
+                  data.count >= minimum, Int(storage.ss_len) >= minimum, Int(storage.ss_len) <= data.count else { continue }
+            var buffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            let addressLength = socklen_t(storage.ss_len)
+            let status = withUnsafePointer(to: &storage) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                    getnameinfo($0, addressLength, &buffer, socklen_t(buffer.count), nil, 0, NI_NUMERICHOST)
+                }
+            }
+            guard status == 0 else { continue }
+            var host = String(cString: buffer)
+            if family == AF_INET6, !host.contains("%"), IPv6Address(host)?.isLinkLocal == true {
+                guard let interfaceIndex, interfaceIndex != 0 else { continue }
+                host += "%" + String(interfaceIndex)
+            }
+            guard !requireLoopback || RemotePairingServiceEndpoint.isLoopbackHost(host) else { continue }
+            let endpoint = RemotePairingServiceEndpoint(host: host, port: port)
+            if !endpoints.contains(endpoint) { endpoints.append(endpoint) }
         }
+        return endpoints
     }
+
 }
 
 /// 只为在 `@Sendable` 回调里读 `currentPath` 而持有 `NWConnection`。
@@ -273,5 +298,60 @@ private final class ConnectionHolder: @unchecked Sendable {
 
     init(_ connection: NWConnection) {
         self.connection = connection
+    }
+}
+
+/// NetService enumerates the resolved service addresses. Its delegate and lifetime
+/// are confined to the main actor; continuation completion uses the existing box.
+@MainActor
+private final class DeviceServiceAddressResolver: NSObject, @preconcurrency NetServiceDelegate {
+    private let service: NetService
+    private let interfaceIndex: UInt32?
+    private var pending: ContinuationBox<[RemotePairingServiceEndpoint]>?
+    private var timer: Task<Void, Never>?
+    private var requireLoopback = false
+
+    init(name: String, type: String, domain: String, interfaceIndex: UInt32?) {
+        service = NetService(domain: domain, type: type, name: name)
+        self.interfaceIndex = interfaceIndex
+        super.init()
+    }
+
+    func resolve(timeout: TimeInterval, requireLoopback: Bool) async -> [RemotePairingServiceEndpoint] {
+        guard !Task.isCancelled else { return [] }
+        self.requireLoopback = requireLoopback
+        return await withTaskCancellationHandler {
+            (try? await withCheckedThrowingContinuation { continuation in
+                pending = ContinuationBox(continuation)
+                service.delegate = self
+                service.includesPeerToPeer = !requireLoopback
+                service.schedule(in: .main, forMode: .common)
+                service.resolve(withTimeout: timeout)
+                timer = Task { [weak self] in
+                    do { try await Task.sleep(for: .seconds(timeout)) } catch { return }
+                    self?.finish([])
+                }
+            }) ?? []
+        } onCancel: {
+            Task { @MainActor [weak self] in self?.finish([]) }
+        }
+    }
+
+    func netServiceDidResolveAddress(_ sender: NetService) {
+        finish(RemotePairingPortDiscovery.endpoints(from: sender.addresses ?? [], servicePort: sender.port,
+            interfaceIndex: interfaceIndex, requireLoopback: requireLoopback))
+    }
+
+    func netService(_ sender: NetService, didNotResolve errorDict: [String: NSNumber]) { finish([]) }
+
+    private func finish(_ endpoints: [RemotePairingServiceEndpoint]) {
+        guard let pending else { return }
+        self.pending = nil
+        timer?.cancel()
+        timer = nil
+        service.delegate = nil
+        service.stop()
+        service.remove(from: .main, forMode: .common)
+        pending.resume(returning: endpoints)
     }
 }

@@ -296,3 +296,24 @@ struct ModelMigrationTests {
         return try JSONSerialization.data(withJSONObject: object)
     }
 }
+
+extension ModelMigrationTests {
+    @Test
+    func certificateDraftSurvivesReloadWithoutChangingAppleIDTarget() async throws {
+        let store = try CoreDataAppStore(inMemory: true)
+        var record = AppRecord(originalBundleIdentifier: "org.example.app", name: "Demo",
+            version: "1", buildNumber: "1", size: 1, state: .preflightPassed,
+            ipaRelativePath: "Apps/demo.ipa", preferredBundleIdentifier: "org.example.apple",
+            isSeal: false, importedAt: Date())
+        let legacy = try JSONEncoder().encode(record)
+        #expect(try JSONDecoder().decode(AppRecord.self, from: legacy).certificateBundleIDDraft == nil)
+        record.certificateBundleIDDraft = "org.example.🌙"
+        try await store.save(record)
+        let records = try await store.fetchAll()
+        let restored = try #require(records.first)
+        #expect(restored.certificateBundleIDDraft == "org.example.🌙")
+        #expect(try BundleIDPolicy.targetBundleIdentifier(for: restored) == "org.example.apple")
+        #expect(restored.mappedBundleIdentifier == nil)
+        #expect(restored.accountID == nil)
+    }
+}

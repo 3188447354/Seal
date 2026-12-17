@@ -875,7 +875,8 @@ extension DeviceProfileCleaner: SelfReplacementProfileCleaning {
             guard identity.isComplete else {
                 return ProfileCleanupSummary(stage: "skipped-identity-unavailable")
             }
-            guard let mainProfileUUID = identity.mainTarget?.profileUUID,
+            guard identity.mainTarget?.bundleIdentifier == request.bundleIdentifier,
+                  let mainProfileUUID = identity.mainTarget?.profileUUID,
                   mainProfileUUID.caseInsensitiveCompare(request.keepingProfileUUID) == .orderedSame else {
                 return ProfileCleanupSummary(stage: "skipped-identity-changed")
             }

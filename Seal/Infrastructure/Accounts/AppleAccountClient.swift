@@ -8,6 +8,20 @@ enum AppleAuthenticationStage: Sendable {
 
 enum AppleAuthenticationFailure {
     static func make(stage: AppleAuthenticationStage, error: Error) -> ImportFailure {
+        // Lookup and send errors stay in the picker. Only verification reaches sign-in.
+        let failure = error as NSError
+        if stage == .signIn, failure.domain == "AltSign.PhoneVerification", failure.code == 400 {
+            return ImportFailure(
+                title: "请重新验证",
+                reason: "重新登录，选择接收短信的号码，输入本次登录收到的最新验证码。",
+                recovery: "知道了",
+                code: "SEAL-AUTH-107s",
+                action: .reauthenticateAccount,
+                retryDisposition: .manual,
+                operation: .authenticateAccount,
+                origin: .authentication
+            )
+        }
         if stage == .signIn && AppleAuthenticationDiagnosis.isLegacyMacRejected(error) {
             return ImportFailure(
                 title: "无法添加账号",
@@ -140,14 +154,7 @@ final class AppleAccountClient {
         return false
     }
 
-    /// 把错误压缩成一行，便于日志归因（脱敏由 SealLogStore 兜底）。
-    /// Apple 返回 503（服务暂时不可用）后的退避档位。
-    ///
-    /// 真机实测（2026-10-16）：只退避一次、5 秒**不够** —— 用户反馈「登上的概率很小」，
-    /// 而每次失败都逼用户手动重试，手动重试又会加深 Apple 的限流，形成正反馈。
-    ///
-    /// ⇒ 改成三档递增：约 3 + 8 + 15 秒，累计约 26 秒。这样一次「添加账号」能自己吃掉
-    /// 短暂的 503 抖动，用户不必反复点。取三档而不是更多，是因为再长用户会以为卡死。
+    /// 只读门户请求的退避档位。登录请求收到 503 后交给用户重试。
     private static let serviceUnavailableBackoffSeconds: [TimeInterval] = [3, 8, 15]
 
     private nonisolated static func describeError(_ error: Error) -> String {
@@ -158,24 +165,7 @@ final class AppleAccountClient {
         return "\(nsError.domain)#\(nsError.code)"
     }
 
-    /// Apple 认证/团队请求直接发出。服务端暂不可用由统一失败策略如实呈现，
-    /// 不把它猜测成网络出口或账号状态问题。
-    /// 所有直接对 Apple 开发者门户发起的请求都必须经过这里。
-    ///
-    /// ⚠️ **这里承担「瞬时 5xx 自动退避重试」这一层职责**（2026-10-16 加）。
-    ///
-    /// 为什么必须集中在这一层、而不是在各调用点分别写：
-    /// 真机实测（build 75）登录链全通之后，失败点会在 `apptokens`（登录最后一步）
-    /// 与 `fetchTeams`（登录后第一步门户请求）之间游走 —— 哪个先撞上 Apple 的
-    /// 瞬时 503，报错就从哪里出来。若每个调用点各写一份重试，就必然出现
-    /// 「修好了登录、却在取团队那一步漏掉」这种半修状态（本文件此前正是如此：
-    /// 登录有重试、`fetchTeams` 走这个透传函数因而零重试）。
-    ///
-    /// ⇒ 把重试放在唯一的公共入口上，**新增任何门户请求都会自动获得同样的行为**，
-    /// 不再依赖「记得给新调用点补一个」。
-    ///
-    /// 只对**瞬时性**错误重试：503（服务暂时不可用）与 5xx。参数错误、鉴权失败这类
-    /// 重试多少次都一样，重试只会把用户拖慢并加深 Apple 的限流。
+    /// 已登录后读取开发者门户，503 时仅重试本次读取。
     private func directAppleRequest<T>(
         _ label: String,
         _ operation: @escaping () async throws -> T
@@ -191,14 +181,6 @@ final class AppleAccountClient {
         )
     }
 
-    /// 「Apple 返回瞬时 5xx ⇒ 退避后重试」的**唯一实现**。
-    ///
-    /// 登录链（SRP）与门户链（取团队、证书、描述文件）都走这里。
-    /// 集中一处是刻意的：本文件此前正是「登录有重试、`fetchTeams` 走一个纯透传函数
-    /// 因而零重试」的半修状态 —— 失败点会在两条链之间游走，每修一处就冒出下一处。
-    ///
-    /// 参数 `operation` 每次重试都**重新执行**，因为 SRP 会话是一次性的：
-    /// 拿旧 A2k/c 重发会被 Apple 拒，必须完整重来一次。
     private static func retryingServiceUnavailable<T>(
         attempts: Int,
         onRetry: @escaping (Int, TimeInterval) async -> Void,
@@ -223,10 +205,6 @@ final class AppleAccountClient {
         throw lastError ?? AppleServiceFailurePolicy.rateLimitedFailure()
     }
 
-    /// 门户请求的重试**次数**（档位复用 `serviceUnavailableBackoffSeconds`）。
-    ///
-    /// 比登录少一次：门户请求在登录成功之后，那时账号已经可用，多等不如让用户
-    /// 早点看到结果并手动重试。
     private static let portalTransientRetryAttempts = 2
 
     /// 给异步操作加超时，超时后抛出超时错误。
@@ -252,20 +230,6 @@ final class AppleAccountClient {
         }
     }
 
-    /// 自动重新登录（authToken 失效 1100 时使用）
-    /// verificationCode 闭包在需要双重验证码时被调用，返回用户输入的验证码；返回 nil 表示取消
-    func reauthenticate(
-        email: String,
-        password: String,
-        verificationCode: @escaping @MainActor @Sendable () async -> String?
-    ) async throws -> AuthenticatedAppleAccount {
-        try await authenticate(
-            email: email,
-            password: password,
-            verificationCode: verificationCode
-        )
-    }
-
     private func authenticateWithRecovery(
         email: String,
         password: String,
@@ -277,7 +241,6 @@ final class AppleAccountClient {
         var shouldResetADI = false
         var resyncCount = 0
         var adiResetCount = 0
-        var serviceRetryCount = 0
         var useCompatibleMacIdentity = false
         let attemptGroup = String(UUID().uuidString.prefix(8))
         var attemptNumber = 0
@@ -345,19 +308,6 @@ final class AppleAccountClient {
                     shouldResetADI = true
                     let code = rejectedADI ? "-22410" : "-80045"
                     await trace("SRP 收到 \(code)；仅重建远程 ADI，保留设备标识，再试一次", level: .warning)
-                    continue
-                }
-                if AppleServiceFailurePolicy.isRateLimited(error),
-                   serviceRetryCount < Self.serviceUnavailableBackoffSeconds.count {
-                    let delay = Self.serviceUnavailableBackoffSeconds[serviceRetryCount]
-                    serviceRetryCount += 1
-                    await trace(
-                        "Apple 返回 503，第 \(serviceRetryCount)/\(Self.serviceUnavailableBackoffSeconds.count) 次退避 \(Int(delay)) 秒后重试",
-                        level: .warning
-                    )
-                    try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-                    try Task.checkCancellation()
-                    if pendingSIM == nil { anisetteData = nil }
                     continue
                 }
                 throw error

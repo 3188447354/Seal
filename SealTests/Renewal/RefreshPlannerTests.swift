@@ -4,6 +4,35 @@ import Testing
 
 struct RefreshPlannerTests {
     @Test
+    func cellularRetryPreservesSelectionEligibilityAndSealLast() {
+        let account = UUID()
+        let seal = app(name: "Seal", expiry: nil, accountID: account, isSeal: true, path: "")
+        let retry = app(name: "Retry", expiry: nil, accountID: account)
+        let finished = app(name: "Done", expiry: nil, accountID: account)
+        let missing = app(name: "Missing", expiry: nil, accountID: account, path: "")
+        let apps = [seal, finished, missing, retry]
+        let selected = [seal.id, missing.id, retry.id, retry.id, UUID()]
+        #expect(RefreshPlanner.cellularCandidates(apps, appIDs: selected).map(\.id) == [retry.id, seal.id])
+        #expect(RefreshPlanner.cellularCandidates(apps, appIDs: []).isEmpty)
+        #expect(RefreshPlanner.cellularCandidates(apps, appIDs: [UUID()]).isEmpty)
+        #expect(RefreshPlanner.cellularCandidates(apps, appIDs: nil).map(\.id) == [finished.id, retry.id, seal.id])
+    }
+
+    @Test
+    func onlyAnEligibleSoloSealChecksForForegroundCellularTakeover() {
+        let account = UUID()
+        let seal = app(name: "Seal", expiry: nil, accountID: account, isSeal: true, path: "")
+        let other = app(name: "Other", expiry: nil, accountID: account)
+        let apps = [seal, other]
+        #expect(RefreshPlanner.soleSealForCellularRenewal(apps, appIDs: [seal.id])?.id == seal.id)
+        #expect(RefreshPlanner.soleSealForCellularRenewal([seal], appIDs: nil)?.id == seal.id)
+        #expect(RefreshPlanner.soleSealForCellularRenewal(apps, appIDs: nil) == nil)
+        #expect(RefreshPlanner.soleSealForCellularRenewal(apps, appIDs: [other.id]) == nil)
+        #expect(RefreshPlanner.soleSealForCellularRenewal(apps, appIDs: []) == nil)
+        #expect(RefreshPlanner.soleSealForCellularRenewal(apps, appIDs: [UUID()]) == nil)
+    }
+
+    @Test
     func excludesEnterpriseSignedSealWithoutExcludingOtherApps() {
         let accountID = UUID()
         let seal = app(name: "Seal", expiry: nil, accountID: accountID, isSeal: true)
@@ -82,8 +111,8 @@ struct RefreshPlannerTests {
         #expect(queue.first?.state == .requiresAction)
         #expect(queue.first?.accountID == nil)
         #expect(queue.first?.requiresActionReason?.isEmpty == false)
-        // 原因必须可执行：只写「跳过」等于没告诉用户下一步做什么
-        #expect(queue.first?.requiresActionReason?.contains("添加 Apple ID") == true)
+        // 记录有团队但未绑定账号，必须引导用户添加同一团队的 Apple ID。
+        #expect(queue.first?.requiresActionReason?.contains("添加原签名团队的 Apple ID") == true)
     }
 
     @Test
@@ -92,14 +121,6 @@ struct RefreshPlannerTests {
         #expect(RefreshPlanner.reason(for: .noSelectableAccount, hasAddedAccounts: true).contains("重新验证 Apple ID"))
         #expect(RefreshPlanner.reason(for: .recordedAccountMissing(recordedTeamID: "TEAM000001"),
                                       hasAddedAccounts: true).contains("原签名团队"))
-    }
-
-    @Test
-    func missingTeamGuidanceWithEmptyAccountLibraryPreservesTeamRequirement() {
-        let reason = RefreshPlanner.reason(for: .recordedAccountMissing(recordedTeamID: "TEAM000001"),
-                                           hasAddedAccounts: false)
-        #expect(reason.contains("添加 Apple ID"))
-        #expect(reason.contains("原签名团队"))
     }
 
     @Test
@@ -210,11 +231,13 @@ struct RefreshPlannerTests {
             profileExpirationDate: expiration,
             teamIdentifier: account.teamID,
             certificateSerialNumbers: ["ABC123"],
-            deviceIdentifiers: ["DEVICE-1"]
+            deviceIdentifiers: ["DEVICE-1"],
+            entitlements: ["application-identifier": .string("\(account.teamID).\(bundleID)")]
         )]
 
         let decision = ProfileOnlyRenewalPolicy.evaluate(app: recovered)
         #expect(decision == .eligible(targetBundleIdentifiers: [bundleID]))
+        #expect(ProfileOnlyRenewalPolicy.hasPersistedTargetsForRenewal(recovered))
 
         let queue = RefreshPlanner().makeQueue(apps: [recovered], accounts: [account])
 
@@ -240,6 +263,21 @@ struct RefreshPlannerTests {
         waiting.needsIPAImport = false
         let restored = RefreshPlanner().makeQueue(apps: [waiting, ready])
         #expect(Set(restored.map(\.appID)) == Set([waiting.id, ready.id]))
+    }
+
+    @Test
+    func pendingImportsAreExcludedBeforeAccountAndBackgroundChecks() {
+        var waiting = app(name: "Waiting", expiry: .distantPast, accountID: nil)
+        waiting.needsIPAImport = true
+        let emptyPath = app(name: "Legacy", expiry: .distantPast, accountID: nil, path: "")
+        let seal = app(name: "Seal", expiry: .distantPast, accountID: nil, isSeal: true, path: "")
+        #expect(!RefreshPlanner.isCandidate(waiting))
+        #expect(!RefreshPlanner.isCandidate(emptyPath))
+        let queue = RefreshPlanner().makeQueue(
+            apps: [waiting, emptyPath, seal], predictiveWindow: PredictiveRenewalPolicy.baseWindow
+        )
+        #expect(queue.map(\.appID) == [seal.id])
+        #expect(RefreshPlanner.needsAction(in: queue).map(\.appID) == [seal.id])
     }
 
     @Test
@@ -310,7 +348,8 @@ struct RefreshPlannerTests {
         name: String,
         expiry: Date?,
         accountID: UUID?,
-        isSeal: Bool = false
+        isSeal: Bool = false,
+        path: String = "Apps/\(UUID().uuidString)/Original.ipa"
     ) -> AppRecord {
         AppRecord(
             originalBundleIdentifier: "com.example.\(name.lowercased())",
@@ -326,7 +365,7 @@ struct RefreshPlannerTests {
             certificateSerialNumber: "ABC123",
             signedDeviceIdentifier: "DEVICE-1",
             provisioningProfileExpirationDate: expiry ?? Date(timeIntervalSince1970: 2_100_000_000),
-            ipaRelativePath: "Apps/\(UUID().uuidString)/Original.ipa",
+            ipaRelativePath: path,
             isSeal: isSeal,
             importedAt: Date()
         )

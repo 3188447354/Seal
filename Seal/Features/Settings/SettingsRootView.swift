@@ -17,305 +17,321 @@ struct SettingsRootView: View {
     var onFirstRunGuideSkipped: (() -> Void)? = nil
     @Environment(\.sealFirstRunFocus) private var firstRunFocus
 
+    private enum Page: Hashable {
+        case route(SettingsRoute)
+        case widget, community, support, log, about
+    }
+
+    @State private var selection: Page?
+    @State private var column: NavigationSplitViewColumn = .sidebar
     @State private var navigationPath = NavigationPath()
     @State private var isAddingAccount = false
     @State private var isOpeningStorage = false
-    @State private var clientConfiguration: SealClientConfiguration?
 
-    @AppStorage("appearance.mode") private var appearanceRawValue = SealAppearance.system.rawValue
+    @AppStorage(SealAppearance.storageKey) private var appearance: SealAppearance = .system
     @AppStorage("appearance.accent") private var accentRawValue = SealAccentTheme.system.rawValue
     @AppStorage(SealAccentTheme.customHexStorageKey) private var customAccentHex = SealAccentTheme.defaultCustomHex
 
     var body: some View {
-        NavigationStack(path: $navigationPath) {
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 22) {
-                    if let focus = firstRunFocus {
-                        firstRunBanner(focus)
+        SealAdaptiveNavigation(column: $column) {
+            settingsList
+        } detail: {
+            NavigationStack(path: $navigationPath) {
+                selectedPage
+                    .navigationDestination(for: SettingsRoute.self) { route in
+                        destination(route)
                     }
-
-                    settingsSection("签名") {
-                        settingsLink(value: SettingsRoute.pairing) {
-                            settingsRow(
-                                title: "设备",
-                                value: devicePairingSummary,
-                                icon: "iphone",
-                                showsChevron: true
-                            )
-                        }
-                        sectionDivider
-
-                        settingsLink(value: SettingsRoute.account) {
-                            settingsRow(
-                                title: "Apple ID",
-                                value: nil,
-                                icon: "person.crop.circle",
-                                showsChevron: true
-                            )
-                        }
-                        sectionDivider
-
-                        settingsLink(value: SettingsRoute.certificates) {
-                            settingsRow(
-                                title: "签名证书",
-                                value: nil,
-                                icon: "rectangle.stack.person.crop",
-                                showsChevron: true
-                            )
-                        }
-                    }
-
-                    settingsSection("到期提醒") {
-                        Toggle(isOn: Binding(
-                            get: { viewModel.notificationsEnabled },
-                            set: { enabled in
-                                Task { await viewModel.setNotificationsEnabled(enabled) }
-                            }
-                        )) {
-                            settingsRow(
-                                title: "提前 24 小时提醒",
-                                value: nil,
-                                icon: "bell.badge",
-                                showsChevron: false,
-                                iconColor: .orange
-                            )
-                        }
-                        .tint(.sealAccent)
-
-                        if viewModel.notificationsEnabled {
-                            sectionDivider
-                            settingsRow(
-                                title: "下次提醒",
-                                value: notificationReminderText,
-                                icon: "clock",
-                                showsChevron: false,
-                                iconColor: .orange
-                            )
-                        }
-                    }
-
-                    settingsSection("管理") {
-                        Button(action: onAppearanceThemeRequested) {
-                            settingsRow(
-                                title: "外观与主题",
-                                value: "\(currentAppearanceTitle) · \(currentAccentTitle)",
-                                icon: "circle.lefthalf.filled",
-                                showsChevron: true
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        sectionDivider
-
-                        NavigationLink { WidgetBackgroundSettingsView() } label: {
-                            settingsRow(
-                                title: "小组件背景",
-                                value: nil,
-                                icon: "rectangle.on.rectangle",
-                                showsChevron: true
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        sectionDivider
-
-                        Button {
-                            guard !isOpeningStorage else { return }
-                            if viewModel.hasStorageUsageSnapshot {
-                                navigationPath.append(SettingsRoute.storage)
-                            } else {
-                                isOpeningStorage = true
-                                Task {
-                                    defer { isOpeningStorage = false }
-                                    await viewModel.refreshStorageUsage()
-                                    navigationPath.append(SettingsRoute.storage)
-                                }
-                            }
-                        } label: {
-                            settingsRow(
-                                title: "存储与清理",
-                                value: viewModel.hasStorageUsageSnapshot
-                                    ? viewModel.storageUsage.total.sealFormattedByteCount
-                                    : nil,
-                                icon: "internaldrive",
-                                showsChevron: true,
-                                iconColor: Color.sealAccent
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(isOpeningStorage)
-                        if let simulation = viewModel.locationSimulation {
-                            sectionDivider
-                            LocationSettingsLink(simulation: simulation) { status in
-                                settingsLink(value: SettingsRoute.location) {
-                                    settingsRow(title: "虚拟定位", value: status, icon: "location.circle", showsChevron: true)
-                                }
-                            }
-                        }
-                    }
-
-                    settingsSection("帮助与支持") {
-                        NavigationLink {
-                            firstRunGuideDestination
-                        } label: {
-                            settingsRow(
-                                title: "使用指南",
-                                value: nil,
-                                icon: "book.pages",
-                                showsChevron: true
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        sectionDivider
-
-                        if let helpURL = clientConfiguration?.helpURL {
-                            Link(destination: helpURL) {
-                                settingsRow(title: "帮助中心", value: nil, icon: "questionmark.circle", showsChevron: true)
-                            }
-                            .buttonStyle(.plain)
-                            sectionDivider
-                        }
-                        if let statusURL = clientConfiguration?.statusURL {
-                            Link(destination: statusURL) {
-                                settingsRow(title: "服务状态", value: nil, icon: "waveform.path", showsChevron: true)
-                            }
-                            .buttonStyle(.plain)
-                            sectionDivider
-                        }
-
-                        NavigationLink { SealCommunityView() } label: {
-                            settingsRow(
-                                title: "加入社群",
-                                value: nil,
-                                icon: "person.3",
-                                showsChevron: true,
-                                iconColor: Color.sealAccent,
-                                iconImage: "SealCommunityIcon"
-                            )
-                        }
-                        .buttonStyle(.plain)
-                        sectionDivider
-
-                        NavigationLink { SupportSealView() } label: {
-                            settingsRow(
-                                title: "赞赏作者",
-                                value: nil,
-                                icon: "heart",
-                                showsChevron: true,
-                                iconColor: .red
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    settingsSection("诊断") {
-                        NavigationLink { LogViewerView(viewModel: viewModel) } label: {
-                            settingsRow(
-                                title: "诊断日志",
-                                value: nil,
-                                icon: "doc.text",
-                                showsChevron: true
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    settingsSection("关于") {
-                        NavigationLink { AboutView(updateCoordinator: updateCoordinator) } label: {
-                            settingsRow(
-                                title: "关于 Seal",
-                                value: "版本 \(appVersion)",
-                                icon: "info.circle",
-                                showsChevron: true
-                            )
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 20)
-                .padding(.top, 12)
-                .padding(.bottom, 34)
-                .sealReadableWidth()
-            }
-            .navigationTitle("我的")
-            .navigationDestination(for: SettingsRoute.self) { route in
-                switch route {
-                case .account:
-                    CertificatesRootView(viewModel: viewModel, relatedApps: relatedApps)
-                case .addAccount:
-                    EmptyView()
-                case .certificates:
-                    SigningCertificateSettingsView(
-                        viewModel: viewModel, relatedApps: relatedApps, relatedAppIcons: relatedAppIcons,
-                        certificateExportHandler: certificateExportHandler
-                    )
-                case .accountDetail(let id):
-                    if let account = viewModel.accounts.first(where: { $0.id == id }) {
-                        AppleAccountDetailView(
-                            account: account,
-                            relatedApps: relatedApps,
-                            viewModel: viewModel
-                        )
-                    }
-                case .pairing:
-                    PairingSettingsView(viewModel: viewModel, onPauseFirstRun: onPauseFirstRun)
-                case .pairingDiagnostic:
-                    PairingSettingsView(viewModel: viewModel, runsConnectionDiagnosticOnAppear: true)
-                case .guide:
-                    firstRunGuideDestination
-                case .storage:
-                    StorageMaintenanceView(viewModel: viewModel)
-                case .location:
-                    if let simulation = viewModel.locationSimulation {
-                        LocationSimulationView(simulation: simulation, pairing: viewModel.pairingRecord) {
-                            navigationPath.append(SettingsRoute.pairingDiagnostic)
-                        }
-                    }
-                }
-            }
-            .alert(item: $viewModel.alertFailure) { failure in
-                Alert(
-                    title: Text(failure.title),
-                    message: Text(failure.userMessage),
-                    dismissButton: .default(Text(failure.recovery))
-                )
-            }
-            .task {
-                clientConfiguration = await SealClientConfigurationStore.shared.configuration()
-            }
-            .task {
-                await viewModel.load()
-            }
-            .task {
-                if !viewModel.hasStorageUsageSnapshot {
-                    await viewModel.refreshStorageUsage()
-                }
-            }
-            .onAppear {
-                // 每次进页面都刷新通知状态（load 有 hasLoaded 守卫，二次进入不刷新）
-                Task { await viewModel.refreshNotificationStatus() }
-            }
-            .refreshable {
-                async let config = SealClientConfigurationStore.shared.configuration(force: true)
-                await viewModel.load(force: true)
-                clientConfiguration = await config
-                await viewModel.refreshStorageUsage()
-            }
-            .onChange(of: viewModel.requestedRoute, initial: true) { _, route in
-                guard let route else { return }
-                viewModel.requestedRoute = nil
-                if route == .addAccount {
-                    isAddingAccount = true
-                    return
-                }
-                if route == .pairing && firstRunFocus?.step == .pairing {
-                    navigationPath = NavigationPath()
-                }
-                navigationPath.append(route)
-            }
-            .fullScreenCover(isPresented: $isAddingAccount, onDismiss: onFirstRunAccountDismissed) {
-                AddAccountView(viewModel: viewModel)
             }
         }
         .sealScreenBackground()
+        .alert(item: $viewModel.alertFailure) { failure in
+            Alert(
+                title: Text(failure.title),
+                message: Text(failure.userMessage),
+                dismissButton: .default(Text(failure.recovery))
+            )
+        }
+        .task {
+            await viewModel.load()
+        }
+        .task {
+            if !viewModel.hasStorageUsageSnapshot {
+                await viewModel.refreshStorageUsage()
+            }
+        }
+        .onAppear {
+            // 每次进页面都刷新通知状态（load 有 hasLoaded 守卫，二次进入不刷新）
+            Task { await viewModel.refreshNotificationStatus() }
+        }
+        .onChange(of: viewModel.requestedRoute, initial: true) { _, route in
+            guard let route else { return }
+            viewModel.requestedRoute = nil
+            if route == .addAccount {
+                isAddingAccount = true
+                return
+            }
+            if route == .pairing && firstRunFocus?.step == .pairing {
+                navigationPath = NavigationPath()
+            }
+            open(.route(route))
+        }
+        .fullScreenCover(isPresented: $isAddingAccount, onDismiss: onFirstRunAccountDismissed) {
+            AddAccountView(viewModel: viewModel)
+        }
+    }
+
+    private func open(_ page: Page) {
+        if selection != page { navigationPath = NavigationPath() }
+        selection = page
+        column = .detail
+    }
+
+    @ViewBuilder private var selectedPage: some View {
+        switch selection {
+        case .route(let route): destination(route)
+        case .widget: WidgetBackgroundSettingsView()
+        case .community: SealCommunityView()
+        case .support: SupportSealView()
+        case .log: LogViewerView(viewModel: viewModel)
+        case .about: AboutView(updateCoordinator: updateCoordinator)
+        case nil: Text("选择要查看的设置").foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private func destination(_ route: SettingsRoute) -> some View {
+        switch route {
+        case .account:
+            CertificatesRootView(viewModel: viewModel, relatedApps: relatedApps)
+        case .addAccount:
+            EmptyView()
+        case .certificates:
+            SigningCertificateSettingsView(
+                viewModel: viewModel, relatedApps: relatedApps, relatedAppIcons: relatedAppIcons,
+                certificateExportHandler: certificateExportHandler
+            )
+        case .accountDetail(let id):
+            if let account = viewModel.accounts.first(where: { $0.id == id }) {
+                AppleAccountDetailView(
+                    account: account,
+                    relatedApps: relatedApps,
+                    viewModel: viewModel
+                )
+            }
+        case .pairing:
+            PairingSettingsView(viewModel: viewModel, onPauseFirstRun: onPauseFirstRun)
+        case .pairingDiagnostic:
+            PairingSettingsView(viewModel: viewModel, runsConnectionDiagnosticOnAppear: true)
+        case .guide:
+            firstRunGuideDestination
+        case .storage:
+            StorageMaintenanceView(viewModel: viewModel)
+        case .location:
+            if let simulation = viewModel.locationSimulation {
+                LocationSimulationView(simulation: simulation, pairing: viewModel.pairingRecord) {
+                    navigationPath.append(SettingsRoute.pairingDiagnostic)
+                }
+            }
+        }
+    }
+
+    private var settingsList: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 22) {
+                if let focus = firstRunFocus {
+                    firstRunBanner(focus)
+                }
+
+                settingsSection("签名") {
+                    settingsLink(value: SettingsRoute.pairing) {
+                        settingsRow(
+                            title: "设备",
+                            value: devicePairingSummary,
+                            icon: "iphone",
+                            showsChevron: true
+                        )
+                    }
+                    sectionDivider
+
+                    settingsLink(value: SettingsRoute.account) {
+                        settingsRow(
+                            title: "Apple ID",
+                            value: nil,
+                            icon: "person.crop.circle",
+                            showsChevron: true
+                        )
+                    }
+                    sectionDivider
+
+                    settingsLink(value: SettingsRoute.certificates) {
+                        settingsRow(
+                            title: "签名证书",
+                            value: nil,
+                            icon: "rectangle.stack.person.crop",
+                            showsChevron: true
+                        )
+                    }
+                }
+
+                settingsSection("到期提醒") {
+                    Toggle(isOn: Binding(
+                        get: { viewModel.notificationsEnabled },
+                        set: { enabled in
+                            Task { await viewModel.setNotificationsEnabled(enabled) }
+                        }
+                    )) {
+                        settingsRow(
+                            title: "提前 24 小时提醒",
+                            value: nil,
+                            icon: "bell.badge",
+                            showsChevron: false,
+                            iconColor: .orange
+                        )
+                    }
+                    .tint(.sealAccent)
+
+                    if viewModel.notificationsEnabled {
+                        sectionDivider
+                        settingsRow(
+                            title: "下次提醒",
+                            value: notificationReminderText,
+                            icon: "clock",
+                            showsChevron: false,
+                            iconColor: .orange
+                        )
+                    }
+                }
+
+                settingsSection("管理") {
+                    Button(action: onAppearanceThemeRequested) {
+                        settingsRow(
+                            title: "外观与主题",
+                            value: "\(appearance.title) · \(currentAccentTitle)",
+                            icon: "circle.lefthalf.filled",
+                            showsChevron: true
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    sectionDivider
+
+                    Button { open(.widget) } label: {
+                        settingsRow(
+                            title: "小组件背景",
+                            value: nil,
+                            icon: "rectangle.on.rectangle",
+                            showsChevron: true
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    sectionDivider
+
+                    Button {
+                        guard !isOpeningStorage else { return }
+                        if viewModel.hasStorageUsageSnapshot {
+                            open(.route(.storage))
+                        } else {
+                            isOpeningStorage = true
+                            Task {
+                                defer { isOpeningStorage = false }
+                                await viewModel.refreshStorageUsage()
+                                open(.route(.storage))
+                            }
+                        }
+                    } label: {
+                        settingsRow(
+                            title: "存储与清理",
+                            value: viewModel.hasStorageUsageSnapshot
+                                ? viewModel.storageUsage.total.sealFormattedByteCount
+                                : nil,
+                            icon: "internaldrive",
+                            showsChevron: true,
+                            iconColor: Color.sealAccent
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(isOpeningStorage)
+                    if let simulation = viewModel.locationSimulation {
+                        sectionDivider
+                        LocationSettingsLink(simulation: simulation) { status in
+                            settingsLink(value: SettingsRoute.location) {
+                                settingsRow(title: "虚拟定位", value: status, icon: "location.circle", showsChevron: true)
+                            }
+                        }
+                    }
+                }
+
+                settingsSection("帮助与支持") {
+                    Button { open(.route(.guide)) } label: {
+                        settingsRow(
+                            title: "使用指南",
+                            value: nil,
+                            icon: "book.pages",
+                            showsChevron: true
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    sectionDivider
+
+                    Button { open(.community) } label: {
+                        settingsRow(
+                            title: "加入社群",
+                            value: nil,
+                            icon: "person.3",
+                            showsChevron: true,
+                            iconColor: Color.sealAccent,
+                            iconImage: "SealCommunityIcon"
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    sectionDivider
+
+                    Button { open(.support) } label: {
+                        settingsRow(
+                            title: "赞赏作者",
+                            value: nil,
+                            icon: "heart",
+                            showsChevron: true,
+                            iconColor: .red
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                settingsSection("诊断") {
+                    Button { open(.log) } label: {
+                        settingsRow(
+                            title: "诊断日志",
+                            value: nil,
+                            icon: "doc.text",
+                            showsChevron: true
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                settingsSection("关于") {
+                    Button { open(.about) } label: {
+                        settingsRow(
+                            title: "关于 Seal",
+                            value: "版本 \(appVersion)",
+                            icon: "info.circle",
+                            showsChevron: true
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 12)
+            .padding(.bottom, 34)
+            .sealReadableWidth()
+        }
+        .navigationTitle("我的")
+        // Restore the root page's tab bar after a destination hides it.
+        .toolbar(.visible, for: .tabBar)
+        .refreshable {
+            await viewModel.load(force: true)
+            await viewModel.refreshStorageUsage()
+        }
     }
 
     /// 「使用指南」页的统一构造：首次设置走到 `.guide` 这步时，
@@ -356,20 +372,8 @@ struct SettingsRootView: View {
         .buttonStyle(.plain)
     }
 
-    private var currentAppearanceTitle: String {
-        (SealAppearance(rawValue: appearanceRawValue) ?? .system).title
-    }
-
     private var currentAccentTitle: String {
         return (SealAccentTheme(rawValue: accentRawValue) ?? .system).title
-    }
-
-    private func appearanceIcon(_ appearance: SealAppearance) -> String {
-        switch appearance {
-        case .system: return "circle.lefthalf.filled"
-        case .light: return "sun.max.fill"
-        case .dark: return "moon.fill"
-        }
     }
 
     private func settingsSection<Content: View>(
@@ -392,7 +396,8 @@ struct SettingsRootView: View {
         value: SettingsRoute,
         @ViewBuilder label: () -> Label
     ) -> some View {
-        NavigationLink(value: value, label: label)
+        Button(action: { open(.route(value)) }, label: label)
+            .accessibilityAddTraits(selection == .route(value) ? .isSelected : [])
             .buttonStyle(.plain)
     }
 
@@ -509,7 +514,6 @@ private func sectionTitle(_ title: String) -> some View {
 
 
 struct AppearanceThemeSheet: View {
-    @Binding var appearanceRawValue: String
     @Binding var accentRawValue: String
     @Binding var customAccentHex: String
     let onCustomColorRequested: () -> Void
@@ -527,7 +531,7 @@ struct AppearanceThemeSheet: View {
     private var appearanceCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             drawerSectionTitle("\u{5916}\u{89C2}")
-            appearanceSegment
+            AppearanceModePicker()
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 14)
@@ -543,48 +547,6 @@ struct AppearanceThemeSheet: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 14)
         .sealContentCard(.compact)
-    }
-
-    private var appearanceSegment: some View {
-        HStack(spacing: 4) {
-            ForEach(SealAppearance.allCases) { item in
-                Button {
-                    appearanceRawValue = item.rawValue
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: appearanceIcon(item))
-                            .font(.system(size: 13, weight: .semibold))
-                        Text(appearanceDisplayTitle(item))
-                            .font(.system(size: 14, weight: .semibold))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.82)
-                    }
-                    .frame(maxWidth: .infinity, minHeight: 40)
-                    .foregroundStyle(
-                        appearanceRawValue == item.rawValue
-                            ? Color.sealAccent
-                            : Color.sealTextSecondary
-                    )
-                    .background {
-                        if appearanceRawValue == item.rawValue {
-                            Capsule(style: .continuous)
-                                .fill(Color.sealAccent.opacity(0.12))
-                                .overlay {
-                                    Capsule(style: .continuous)
-                                        .stroke(Color.sealAccent.opacity(0.24), lineWidth: 0.8)
-                                }
-                        }
-                    }
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(3)
-        .background(Color.sealSurfaceElevated, in: Capsule(style: .continuous))
-        .overlay {
-            Capsule(style: .continuous)
-                .stroke(Color.sealHairline.opacity(0.55), lineWidth: 0.8)
-        }
     }
 
     private var accentThemeGrid: some View {
@@ -690,14 +652,6 @@ struct AppearanceThemeSheet: View {
         }
         .buttonStyle(.plain)
     }
-    private func appearanceDisplayTitle(_ appearance: SealAppearance) -> String {
-        switch appearance {
-        case .system: return "\u{81EA}\u{52A8}"
-        case .light: return "\u{6D45}\u{8272}"
-        case .dark: return "\u{6DF1}\u{8272}"
-        }
-    }
-
     private func accentDisplayTitle(_ theme: SealAccentTheme) -> String {
         switch theme {
         case .system: return "\u{5B9D}\u{77F3}\u{84DD}"
@@ -715,17 +669,46 @@ struct AppearanceThemeSheet: View {
             .foregroundStyle(Color.sealTextSecondary)
             .singleLine()
     }
-
-    private func appearanceIcon(_ appearance: SealAppearance) -> String {
-        switch appearance {
-        case .system: return "circle.lefthalf.filled"
-        case .light: return "sun.max.fill"
-        case .dark: return "moon.fill"
-        }
-    }
 }
 
+private struct AppearanceModePicker: View {
+    @AppStorage(SealAppearance.storageKey) private var saved: SealAppearance = .system
+    @State private var pending: SealAppearance?
+    private var selection: SealAppearance { pending ?? saved }
 
+    var body: some View {
+        // 交给系统处理按压、横拖和松手吸附。局部使用中性色，隔离根视图的主题色。
+        Picker("外观", selection: Binding(get: { selection }, set: { select($0) })) {
+            ForEach(SealAppearance.allCases) { item in
+                Text(item == .system ? "自动" : item.title).tag(item)
+            }
+        }
+        .pickerStyle(.segmented)
+        .controlSize(.large)
+        .tint(Color.primary)
+        .frame(minHeight: 44)
+        .accessibilityIdentifier("appearance-mode-picker")
+        // 先更新控件，快速切换时只提交最终选择。关闭抽屉时立即保存。
+        .task(id: pending) {
+            guard pending != nil else { return }
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            guard !Task.isCancelled else { return }
+            applyPending()
+        }
+        .onDisappear { applyPending() }
+    }
+
+    private func select(_ mode: SealAppearance) {
+        guard mode != selection else { return }
+        pending = mode == saved ? nil : mode
+    }
+
+    private func applyPending() {
+        guard let pending else { return }
+        if saved != pending { saved = pending }
+        self.pending = nil
+    }
+}
 
 private struct LocationSettingsLink<Content: View>: View {
     let simulation: LocationSimulationCoordinator

@@ -8,8 +8,11 @@ struct StorageMaintenanceView: View {
         ScrollView(showsIndicators: false) {
             VStack(spacing: 20) {
                 if viewModel.hasStorageUsageSnapshot {
-                    summaryCard
-                    usageCard
+                    SealAdaptivePair {
+                        summaryCard
+                    } secondary: {
+                        usageCard
+                    }
                     if hasCleanableFiles {
                         cleanupButton
                     }
@@ -18,14 +21,11 @@ struct StorageMaintenanceView: View {
                 }
             }
             .padding(20)
+            .sealReadableWidth()
         }
         .navigationTitle("存储与维护")
         .navigationBarTitleDisplayMode(.inline)
-        .task {
-            if viewModel.hasStorageUsageSnapshot {
-                await cleanStorage()
-            }
-        }
+        .task { await viewModel.refreshStorageOnEntry() }
         .refreshable { await viewModel.refreshStorageUsage() }
         .sealScreenBackground()
     }
@@ -94,7 +94,6 @@ struct StorageMaintenanceView: View {
         isCleaning = true
         defer { isCleaning = false }
         await viewModel.clearUnusedStorageFiles()
-        await viewModel.refreshStorageUsage()
     }
 
     private func usageRow(_ title: String, _ value: Int64) -> some View {

@@ -98,16 +98,14 @@ actor RefreshQueueStore {
     ///
     /// - Parameter settled: 已经从持久化载荷拿到结论的项（appID → 状态）。
     @discardableResult
-    func recoverInterrupted(
-        settled: [UUID: RefreshQueueItem.State] = [:],
-        settledRoundID: UUID? = nil
-    ) throws -> RecoveryOutcome {
+    func recoverInterrupted(settled: [UUID: RefreshQueueItem.State] = [:],
+                            settledRoundID: UUID? = nil) throws -> RecoveryOutcome {
         var items = try load()
         var outcome = RecoveryOutcome()
         for index in items.indices where items[index].state == .running || items[index].state == .unknown {
             if items[index].installAttemptID == nil,
                let known = settled[items[index].appID],
-               items[index].shortcutRoundID == nil || items[index].shortcutRoundID == settledRoundID {
+               items[index].settlementRoundID == nil || items[index].settlementRoundID == settledRoundID {
                 items[index].state = known
                 outcome.settledFromResult += 1
             } else if items[index].state == .running {

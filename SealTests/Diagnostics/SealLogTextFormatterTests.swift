@@ -81,6 +81,13 @@ struct SealLogTextFormatterTests {
         #expect(text.split(separator: "\n").dropFirst(2).first == "系统版本 iOS 18.4.1")
     }
 
+    @Test
+    func multilineBodyKeepsOneRecordHeaderAndIndentsEveryLine() {
+        let text = SealLogTextFormatter.exportText([entry("第一行\r\n第二行\n第三行")])
+        #expect(text.contains("    第一行\n    第二行\n    第三行\n"))
+        #expect(!text.contains("\r"))
+    }
+
     // MARK: - 真实导出路径
 
     /// 走**真实的** `SealLogStore.exportText()`：源码断言只能证明参数被传了，

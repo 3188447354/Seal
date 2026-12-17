@@ -1,0 +1,33 @@
+# Seal · Clash Mi 独立配置 | 2026-12-16
+# 独立导入并选用，无需订阅或代理节点。仅为设备回环指定 10.7.0.1/32 路由。
+mode: rule
+ipv6: false
+proxies:
+  - name: Seal-Direct
+    type: direct
+proxy-groups:
+  - name: Seal
+    type: select
+    proxies: [Seal-Direct]
+# 仅将证书本机安装域名指向本机，公网服务仍按正常地址解析。
+hosts:
+  install-loop.mjorb.eu.cc: 127.0.0.1
+dns:
+  enable: true
+  use-hosts: true
+  enhanced-mode: redir-host
+  nameserver:
+    - system
+  fake-ip-filter:
+    - install-loop.mjorb.eu.cc
+rules:
+  - MATCH,DIRECT
+tun:
+  enable: true
+  stack: gvisor
+  auto-route: true
+  mtu: 1280
+  loopback-address:
+    - 10.7.0.1
+  route-address:
+    - 10.7.0.1/32

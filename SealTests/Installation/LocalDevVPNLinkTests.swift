@@ -23,5 +23,7 @@ struct LocalDevVPNLinkTests {
     func callbackRecognizesOnlySealURLs() {
         #expect(LocalDevVPNLink.isCallback(URL(string: "seal://")!))
         #expect(LocalDevVPNLink.isCallback(URL(string: "localdevvpn://")!) == false)
+        #expect(PairingDeepLink.matches(PairingDeepLink.url))
+        #expect(!LocalDevVPNLink.isCallback(PairingDeepLink.url))
     }
 }

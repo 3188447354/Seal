@@ -7,6 +7,7 @@ import UIKit
 @MainActor
 final class SealLocalOTAInstaller {
     static let shared = SealLocalOTAInstaller()
+    nonisolated static let installHostname = "install-loop.mjorb.eu.cc"
 
     struct Handoff: Sendable {
         let id: UUID
@@ -34,6 +35,7 @@ final class SealLocalOTAInstaller {
         var backgroundTask = UIBackgroundTaskIdentifier.invalid
         var expiry: Task<Void, Never>?
         var submitted = false
+        var detached = false
 
         init(handoff: Handoff, sourceKey: String, bundleID: String, host: SealLoopbackOTAHost, file: URL) {
             self.handoff = handoff
@@ -116,10 +118,10 @@ final class SealLocalOTAInstaller {
             trace("开始供包：\(bundleID)，任务 \(id)")
             let store = logStore
             Task.detached {
-                let loopback = SealLoopbackOTAHost.resolvesOnlyToLoopback(config.hostname)
+                let resolution = SealInstallDNSResolution.lookup(config.hostname)
                 try? await store?.append(
-                    category: .installation, level: loopback ? .info : .warning,
-                    message: "OTA DNS 观测：主机 \(config.hostname)，当前解析回环=\(loopback)；实际供包只监听本机回环。",
+                    category: .installation, level: resolution == .loopback ? .info : .warning,
+                    message: "OTA DNS 观测：主机 \(config.hostname)，\(resolution.diagnostic)；实际供包只监听本机回环。",
                     code: "SEAL-OTA-DNS"
                 )
             }
@@ -177,7 +179,7 @@ final class SealLocalOTAInstaller {
     }
 
     private nonisolated static func loadIdentity(allowNetwork: Bool) async throws -> Identity {
-        let hostname = "install-loop.mjorb.eu.cc"
+        let hostname = installHostname
         let directory = URL.applicationSupportDirectory.appending(path: "SealLocalOTA", directoryHint: .isDirectory)
         let storage = directory.appending(path: "SealLoopbackTLS.json")
         let legacy = URL.cachesDirectory.appending(path: "SealLoopbackTLS.json")
@@ -209,6 +211,7 @@ final class SealLocalOTAInstaller {
             if let cached { return cached }
             throw Self.failure("本机暂未缓存安装所需的 HTTPS 凭证。")
         }
+        var failureDetail = "下载的 HTTPS 凭证未通过格式、主机名或证书信任校验。"
         let feed = URL(string: "https://zs.mjorb.eu.cc/seal-loopback-tls.json")!
         do {
             var request = URLRequest(url: feed, timeoutInterval: 5)
@@ -233,14 +236,17 @@ final class SealLocalOTAInstaller {
                     }
                     return fresh
                 }
+            } else {
+                failureDetail = "HTTPS 凭证服务响应异常（HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)）。"
             }
         } catch {
             try Task.checkCancellation()
+            failureDetail = "下载 HTTPS 凭证失败（\((error as NSError).domain) \((error as NSError).code)）。"
         }
         if let cached { return cached }
         throw ImportFailure(
-            title: "已签名，等待联网安装",
-            reason: "安装所需的 HTTPS 凭证暂不可用，签名包已保存。",
+            title: "请联网后继续安装",
+            reason: failureDetail,
             recovery: "联网后继续安装",
             code: Self.identityUnavailableCode,
             action: .reinstallFromSignedArtifact
@@ -301,15 +307,27 @@ final class SealLocalOTAInstaller {
             return false
         }
         current.submitted = true
+        current.detached = false
         trace("已提交系统安装链接，等待清单请求：\(current.bundleID)，任务 \(handoff.id)")
         current.expiry?.cancel()
         current.expiry = Task { [weak self] in
-            let delivered = await current.host.waitForTransfer(timeout: 180, extendsWhileReceiving: true)
+            let delivered = await current.host.waitForTransfer(
+                timeout: InstallRecoveryJournalEntry.confirmationGrace, extendsWhileReceiving: true
+            )
             guard !Task.isCancelled else { return }
             if delivered {
                 self?.completedTransfers[current.sourceKey] = ProcessInfo.processInfo.systemUptime
                 self?.trace("传输完成：\(current.bundleID)，任务 \(handoff.id)")
                 NotificationCenter.default.post(name: .sealLocalOTADeliveryFinished, object: nil)
+                // 只有本机供包覆盖了完整字节范围才允许交接。不能在打开链接时中断 HTTPS。
+                if SelfInstallAutoBackground.shouldReturnHomeForLocalOTA(
+                    target: current.bundleID, running: Bundle.main.bundleIdentifier,
+                    submitted: current.submitted, delivered: delivered, detached: current.detached
+                ), self?.sessions[handoff.id] === current {
+                    await SelfInstallAutoBackground.returnHomeAfterLocalOTA(logStore: self?.logStore) {
+                        !current.detached && self?.sessions[handoff.id] === current
+                    }
+                }
                 do { try await Task.sleep(for: .seconds(10)) } catch { return }
             } else {
                 self?.trace("供包等待结束：\(current.bundleID)，已请求 IPA=\(current.host.servedIPA)，任务 \(handoff.id)", level: .warning)
@@ -323,6 +341,7 @@ final class SealLocalOTAInstaller {
     /// a file iOS is reading, and it must not prevent another app from installing.
     func detach(bundleID: String) {
         for session in sessions.values where session.bundleID == bundleID {
+            session.detached = true
             trace("用户结束前台等待，供包独立收尾：\(bundleID)，任务 \(session.handoff.id)")
         }
     }
@@ -330,7 +349,7 @@ final class SealLocalOTAInstaller {
     func hasSubmitted(bundleID: String, artifactSHA256: String) -> Bool {
         let sourceKey = bundleID + "|" + artifactSHA256.lowercased()
         let now = ProcessInfo.processInfo.systemUptime
-        completedTransfers = completedTransfers.filter { now - $0.value < 180 }
+        completedTransfers = completedTransfers.filter { now - $0.value < InstallRecoveryJournalEntry.confirmationGrace }
         return completedTransfers[sourceKey] != nil
             || sessions.values.contains { $0.sourceKey == sourceKey && $0.submitted }
     }
@@ -359,12 +378,13 @@ final class SealLocalOTAInstaller {
     func cancel(_ id: UUID) {
         guard let current = sessions.removeValue(forKey: id) else { return }
         current.expiry?.cancel()
+        let delivery = current.host.deliveryDescription
         current.host.stop()
         try? FileManager.default.removeItem(at: current.file)
         if current.backgroundTask != .invalid {
             UIApplication.shared.endBackgroundTask(current.backgroundTask)
         }
-        trace("供包会话已释放：\(current.bundleID)，任务 \(id)")
+        trace("供包会话已释放：\(current.bundleID)，任务 \(id)。\(delivery)")
     }
 
     private func trace(_ message: String, level: SealLogEntry.Level = .info) {

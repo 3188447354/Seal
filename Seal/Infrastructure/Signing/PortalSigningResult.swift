@@ -19,6 +19,8 @@ struct PortalSigningResult: Sendable {
     let memoryLimitOverride: Bool?
     let pluginInventory: IPAPluginArtifactInventory?
 
+    var signedSnapshots: [String: SigningCompatibility.Snapshot] = [:]
+
     var effectiveExpirationDate: Date {
         min(
             profileBindings.values.map(\.expirationDate).min() ?? expirationDate,

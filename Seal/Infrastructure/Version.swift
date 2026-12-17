@@ -65,3 +65,21 @@ enum Version {
         return text.components(separatedBy: ".").map { Int($0) ?? 0 }
     }
 }
+
+/// 1.1.1.58 起写入新版应用库。旧客户端无法打开该库。
+enum SealReplacementVersion {
+    static func validate(_ candidate: String?, running: String = Version.current,
+                         installedRenewal: Bool = false) throws {
+        let minimum = "1.1.1.58"
+        guard let baseline = Version.compareIfValid(running, minimum), baseline != .orderedAscending else { return }
+        guard let candidate, let comparison = Version.compareIfValid(candidate, minimum),
+              comparison != .orderedAscending else {
+            throw ImportFailure(title: "无法覆盖当前 Seal", reason: "请选择 1.1.1.58 或更高版本。",
+                                recovery: "保留当前 Seal，重新选择安装包", code: "SEAL-SELF-122")
+        }
+        if installedRenewal && Version.compareIfValid(candidate, running) == .orderedAscending {
+            throw ImportFailure(title: "请重新选择当前版本", reason: "请返回已安装列表，选择当前版本的 Seal 续签。",
+                                recovery: "返回应用列表", code: "SEAL-SELF-123")
+        }
+    }
+}

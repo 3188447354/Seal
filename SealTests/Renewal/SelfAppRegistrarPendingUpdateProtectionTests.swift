@@ -152,8 +152,8 @@ struct SelfAppRegistrarPendingUpdateProtectionTests {
     /// 残留链接结算（2026-10-23 收口未决②）：只剩待更新记录、且它与运行包
     /// 同版本同构建（更新已装上、前任记录已删）时，自注册应直接把它结算为
     /// 已安装 —— 清替换链接、待更新指纹转正，否则它永远挂在待安装列表。
-    @Test
-    func registrationSettlesResidualPendingRecordMatchingRunningVersion() async throws {
+    @Test(arguments: [false, true])
+    func registrationSettlesResidualPendingRecordMatchingRunningVersion(withPrevious: Bool) async throws {
         let root = FileManager.default.temporaryDirectory
             .appending(path: "SealPendingResidual-\(UUID().uuidString)", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -164,9 +164,11 @@ struct SelfAppRegistrarPendingUpdateProtectionTests {
         let appStore = try CoreDataAppStore(inMemory: true)
         let fileStore = AppFileStore(documentsDirectory: documents, cacheDirectory: cache)
 
-        var residual = makeRecord(version: "1.0", buildNumber: "1")
+        let previous = makeRecord(version: "1.1.1.57", buildNumber: "1")
+        if withPrevious { try await appStore.save(previous) }
+        var residual = makeRecord(version: "1.1.1.58", buildNumber: "1")
         residual.state = .imported
-        residual.replacesInstalledAppID = UUID()
+        residual.replacesInstalledAppID = previous.id
         residual.pendingUpdateSourceFingerprint = "pending-fingerprint"
         let ipaURL = documents.appending(path: "Apps/\(residual.id.uuidString)/Original.ipa")
         try FileManager.default.createDirectory(
@@ -184,7 +186,7 @@ struct SelfAppRegistrarPendingUpdateProtectionTests {
                 bundleIdentifier: "com.mjorb.seal",
                 originalBundleIdentifier: "com.mjorb.seal",
                 name: "Seal",
-                version: "1.0",
+                version: "1.1.1.58",
                 buildNumber: "1",
                 iconData: nil,
                 expirationDate: nil,
@@ -199,11 +201,25 @@ struct SelfAppRegistrarPendingUpdateProtectionTests {
         try await registrar.ensureRegistered()
 
         let records = try await appStore.fetchAll()
+        #expect(records.count == 1)
+        #expect(!records.contains { $0.id == previous.id })
         let settled = try #require(records.first { $0.id == residual.id })
         #expect(settled.state == .installed)
         #expect(settled.replacesInstalledAppID == nil)
         #expect(settled.installedFingerprint == "pending-fingerprint")
         #expect(settled.pendingUpdateSourceFingerprint == nil)
+    }
+
+    @Test
+    func staleRenewalCannotInstallOlderSeal() throws {
+        #expect(throws: ImportFailure.self) {
+            try SealReplacementVersion.validate("1.1.1.57", running: "1.1.1.58")
+        }
+        #expect(throws: ImportFailure.self) {
+            try SealReplacementVersion.validate("1.1.1.58", running: "1.1.2", installedRenewal: true)
+        }
+        try SealReplacementVersion.validate("1.1.1.58", running: "1.1.1.58", installedRenewal: true)
+        try SealReplacementVersion.validate("1.1.2", running: "1.1.1.58")
     }
 
     // MARK: - 夹具

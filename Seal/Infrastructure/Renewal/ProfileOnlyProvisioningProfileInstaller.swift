@@ -108,7 +108,7 @@ actor ProfileOnlyProvisioningProfileInstaller {
         let wasTainted = taint.consume()
         if reset || wasTainted {
             profileServiceWarmUntilUptime = nil
-            await channel.reset()
+            await channel.resetWithDiagnosticContext()
         } else {
             await channel.clearFailureCooldown()
         }
@@ -155,7 +155,7 @@ actor ProfileOnlyProvisioningProfileInstaller {
         }
         if taint.consume() {
             profileServiceWarmUntilUptime = nil
-            await channel.reset()
+            await channel.resetWithDiagnosticContext()
             do {
                 _ = try await channel.start()
                 await onTaintHealed()
@@ -192,7 +192,7 @@ actor ProfileOnlyProvisioningProfileInstaller {
                     ))
                 }
                 let firstProbeError = DeviceChannelTransientPolicy.diagnostic(error)
-                await channel.invalidateProfileServiceConnection()
+                await channel.invalidateProfileServiceWithDiagnosticContext()
                 do {
                     _ = try await channel.start()
                 } catch {
@@ -255,7 +255,7 @@ actor ProfileOnlyProvisioningProfileInstaller {
         if taint.consume() {
             await onProgress(.healingTaint)
             profileServiceWarmUntilUptime = nil
-            await channel.reset()
+            await channel.resetWithDiagnosticContext()
             try await reconnectForWrite(channel, expectedDeviceIdentifier: expectedDeviceIdentifier, stagedCellular: stagedCellular)
             await onTaintHealed()
         }
@@ -268,7 +268,7 @@ actor ProfileOnlyProvisioningProfileInstaller {
                 operationCoordinator: operationCoordinator
             )
             guard existing.count == materials.count, existing.allSatisfy({ $0 != nil }) else {
-                if stagedCellular { await channel.invalidateProfileServiceConnection() }
+                if stagedCellular { await channel.invalidateProfileServiceWithDiagnosticContext() }
                 throw Self.profileReadbackUnavailable
             }
             outstanding = zip(materials, existing).compactMap { material, confirmed in
@@ -339,14 +339,14 @@ actor ProfileOnlyProvisioningProfileInstaller {
         }
         if taint.consume() {
             profileServiceWarmUntilUptime = nil
-            await channel.reset()
+            await channel.resetWithDiagnosticContext()
             try await reconnectForWrite(channel, expectedDeviceIdentifier: expectedDeviceIdentifier, stagedCellular: true)
         }
         let present = try await readBackProfiles(
             bindings, certificateSerialNumber: certificateSerialNumber, operationCoordinator: operationCoordinator
         )
         guard present.count == bindings.count, present.allSatisfy({ $0 != nil }) else {
-            await channel.invalidateProfileServiceConnection()
+            await channel.invalidateProfileServiceWithDiagnosticContext()
             throw Self.profileReadbackUnavailable
         }
         try Task.checkCancellation()
@@ -449,7 +449,7 @@ actor ProfileOnlyProvisioningProfileInstaller {
                 recoveredConnection = true
                 await onProgress(.retryingConnection)
                 profileServiceWarmUntilUptime = nil
-                await channel.invalidateProfileServiceConnection()
+                await channel.invalidateProfileServiceWithDiagnosticContext()
                 try await reconnectForWrite(channel, expectedDeviceIdentifier: expectedDeviceIdentifier, stagedCellular: stagedCellular)
             }
         }

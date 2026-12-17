@@ -1,6 +1,50 @@
+import CryptoKit
 import Foundation
 import UIKit
 @preconcurrency import Minimuxer
+
+/// One identity per installation. Each pairing attempt uses a separate scratch file.
+/// The verified remote record is committed by PairingStore only after device verification.
+struct PhonePairingIdentity: Codable, Sendable {
+    let identifier: UUID
+    let privateKey: Data
+    let discoveryKey: Data
+
+    // A cancelled attempt can still be leaving the worker queue when a retry starts.
+    private static let preparationLock = NSLock()
+
+    static func prepare(output: URL) throws -> String {
+        preparationLock.lock()
+        defer { preparationLock.unlock() }
+        var identityURL = output.deletingLastPathComponent().appendingPathComponent("PhoneHostIdentity-v1.plist")
+        let identity: Self
+        do {
+            identity = try PropertyListDecoder().decode(Self.self, from: Data(contentsOf: identityURL))
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            identity = Self(
+                identifier: UUID(),
+                privateKey: Curve25519.Signing.PrivateKey().rawRepresentation,
+                discoveryKey: SymmetricKey(size: .bits128).withUnsafeBytes { Data($0) }
+            )
+            try PropertyListEncoder().encode(identity).write(
+                to: identityURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication]
+            )
+        }
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try identityURL.setResourceValues(values)
+        guard identity.discoveryKey.count == 16 else { throw CocoaError(.fileReadCorruptFile) }
+        let key = try Curve25519.Signing.PrivateKey(rawRepresentation: identity.privateKey)
+        let record: [String: Any] = [
+            "identifier": identity.identifier.uuidString.lowercased(),
+            "public_key": key.publicKey.rawRepresentation,
+            "private_key": key.rawRepresentation
+        ]
+        let bytes = try PropertyListSerialization.data(fromPropertyList: record, format: .xml, options: 0)
+        try bytes.write(to: output, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        return identity.discoveryKey.map { String(format: "%02x", $0) }.joined()
+    }
+}
 
 /// The device-side Remote Pairing host used by iOS 27. It only owns the
 /// ephemeral Bonjour advertisement and the host identity file; `PairingStore`
@@ -16,6 +60,7 @@ final class PhonePairingHost: NSObject, @preconcurrency NetServiceDelegate {
         case showingCode(String)
         case completed(URL)
         case cancelled
+        case timedOut
         case failed(String)
     }
 
@@ -58,12 +103,13 @@ final class PhonePairingHost: NSObject, @preconcurrency NetServiceDelegate {
         let model = Self.hostModel
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             do {
+                let discoveryKey = try PhonePairingIdentity.prepare(output: outputURL)
                 _ = try Minimuxer.runPhonePairingHost(
                     name: name,
                     model: model,
                     outputPath: outputPath,
                     cancellationToken: cancellationToken,
-                    hostAltIRKHex: "",
+                    hostAltIRKHex: discoveryKey,
                     onReady: { advertisement in
                         DispatchQueue.main.async { [weak self] in
                             self?.advertise(advertisement, runID: runID)
@@ -83,7 +129,7 @@ final class PhonePairingHost: NSObject, @preconcurrency NetServiceDelegate {
                 try? FileManager.default.removeItem(at: outputURL)
                 let event: Event = switch error as? Minimuxer.PhonePairingHostError {
                 case .cancelled: .cancelled
-                case .timedOut: .failed("配对等待超时，请重新开始。")
+                case .timedOut: .timedOut
                 case nil: .failed(error.localizedDescription)
                 }
                 DispatchQueue.main.async { [weak self] in
@@ -144,8 +190,10 @@ final class PhonePairingHost: NSObject, @preconcurrency NetServiceDelegate {
         activeRunID = nil
         cancellationToken = nil
         let result: Event
-        if isCancelling, case .completed(let outputURL) = event {
-            try? FileManager.default.removeItem(at: outputURL)
+        if isCancelling {
+            if case .completed(let outputURL) = event {
+                try? FileManager.default.removeItem(at: outputURL)
+            }
             result = publicationFailure.map(Event.failed) ?? .cancelled
         } else {
             result = publicationFailure.map(Event.failed) ?? event
@@ -170,7 +218,7 @@ final class PhonePairingHost: NSObject, @preconcurrency NetServiceDelegate {
 
     private func isTerminal(_ event: Event) -> Bool {
         switch event {
-        case .completed, .cancelled, .failed:
+        case .completed, .cancelled, .timedOut, .failed:
             return true
         case .requestingLocalNetwork, .waitingForSystemConfirmation, .showingCode:
             return false

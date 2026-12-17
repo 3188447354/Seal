@@ -24,8 +24,7 @@ struct AppSourceDownloadProgress: Codable, Equatable, Sendable {
     let expectedBytes: Int64
 
     var fractionCompleted: Double? {
-        guard expectedBytes > 0 else { return nil }
-        return min(max(Double(receivedBytes) / Double(expectedBytes), 0), 1)
+        UpdateDownloadProgress.fraction(received: receivedBytes, total: expectedBytes)
     }
 
     var receivedText: String {
@@ -135,7 +134,7 @@ private final class AppSourceOriginRedirectDelegate: NSObject, URLSessionTaskDel
             return
         }
         let scheme = destination.scheme?.lowercased()
-        guard scheme == "https" || scheme == "http" else {
+        guard scheme == "https" || scheme == "http", destination.user == nil, destination.password == nil else {
             completionHandler(nil)
             return
         }
@@ -153,6 +152,16 @@ private final class AppSourceOriginRedirectDelegate: NSObject, URLSessionTaskDel
                 completionHandler(nil)
                 return
             }
+        }
+        if !protectsDeviceData, request.httpMethod == "GET" {
+            guard let target = AppSourceAddress.publicRedirect(from: response.url, to: destination) else {
+                completionHandler(nil)
+                return
+            }
+            var redirected = request
+            redirected.url = target
+            completionHandler(redirected)
+            return
         }
         // Only an idempotent catalog lookup may keep its POST body across a
         // canonical trailing-slash redirect. Never replay a redemption form.
@@ -279,6 +288,41 @@ struct AppSourceDownloadStatus: Equatable, Identifiable, Sendable {
     var pluginKind: SourcePluginKind? = nil
     var externalAction: AppSourceExternalAction? = nil
 
+    /// A web handoff owns no download. A file already obtained from a website is still a real download.
+    var isWebsiteOnly: Bool {
+        Self.isWebsiteOnly(phase: phase, localURL: localURL, externalURL: externalAction?.url, version: version)
+    }
+
+    static func isWebsiteOnly(phase: Phase?, localURL: URL?, externalURL: URL?, version: AppSourceVersion?) -> Bool {
+        guard localURL == nil, phase == .needsAction || phase == .failed else { return false }
+        if let externalURL { return ["http", "https"].contains(externalURL.scheme?.lowercased() ?? "") }
+        return version?.opensDownloadInBrowser == true
+    }
+
+    var locksVersion: Bool { phase != .failed && !isWebsiteOnly }
+
+    /// Preserve the retry/refresh path for real failed downloads. Only a web
+    /// handoff should be ignored entirely when switching to another release.
+    func applicable(to selected: AppSourceVersion) -> Self? {
+        isWebsiteOnly && version != selected ? nil : self
+    }
+
+    func matchesActionVersion(_ requested: AppSourceVersion) -> Bool {
+        if isWebsiteOnly {
+            // A feed can publish a web page and an IPA under the same version number.
+            return version == requested
+        }
+        return version.matchesSelectedDownload(requested)
+    }
+
+    func displayed(for selected: AppSourceVersion?) -> Self? {
+        guard !locksVersion, let selected else { return self }
+        if !isWebsiteOnly, phase == .failed, case .website = selected.externalAction(relativeTo: source.url) {
+            return nil
+        }
+        return matchesActionVersion(selected) ? self : nil
+    }
+
     func localIPA(for requested: AppSourceVersion) -> URL? {
         guard phase == .ready, pluginKind == nil, let localURL, localURL.isFileURL,
               version.matchesSelectedDownload(requested) else { return nil }
@@ -353,6 +397,7 @@ private final class AppSourceDownloads {
             guard previous != status else { return }
             row.status = status
             guard AppSourceDownloadGroup(previous.phase) != AppSourceDownloadGroup(status.phase)
+                    || previous.isWebsiteOnly != status.isWebsiteOnly
                     || previous.app.name != status.app.name else { return }
         } else {
             rows[status.id] = AppSourceDownloadRowState(status)
@@ -380,7 +425,7 @@ private final class AppSourceDownloads {
     }
 
     private func rebuildGroups() {
-        let sorted = rows.values.map(\.status).sorted {
+        let sorted = rows.values.map(\.status).filter { !$0.isWebsiteOnly }.sorted {
             let order = $0.app.name.localizedStandardCompare($1.app.name)
             return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
         }
@@ -401,11 +446,10 @@ final class AppSourcesViewModel: ObservableObject {
         let method: AppSourceFormat
     }
     private var alternateDeviceCatalogTasks: [DeviceCatalogLookup: Task<AppSourceCatalogFetchResult, Error>] = [:]
-    @Published private(set) var downloadProgress: AppSourceDownloadProgress?
     // Keep high-frequency download updates scoped to the views that read them.
     private let downloads = AppSourceDownloads()
     private var sourceDownloadStatuses: [String: AppSourceDownloadStatus] { downloads.snapshot }
-    var sourceDownloadCount: Int { downloads.rows.count }
+    var sourceDownloadCount: Int { downloads.groups.values.reduce(0) { $0 + $1.count } }
     var sourceDownloadGroups: [AppSourceDownloadGroup: [String]] { downloads.groups }
 
     func sourceDownloadStatus(id: String) -> AppSourceDownloadStatus? {
@@ -466,7 +510,7 @@ final class AppSourcesViewModel: ObservableObject {
             await loadLocalCache()
             guard source(id: id) != nil else { return }
         }
-        let device = await pairedSourceUDID()
+        let device = await sourceIdentifier(official: id == SealOfficialSourceEndpoint.sourceID)
         if let last = lastCatalogValidation[id], last.device == device,
            last.time.duration(to: .now) < .seconds(60) { return }
         if id == SealOfficialSourceEndpoint.sourceID {
@@ -567,9 +611,10 @@ final class AppSourcesViewModel: ObservableObject {
         }
         // 另存一份带设备签名下载链接的授权目录：设备绑定 + 服务端短时效签名 URL，
         // 仅用于「获取」时免刷新直连；下载端点仍会校验签名与设备授权，过期即回落刷新。
-        if let authorizedURL = officialAuthorizedCatalogURL, let deviceIdentifier, fetch.isDeviceResponse {
+        if let authorizedURL = officialAuthorizedCatalogURL, let deviceKey = Self.catalogDeviceKey(deviceIdentifier),
+           fetch.isDeviceResponse {
             do {
-                let snapshot = AuthorizedOfficialCatalog(deviceIdentifier: deviceIdentifier,
+                let snapshot = AuthorizedOfficialCatalog(deviceKey: deviceKey,
                     revision: fetch.officialRevision, savedAt: Date(),
                     locks: officialCatalogLocks ?? [], source: source)
                 try await Task.detached(priority: .utility) {
@@ -602,7 +647,7 @@ final class AppSourcesViewModel: ObservableObject {
         guard !hasLoadedOfficialSourceForDevice else { return nil }
         let catalog = await readAuthorizedOfficialCatalog()
         guard !hasLoadedOfficialSourceForDevice, officialFetch == nil, let catalog,
-              catalog.deviceIdentifier == (deviceIdentifier ?? ""),
+              catalog.matches(deviceIdentifier),
               catalog.source.url == SealOfficialSourceEndpoint.catalogURL,
               let hit = officialDownload(in: catalog.source, matching: previous, version: requested, now: now)
         else { return nil }
@@ -772,7 +817,7 @@ final class AppSourcesViewModel: ObservableObject {
         guard let deviceIdentifier, !hasLoadedOfficialSourceForDevice, officialFetch == nil else { return }
         let saved = await readAuthorizedOfficialCatalog()
         guard !hasLoadedOfficialSourceForDevice, officialFetch == nil, let saved,
-              saved.deviceIdentifier == deviceIdentifier, saved.source.url == SealOfficialSourceEndpoint.catalogURL,
+              saved.matches(deviceIdentifier), saved.source.url == SealOfficialSourceEndpoint.catalogURL,
               saved.source.cardMembershipTerm.map({ AppSourcePublishedAccess.membershipIsActive($0) }) == true
         else { return }
         applyAuthorizedOfficialCatalog(saved, deviceIdentifier: deviceIdentifier)
@@ -820,7 +865,7 @@ final class AppSourcesViewModel: ObservableObject {
 
     func addSource(_ rawValue: String) async throws -> AppSourceSubscription {
         await loadLocalCache()
-        guard let url = Self.canonicalSubscriptionURL(rawValue) else {
+        guard let url = AppSourceAddress.subscription(rawValue) else {
             throw AppSourceFailure.invalidURL
         }
         let provider = AppSourceProvider(catalogURL: url)
@@ -830,24 +875,20 @@ final class AppSourcesViewModel: ObservableObject {
 
         let deviceIdentifier = GitHubReleaseAppSource(url: url) == nil ? await pairedSourceUDID() : nil
         let preferredFormat = provider?.lookupFormat ?? Self.inferredSourceFormat(for: url)
-        let primary: AppSourceCatalogFetchResult
-        do {
-            primary = try await fetchCatalog(from: url, format: preferredFormat, deviceIdentifier: deviceIdentifier)
-        } catch let failure as AppSourceFailure where deviceIdentifier != nil && failure.rejectsCatalogMethod {
-            let alternative: AppSourceFormat = Self.requiresDeviceIdentifier(for: preferredFormat) ? .altStore : .ningSi
-            do {
-                primary = try await fetchCatalog(from: url, format: alternative, deviceIdentifier: deviceIdentifier)
-            } catch let alternateFailure as AppSourceFailure where alternateFailure.rejectsCatalogMethod {
-                primary = try await fetchCatalog(from: url)
-            }
-        }
+        let (primary, effectiveFormat) = try await fetchSubscriptionCatalog(
+            from: url, format: preferredFormat, deviceIdentifier: deviceIdentifier, conditional: false
+        )
         guard var document = primary.document else { throw AppSourceFailure.invalidCatalog }
         if let format = Self.inferredSourceFormat(for: url) { document.sourceFormat = format }
-        if !primary.isDeviceResponse || (provider == nil && !Self.requiresDeviceIdentifier(for: preferredFormat)) {
+        if !primary.isDeviceResponse || (provider == nil && !Self.requiresDeviceIdentifier(for: effectiveFormat)) {
             document = try await catalogApplyingDeviceUnlock(
                 from: url, document: document, deviceIdentifier: deviceIdentifier,
-                receivedDeviceQuery: primary.isDeviceResponse
+                receivedDeviceQuery: primary.isDeviceResponse,
+                postDoesNotIdentifyDevice: Self.requiresDeviceIdentifier(for: preferredFormat) && effectiveFormat == .altStore
             )
+        }
+        if primary.isDeviceResponse, effectiveFormat != preferredFormat {
+            document.deviceLookupUsesQuery = effectiveFormat == .altStore
         }
         if deviceIdentifier.map(document.confirmsDevice) == true || document.receivedDeviceCatalog {
             document = try await reconcileDeviceCatalogAccess(document, url: url)
@@ -898,10 +939,20 @@ final class AppSourcesViewModel: ObservableObject {
     }
 
     func hasSubscribed(to address: String) -> Bool {
-        guard let url = Self.canonicalSubscriptionURL(address) else { return false }
+        guard let url = AppSourceAddress.subscription(address) else { return false }
         return SealOfficialSourceEndpoint.matchesCatalog(url) || sources.contains {
             $0.sourceURL == url.absoluteString || AppSourcePublishedAccess.isSameHTTPSCatalog($0.url, url)
         }
+    }
+
+    // A standalone binding is never included in a third-party catalog request.
+    func officialDeviceIdentifier() async -> String? {
+        await SealDeviceIdentity.current(channel: installChannel)
+    }
+
+    func sourceIdentifier(official: Bool) async -> String? {
+        if official { return await officialDeviceIdentifier() }
+        return await pairedSourceUDID()
     }
 
     func pairedSourceUDID() async -> String? {
@@ -930,7 +981,7 @@ final class AppSourcesViewModel: ObservableObject {
 
     private func performCatalogRefresh(id: UUID, forceRefresh: Bool) async throws {
         if id == SealOfficialSourceEndpoint.sourceID {
-            _ = try await loadOfficialSource(deviceIdentifier: await pairedSourceUDID(), forceRefresh: forceRefresh)
+            _ = try await loadOfficialSource(deviceIdentifier: await officialDeviceIdentifier(), forceRefresh: forceRefresh)
             return
         }
         guard let sourceIndex = sources.firstIndex(where: { $0.id == id }) else { return }
@@ -941,28 +992,17 @@ final class AppSourcesViewModel: ObservableObject {
         let requestedFormat: AppSourceFormat? = previous.deviceLookupUsesQuery.map { $0 ? .altStore : .ningSi }
             ?? provider?.lookupFormat
             ?? (previous.isKukaSource ? .kuka : previous.sourceFormat)
-        // 所有源都带上本机 UDID：设备感知源走 POST，其余源作为查询参数附加。
         let deviceIdentifier = await pairedSourceUDID()
-        var fetch: AppSourceCatalogFetchResult
-        var usedQueryFallback = false
-        var postDoesNotIdentifyDevice = false
-        do {
-            fetch = try await fetchCatalog(
-                from: url,
-                format: requestedFormat,
-                deviceIdentifier: deviceIdentifier,
-                conditional: !forceRefresh && requestedFormat != nil
-                    && lastCatalogValidation[id].map { $0.device == deviceIdentifier } == true
-            )
-        } catch is CancellationError {
-            throw CancellationError()
-        } catch let failure as AppSourceFailure where deviceIdentifier != nil
-            && Self.requiresDeviceIdentifier(for: requestedFormat) && failure.rejectsCatalogMethod {
-            fetch = try await fetchCatalog(from: url, format: .altStore, deviceIdentifier: deviceIdentifier)
-            usedQueryFallback = true
-            postDoesNotIdentifyDevice = true
-        }
-        if Self.requiresDeviceIdentifier(for: requestedFormat),
+        let (response, effectiveFormat) = try await fetchSubscriptionCatalog(
+            from: url, format: requestedFormat, deviceIdentifier: deviceIdentifier,
+            conditional: !forceRefresh && requestedFormat != nil
+                && lastCatalogValidation[id].map { $0.device == deviceIdentifier } == true,
+            knownDeviceCatalog: previous.deviceLookupUsesQuery != nil || previous.hasDeviceCatalogGrants == true
+        )
+        var fetch = response
+        var usedQueryFallback = Self.requiresDeviceIdentifier(for: requestedFormat) && effectiveFormat == .altStore
+        var postDoesNotIdentifyDevice = usedQueryFallback
+        if Self.requiresDeviceIdentifier(for: effectiveFormat),
            fetch.document?.explicitlyAnonymousDevice == true, let deviceIdentifier,
            let query = try? await fetchCatalog(from: url, format: .altStore, deviceIdentifier: deviceIdentifier),
            query.document?.confirmsDevice(deviceIdentifier) == true {
@@ -997,7 +1037,10 @@ final class AppSourcesViewModel: ObservableObject {
                 postDoesNotIdentifyDevice: postDoesNotIdentifyDevice
             )
             document.deviceLookupUsesQuery = true
-        } else if provider == nil, !Self.requiresDeviceIdentifier(for: requestedFormat),
+        } else if fetch.isDeviceResponse, Self.requiresDeviceIdentifier(for: effectiveFormat),
+                  !Self.requiresDeviceIdentifier(for: requestedFormat) {
+            document.deviceLookupUsesQuery = false
+        } else if fetch.isDeviceResponse, provider == nil, !Self.requiresDeviceIdentifier(for: effectiveFormat),
                   previous.deviceLookupUsesQuery != true {
             document = try await catalogApplyingDeviceUnlock(
                 from: url, document: document, deviceIdentifier: deviceIdentifier,
@@ -1028,6 +1071,7 @@ final class AppSourcesViewModel: ObservableObject {
                 sourceHTTPValidators.removeValue(forKey: Self.validatorKey(for: url, deviceIdentifier: deviceIdentifier,
                                                                          method: method))
             }
+            sourceHTTPValidators.removeValue(forKey: Self.validatorKey(for: url, deviceIdentifier: nil, method: "GET"))
             persistHTTPValidators()
             throw error
         }
@@ -1099,8 +1143,7 @@ final class AppSourcesViewModel: ObservableObject {
         guard code.isEmpty == false, code.utf8.count <= 256 else {
             throw AppSourceFailure.invalidUnlockCode
         }
-        guard let installChannel,
-              let deviceIdentifier = await installChannel.storedDeviceIdentifier(),
+        guard let deviceIdentifier = await sourceIdentifier(official: id == SealOfficialSourceEndpoint.sourceID),
               deviceIdentifier.isEmpty == false else {
             throw AppSourceFailure.deviceNotPaired
         }
@@ -1231,7 +1274,7 @@ final class AppSourcesViewModel: ObservableObject {
         }
     }
 
-    private nonisolated static func catalogDeviceKey(_ device: String?) -> String? {
+    fileprivate nonisolated static func catalogDeviceKey(_ device: String?) -> String? {
         guard let device, !device.isEmpty else { return nil }
         return SHA256.hash(data: Data(device.lowercased().utf8)).map { String(format: "%02x", $0) }.joined()
     }
@@ -1353,6 +1396,11 @@ final class AppSourcesViewModel: ObservableObject {
             }.value
             let protectedIDs = activeIDs.union(sourceDownloadRestoreInvalidatedIDs)
                 .union(importingSourceDownloadID.map { [$0] } ?? [])
+            // Old versions saved web pages as pending transfers. Remove only their JSON,
+            // never discard a file or a live URLSession task with a shared URL.
+            for request in snapshot.webPages where !protectedIDs.contains(request.id) {
+                request.remove()
+            }
             for request in snapshot.expired where !protectedIDs.contains(request.id) {
                 let hasOtherOwner = snapshot.records.contains { $0.downloadURL == request.url }
                     || sourceDownloadStatuses.values.contains { $0.id != request.id && $0.downloadURL == request.url }
@@ -1382,13 +1430,19 @@ final class AppSourcesViewModel: ObservableObject {
     }
 
     private nonisolated static func readSourceDownloadSnapshot(excluding activeIDs: Set<String>, activeURLs: Set<URL>)
-        -> (records: [AppSourceDownloadStatus], expired: [SourceDownloadRestore]) {
+        -> (records: [AppSourceDownloadStatus], expired: [SourceDownloadRestore], webPages: [SourceDownloadRestore]) {
         let downloader = UpdateIPADownloader(channel: .source)
         let now = Date()
         var records: [AppSourceDownloadStatus] = []
         var expired: [SourceDownloadRestore] = []
+        var webPages: [SourceDownloadRestore] = []
         for request in SourceDownloadRestore.all() where !activeIDs.contains(request.id) {
             let waitingForAction = request.lastPhase == .needsAction
+            if AppSourceDownloadStatus.isWebsiteOnly(phase: request.lastPhase, localURL: request.localFileURL,
+                                                    externalURL: request.websiteURL, version: request.version) {
+                webPages.append(request)
+                continue
+            }
             let downloaded = waitingForAction ? nil : downloader.restorableFileURL(for: request.url)
             let active = !waitingForAction && activeURLs.contains(request.url)
             if request.lastPhase == .cancelling || request.version == nil
@@ -1445,7 +1499,7 @@ final class AppSourcesViewModel: ObservableObject {
                 records[index].message = "这个下载链接已在下载中心的另一项中使用。"
             }
         }
-        return (records, expired)
+        return (records, expired, webPages)
     }
 
     var hasReadySourceDownloads: Bool {
@@ -1530,17 +1584,18 @@ final class AppSourcesViewModel: ObservableObject {
         onAccessRequired: ((AppSourceDownloadStatus) -> Void)? = nil
     ) -> AppSourceDownloadStatus? {
         let id = AppSourceDownloadStatus.key(app: app, source: source)
-        switch sourceDownloadStatus(id: id)?.phase {
+        let status = sourceDownloadStatus(id: id)?.applicable(to: version)
+        switch status?.phase {
         case .preparing, .cancelling: break
         case .downloading: pauseSourceDownload(id: id)
         case .paused: resumeSourceDownload(id: id)
-        case .ready: return sourceDownloadStatus(id: id)
+        case .ready: return status
         case .needsAction, .failed:
-            if let status = sourceDownloadStatus(id: id), status.externalAction != nil,
-               status.version.matchesSelectedDownload(version), let onAccessRequired {
-                onAccessRequired(status)
-            } else if !app.isLocked, let action = version.externalAction(relativeTo: source.url) {
+            if !app.isLocked, let action = version.externalAction(relativeTo: source.url) {
                 showSourceDownloadAction(action, version: version, app: app, source: source, onAccessRequired: onAccessRequired)
+            } else if let status, status.externalAction != nil,
+                      status.matchesActionVersion(version), let onAccessRequired {
+                onAccessRequired(status)
             } else {
                 requestCatalogDownload(version, app: app, from: source, onAccessRequired: onAccessRequired)
             }
@@ -1568,7 +1623,7 @@ final class AppSourcesViewModel: ObservableObject {
         guard signingSourceDownloadID == nil || signingSourceDownloadID == id else {
             return "正在准备另一项签名。"
         }
-        let status = sourceDownloadStatus(id: id)
+        let status = sourceDownloadStatus(id: id)?.applicable(to: version)
         if status?.phase == .needsAction { return "请先完成下载页操作，再继续签名。" }
         if let status, !status.version.matchesRelease(version)
             || (status.version.downloadURLString != nil && version.downloadURLString != nil
@@ -1687,9 +1742,22 @@ final class AppSourcesViewModel: ObservableObject {
                 guard self.sourceDownloadRunIDs[id] == runID,
                       self.sourceDownloadStatus(id: id)?.phase != .paused else { return }
                 let failure = error as? AppSourceFailure
-                let fileError = error as NSError
+                let reason: String
+                if let failure {
+                    reason = failure.localizedDescription
+                } else if let transfer = error as? UpdateDownloadError {
+                    if case .transport(let cause) = transfer {
+                        let transport = cause as NSError
+                        reason = "\(transport.domain)/\(transport.code)"
+                    } else {
+                        reason = transfer.localizedDescription
+                    }
+                } else {
+                    let fileError = error as NSError
+                    reason = "\(fileError.domain)/\(fileError.code)"
+                }
                 await self.diagnostic(
-                    "应用源下载失败：host=\(baseURL.host ?? "unknown")，文件主机=\(downloadURL.host ?? "unknown")，原因=\(failure?.localizedDescription ?? "\(fileError.domain)/\(fileError.code)")"
+                    "应用源下载失败：host=\(baseURL.host ?? "unknown")，文件主机=\(downloadURL.host ?? "unknown")，原因=\(reason)"
                 )
                 guard self.sourceDownloadRunIDs[id] == runID,
                       self.sourceDownloadStatus(id: id)?.phase == .downloading else { return }
@@ -1763,14 +1831,14 @@ final class AppSourcesViewModel: ObservableObject {
                                         onAccessRequired: onAccessRequired)
     }
 
-    private func localLiveContainerIPA(
+    private func localSourceIPA(
         for version: AppSourceVersion, app: AppSourceApp, from source: AppSourceSubscription
     ) -> URL? {
         guard let status = sourceDownloadStatus(for: app, from: source) else { return nil }
-        return localLiveContainerIPA(for: version, app: app, status: status)
+        return localSourceIPA(for: version, app: app, status: status)
     }
 
-    private func localLiveContainerIPA(
+    private func localSourceIPA(
         for version: AppSourceVersion, app: AppSourceApp, status: AppSourceDownloadStatus
     ) -> URL? {
         guard let file = status.localIPA(for: version) else { return nil }
@@ -1781,12 +1849,12 @@ final class AppSourcesViewModel: ObservableObject {
         return file
     }
 
-    private func findLocalLiveContainerIPA(
+    private func findLocalSourceIPA(
         for version: AppSourceVersion, app: AppSourceApp, from source: AppSourceSubscription
     ) async throws -> URL? {
         let id = AppSourceDownloadStatus.key(app: app, source: source)
         if let live = sourceDownloadStatus(id: id) {
-            return localLiveContainerIPA(for: version, app: app, status: live)
+            return localSourceIPA(for: version, app: app, status: live)
         }
         let saved = await Task.detached(priority: .userInitiated) { () -> AppSourceDownloadStatus? in
             let now = Date()
@@ -1802,16 +1870,50 @@ final class AppSourcesViewModel: ObservableObject {
         }.value
         try Task.checkCancellation()
         if let live = sourceDownloadStatus(id: id) {
-            return localLiveContainerIPA(for: version, app: app, status: live)
+            return localSourceIPA(for: version, app: app, status: live)
         }
         guard !sourceDownloadRestoreInvalidatedIDs.contains(id), let saved else { return nil }
-        return localLiveContainerIPA(for: version, app: app, status: saved)
+        return localSourceIPA(for: version, app: app, status: saved)
+    }
+
+    /// Return a verified local IPA, or attach the export to the normal download row.
+    /// A nil result means that the presenter should wait for the next phase.
+    func prepareSourceIPAExport(
+        _ version: AppSourceVersion, app: AppSourceApp, from source: AppSourceSubscription, start: Bool
+    ) async throws -> URL? {
+        guard source.url != nil, !app.advertisesPlugin(version: version) else { throw AppSourceFailure.invalidPackage }
+        let id = AppSourceDownloadStatus.key(app: app, source: source)
+        if start { await sourceDownloadRestoreTask?.value }
+        try Task.checkCancellation()
+        if let file = try await findLocalSourceIPA(for: version, app: app, from: source) {
+            if FileManager.default.fileExists(atPath: file.path) { return file }
+            guard start, version.externalAction(relativeTo: source.url) == nil,
+                  sourceDownloadStatus(id: id)?.externalAction == nil else {
+                throw LiveContainerIPAExport.Failure.fileMissing
+            }
+            // The OS may evict a cached file while the download center is still open.
+            downloads.remove(id)
+        }
+        let status = sourceDownloadStatus(id: id)?.applicable(to: version)
+        guard status?.pluginKind == nil, version.externalAction(relativeTo: source.url) == nil,
+              status?.externalAction == nil else { throw AppSourceFailure.invalidPackage }
+        switch status?.phase {
+        case .ready: throw AppSourceFailure.ambiguousDownloadVersion
+        case .cancelling: throw CancellationError()
+        case .needsAction: throw AppSourceFailure.downloadAuthorizationRequired
+        case .downloading, .preparing: return nil
+        case .paused, .failed, nil:
+            guard start else { throw CancellationError() }
+            _ = performSourceDownloadAction(app: app, version: version, source: source)
+            guard sourceDownloadStatus(id: id) != nil else { throw AppSourceFailure.downloadFailed }
+            return nil
+        }
     }
 
     func openInLiveContainer(
         _ version: AppSourceVersion, app: AppSourceApp, from source: AppSourceSubscription
     ) async throws {
-        if let file = try await findLocalLiveContainerIPA(for: version, app: app, from: source) {
+        if let file = try await findLocalSourceIPA(for: version, app: app, from: source) {
             do {
                 try await LiveContainerIPAExport.open(file)
                 return
@@ -1829,7 +1931,7 @@ final class AppSourcesViewModel: ObservableObject {
     ) -> Bool {
         guard let baseURL = source.url, version.externalAction(relativeTo: baseURL) == nil,
               !app.advertisesPlugin(version: version) else { return false }
-        if localLiveContainerIPA(for: version, app: app, from: source) != nil { return true }
+        if localSourceIPA(for: version, app: app, from: source) != nil { return true }
         let publishedURL = version.packageURL(relativeTo: baseURL)
         if let publishedURL, GitHubReleaseAppSource(url: baseURL)?.ownsAssetURL(publishedURL) == true {
             return false
@@ -1873,7 +1975,7 @@ final class AppSourcesViewModel: ObservableObject {
     private func resolveOfficialDownload(
         app: AppSourceApp, version: AppSourceVersion, refreshLink: Bool = false
     ) async throws -> (source: AppSourceSubscription, app: AppSourceApp, version: AppSourceVersion) {
-        let device = await pairedSourceUDID()
+        let device = await officialDeviceIdentifier()
         if !refreshLink {
             if let ready = readyOfficialDownload(matching: app, version: version, deviceIdentifier: device) {
                 return ready
@@ -1957,7 +2059,12 @@ final class AppSourcesViewModel: ObservableObject {
             app: app.metadataWithoutDownloadLinks, source: sourceMetadata(source), version: version,
             downloadURL: baseURL, phase: .needsAction, progress: nil, localURL: nil, message: nil, externalAction: action
         )
-        setSourceDownloadStatus(status)
+        // A published link is a navigation action, not a new transfer. Only a page
+        // discovered during a download needs temporary state for the original caller.
+        let previous = sourceDownloadStatus(id: status.id)?.phase
+        if !status.isWebsiteOnly || previous == .preparing || previous == .downloading {
+            setSourceDownloadStatus(status)
+        }
         onAccessRequired?(status)
     }
 
@@ -2255,7 +2362,9 @@ final class AppSourcesViewModel: ObservableObject {
     }
 
     private func persistSourceDownloadStatus(_ status: AppSourceDownloadStatus) {
-        sourceDownloadRestoreRecord(for: status).enqueueSave()
+        let record = sourceDownloadRestoreRecord(for: status)
+        if status.isWebsiteOnly { record.remove() }
+        else { record.enqueueSave() }
     }
 
     private func sourceDownloadRestoreRecord(for status: AppSourceDownloadStatus) -> SourceDownloadRestore {
@@ -2283,21 +2392,6 @@ final class AppSourcesViewModel: ObservableObject {
             return (ready.source, ready.app, ready.version)
         }
         return (source, app, version)
-    }
-
-    func download(
-        _ version: AppSourceVersion,
-        app: AppSourceApp,
-        from source: AppSourceSubscription
-    ) async throws -> URL {
-        let ready = try await resolveSourcePackage(app: app, version: version, from: source)
-        guard let baseURL = ready.source.url, let url = ready.version.packageURL(relativeTo: baseURL) else {
-            throw AppSourceFailure.invalidDownloadURL
-        }
-        let request = SourceDownloadRestore(url: url, app: app.metadataWithoutDownloadLinks,
-                                            version: ready.version, source: sourceMetadata(ready.source))
-        try request.save()
-        return try await download(ready.version, at: url, from: ready.source).url
     }
 
     private func download(
@@ -2339,9 +2433,11 @@ final class AppSourcesViewModel: ObservableObject {
         }
 
         var request = URLRequest(url: downloadURL, cachePolicy: .reloadIgnoringLocalCacheData)
-        request.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
+        let accept = refererURL == nil ? "application/octet-stream" : "application/octet-stream, */*;q=0.8"
+        request.setValue(accept, forHTTPHeaderField: "Accept")
         if let repository = refererURL.flatMap(GitHubReleaseAppSource.init(url:)), repository.ownsAssetURL(downloadURL) {
             guard let token = try GitHubSourceCredential.load() else { throw AppSourceFailure.downloadAuthorizationRequired }
+            request.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
             request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
             request.setValue(await Self.runtimeSourceUserAgent(), forHTTPHeaderField: "User-Agent")
             request.timeoutInterval = 600
@@ -2357,12 +2453,8 @@ final class AppSourcesViewModel: ObservableObject {
 
         let downloadID = UUID()
         activeDownloadIDs.insert(downloadID)
-        if downloadProgress == nil {
-            downloadProgress = AppSourceDownloadProgress(receivedBytes: 0, expectedBytes: expectedSize ?? -1)
-        }
         defer {
             activeDownloadIDs.remove(downloadID)
-            if activeDownloadIDs.isEmpty { downloadProgress = nil }
         }
         let channel: UpdateIPADownloader.Channel = refererURL == nil ? .link : .source
         let downloader = UpdateIPADownloader(channel: channel)
@@ -2383,7 +2475,6 @@ final class AppSourcesViewModel: ObservableObject {
                 onProgress: { @MainActor [weak self] received, expected in
                     guard let self, self.activeDownloadIDs.contains(downloadID) else { return }
                     let progress = AppSourceDownloadProgress(receivedBytes: received, expectedBytes: expected ?? -1)
-                    if self.downloadProgress == nil { self.downloadProgress = progress }
                     onProgress?(progress)
                 }
             )
@@ -2394,6 +2485,7 @@ final class AppSourcesViewModel: ObservableObject {
             case 401, 403: throw AppSourceFailure.downloadAuthorizationRequired
             case 404, 410: throw AppSourceFailure.downloadNotFound
             case 429: throw AppSourceFailure.downloadRateLimited
+            case 500...599: throw AppSourceFailure.sourceFileServiceUnavailable
             default: throw AppSourceFailure.downloadFailed
             }
         } catch let failure as ImportFailure where failure.code == UpdateDownloadChecksumPolicy.failureCode {
@@ -2436,6 +2528,7 @@ final class AppSourcesViewModel: ObservableObject {
         case 401, 403: throw AppSourceFailure.downloadAuthorizationRequired
         case 404, 410: throw AppSourceFailure.downloadNotFound
         case 429: throw AppSourceFailure.downloadRateLimited
+        case 500...599: throw AppSourceFailure.sourceFileServiceUnavailable
         default: throw AppSourceFailure.downloadFailed
         }
         let worker = Task.detached(priority: .utility) {
@@ -2471,7 +2564,8 @@ final class AppSourcesViewModel: ObservableObject {
             if acceptsPlugins || expectsPlugin {
                 var hasPlugin = false
                 for entry in archive {
-                    guard let path = ArchivePathValidator.normalizedArchivePath(entry.path) else {
+                    let path = entry.path
+                    guard ArchivePathValidator.isSafe(path) else {
                         throw isDirect ? AppSourceFailure.invalidDirectPackage : AppSourceFailure.invalidPackage
                     }
                     guard entry.type == .file, !IPAArchivePathPolicy.isPackagingMetadata(path) else { continue }
@@ -2516,33 +2610,6 @@ final class AppSourcesViewModel: ObservableObject {
             .appending(path: "Seal/SourceDownloads", directoryHint: .isDirectory)
     }
 
-    func stageLocalSourcePackage(_ original: URL, version: AppSourceVersion) async -> URL? {
-        let directory = sourceDownloadsDirectory
-        return await Task.detached(priority: .userInitiated) {
-            let files = FileManager.default
-            let filename = "\(UUID().uuidString).ipa"
-            let destination = directory.appending(path: filename, directoryHint: .notDirectory)
-            let stagingDirectory = directory.deletingLastPathComponent().appending(path: "Temp/\(UUID().uuidString)", directoryHint: .isDirectory)
-            let stagedFile = stagingDirectory.appending(path: filename, directoryHint: .notDirectory)
-            defer { try? files.removeItem(at: stagingDirectory) }
-            do {
-                _ = try Self.validatePackage(at: original, isDirect: false, acceptsPlugins: false, expectsPlugin: false)
-                if let hash = version.sha256?.trimmingCharacters(in: .whitespacesAndNewlines), !hash.isEmpty {
-                    let actual = try AppFileStore.streamingSHA256(url: original)
-                    guard actual.caseInsensitiveCompare(hash) == .orderedSame else { return nil }
-                }
-                try files.createDirectory(at: stagingDirectory, withIntermediateDirectories: true)
-                try files.copyItem(at: original, to: stagedFile)
-                try files.setAttributes([.modificationDate: Date()], ofItemAtPath: stagedFile.path)
-                try files.createDirectory(at: directory, withIntermediateDirectories: true)
-                try files.moveItem(at: stagedFile, to: destination)
-                return destination
-            } catch {
-                return nil
-            }
-        }.value
-    }
-
     func discardDownloadedPackage(at url: URL) {
         let candidate = url.standardizedFileURL
         for channel: UpdateIPADownloader.Channel in [.source, .link] {
@@ -2554,6 +2621,28 @@ final class AppSourcesViewModel: ObservableObject {
         }
         guard candidate.deletingLastPathComponent() == sourceDownloadsDirectory.standardizedFileURL else { return }
         try? fileManager.removeItem(at: candidate)
+    }
+
+    /// Share the same read-only negotiation for adding a source and refreshing it.
+    /// Never retry redemption, authentication failures or throttling as another method.
+    private func fetchSubscriptionCatalog(
+        from url: URL, format: AppSourceFormat?, deviceIdentifier: String?, conditional: Bool,
+        knownDeviceCatalog: Bool = false
+    ) async throws -> (AppSourceCatalogFetchResult, AppSourceFormat?) {
+        let isStatic = AppSourceAddress.isStaticCatalog(url) && !knownDeviceCatalog
+            && !Self.requiresDeviceIdentifier(for: format)
+        let device = isStatic || url.scheme != "https" || GitHubReleaseAppSource(url: url) != nil
+            ? nil : deviceIdentifier
+        do {
+            return (try await fetchCatalog(from: url, format: format, deviceIdentifier: device, conditional: conditional), format)
+        } catch let failure as AppSourceFailure where device?.isEmpty == false && failure.rejectsCatalogMethod {
+            let alternate: AppSourceFormat = Self.requiresDeviceIdentifier(for: format) ? .altStore : .ningSi
+            do {
+                return (try await fetchCatalog(from: url, format: alternate, deviceIdentifier: device), alternate)
+            } catch let alternateFailure as AppSourceFailure where alternateFailure.rejectsCatalogMethod {
+                return (try await fetchCatalog(from: url), nil)
+            }
+        }
     }
 
     private func fetchCatalog(
@@ -2613,6 +2702,10 @@ final class AppSourcesViewModel: ObservableObject {
             )
         } catch is CancellationError {
             throw CancellationError()
+        } catch let error as URLError where error.code == .appTransportSecurityRequiresSecureConnection {
+            // Upgrade an old public subscription without replaying any device data.
+            guard let secure = AppSourceAddress.upgraded(url) else { throw AppSourceFailure.sourceUnavailable }
+            return try await fetchCatalog(from: secure, format: format)
         } catch let error as URLError where error.code == .timedOut {
             throw SealOfficialSourceEndpoint.matchesCatalog(url)
                 ? AppSourceFailure.officialCatalogTimedOut : AppSourceFailure.sourceTimedOut
@@ -2672,8 +2765,17 @@ final class AppSourcesViewModel: ObservableObject {
         guard data.count <= 128 * 1_024 * 1_024 else {
             throw AppSourceFailure.invalidCatalog
         }
+        // A redirect can move every relative file without changing the JSON.
+        let resourcePath = http.url?.absoluteURL.deletingLastPathComponent()
         let responseDigest = await Task.detached(priority: .userInitiated) {
-            SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+            var hash = SHA256()
+            if let resourcePath, var base = URLComponents(url: resourcePath, resolvingAgainstBaseURL: false) {
+                base.query = nil
+                base.fragment = nil
+                hash.update(data: Data((base.string ?? "").utf8))
+            }
+            hash.update(data: data)
+            return hash.finalize().map { String(format: "%02x", $0) }.joined()
         }.value
         if conditional, previousValidator?.responseDigest == responseDigest {
             var validator = previousValidator ?? AppSourceHTTPValidator()
@@ -2685,7 +2787,7 @@ final class AppSourcesViewModel: ObservableObject {
             return AppSourceCatalogFetchResult(document: nil, notModified: true)
         }
         do {
-            let catalog = try await decodeCatalog(data)
+            let catalog = try await decodeCatalog(data, responseURL: http.url)
             try Self.validateCatalogDevice(catalog, expected: isDeviceResponse ? deviceIdentifier : nil)
             await diagnostic("应用源目录解析成功：host=\(url.host ?? "unknown")，format=\(catalog.sourceFormat.rawValue)，apps=\(catalog.apps.count)")
             saveHTTPValidator(
@@ -2704,12 +2806,18 @@ final class AppSourcesViewModel: ObservableObject {
                 default: break
                 }
             }
-            let wrapper = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-            if let encryptedCatalog = wrapper?["appstore"] as? String,
+            let (legacy, encryptedV2) = try await Task.detached(priority: .userInitiated) {
+                if AppSourceCatalogDocument.isPasswordPage(data) {
+                    throw AppSourceFailure.catalogPasswordRequired
+                }
+                let wrapper = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+                return (wrapper?["appstore"] as? String, wrapper?["appstore_v2"] is String)
+            }.value
+            if let encryptedCatalog = legacy,
                !encryptedCatalog.isEmpty {
                 let catalogData = try await decryptLegacyEncryptedCatalog(encryptedCatalog)
                 do {
-                    let catalog = try await decodeCatalog(catalogData)
+                    let catalog = try await decodeCatalog(catalogData, responseURL: http.url)
                     try Self.validateCatalogDevice(catalog, expected: isDeviceResponse ? deviceIdentifier : nil)
                     await diagnostic("应用源加密目录解码成功：host=\(url.host ?? "unknown")，apps=\(catalog.apps.count)")
                     saveHTTPValidator(
@@ -2722,24 +2830,11 @@ final class AppSourcesViewModel: ObservableObject {
                                                        isDeviceResponse: isDeviceResponse && !catalog.explicitlyAnonymousDevice)
                 } catch {
                     if let failure = error as? AppSourceFailure, case .catalogDeviceMismatch = failure { throw error }
-                    if let lenient = await decodeCatalogLenient(catalogData) {
-                        try Self.validateCatalogDevice(lenient, expected: isDeviceResponse ? deviceIdentifier : nil)
-                        await diagnostic("应用源加密目录已按宽松模式解析：host=\(url.host ?? "unknown")，apps=\(lenient.apps.count)")
-                        return AppSourceCatalogFetchResult(document: deviceAuthorized(lenient), notModified: false,
-                                                       isDeviceResponse: isDeviceResponse && !lenient.explicitlyAnonymousDevice)
-                    }
                     throw AppSourceFailure.invalidCatalog
                 }
             }
-            if wrapper?["appstore_v2"] is String {
+            if encryptedV2 {
                 throw AppSourceFailure.unsupportedEncryptedCatalog
-            }
-            // 兜底：逐条解码应用、跳过坏条目后重组再解析，尽量让源能加进来。
-            if let lenient = await decodeCatalogLenient(data) {
-                try Self.validateCatalogDevice(lenient, expected: isDeviceResponse ? deviceIdentifier : nil)
-                await diagnostic("应用源已按宽松模式解析：host=\(url.host ?? "unknown")，apps=\(lenient.apps.count)")
-                return AppSourceCatalogFetchResult(document: deviceAuthorized(lenient), notModified: false,
-                                                       isDeviceResponse: isDeviceResponse && !lenient.explicitlyAnonymousDevice)
             }
             throw AppSourceFailure.invalidCatalog
         }
@@ -2951,7 +3046,15 @@ final class AppSourcesViewModel: ObservableObject {
         let host = origin.host ?? "unknown"
         let method = request.httpMethod ?? "GET"
         do {
-            let result = try await session.data(for: request)
+            let result: (Data, URLResponse)
+            do {
+                result = try await session.data(for: request)
+            } catch let error as URLError where error.code == .networkConnectionLost && !isCardSubmission
+                && !isOfficialCatalog && (method == "GET" || isDeviceCatalogLookup) {
+                try Task.checkCancellation()
+                await diagnostic("应用源连接中断，重试一次：host=\(host)，method=\(method)")
+                result = try await session.data(for: request)
+            }
             try Task.checkCancellation()
             let http = result.1 as? HTTPURLResponse
             let sameHost = http?.url?.host?.caseInsensitiveCompare(host) == .orderedSame
@@ -2984,62 +3087,10 @@ final class AppSourcesViewModel: ObservableObject {
     }
 
     /// 数万条应用的大源解码很重，放到后台线程，避免卡住主线程导致添加超时。
-    private func decodeCatalog(_ data: Data) async throws -> AppSourceCatalogDocument {
+    private func decodeCatalog(_ data: Data, responseURL: URL?) async throws -> AppSourceCatalogDocument {
         try await Task.detached(priority: .userInitiated) {
-            let decoder = JSONDecoder()
-            if #available(iOS 15.0, *) {
-                decoder.allowsJSON5 = true
-            }
-            return try decoder.decode(AppSourceCatalogDocument.self, from: data)
+            try AppSourceCatalogDocument.decodeFeed(data, responseURL: responseURL)
         }.value
-    }
-
-    /// 标准解码失败时的兜底：逐个应用解码并跳过坏条目，再用原样字段重建目录。
-    /// 这样一条名称缺失/类型异常的脏数据不会把整个源挡在列表外。
-    private func decodeCatalogLenient(_ data: Data) async -> AppSourceCatalogDocument? {
-        guard let json = try? JSONSerialization.jsonObject(with: data) else { return nil }
-        // 兼容三种常见写法：标准对象、直接返回应用数组、应用列表放在别名或字典里。
-        var object: [String: Any]
-        if let dictionary = json as? [String: Any] {
-            object = dictionary
-        } else if let list = json as? [Any] {
-            object = ["apps": list]
-        } else {
-            return nil
-        }
-        let collectionKeys = ["apps", "applications", "tweaks", "items", "plugins"]
-        if object["apps"] == nil {
-            for key in collectionKeys.dropFirst() where object[key] != nil {
-                object["apps"] = object[key]
-                break
-            }
-        }
-        if object["apps"] == nil, let nested = object["data"] as? [String: Any],
-           let list = collectionKeys.lazy.compactMap({ nested[$0] }).first {
-            object = object.merging(nested) { outer, _ in outer }
-            object["apps"] = list
-        }
-        let rawEntries: [Any]
-        if let list = object["apps"] as? [Any] {
-            rawEntries = list
-        } else if let dictionary = object["apps"] as? [String: Any] {
-            rawEntries = dictionary.keys.sorted().compactMap { dictionary[$0] }
-        } else {
-            return nil
-        }
-        let rawApps = rawEntries.compactMap { $0 as? [String: Any] }
-        let probe = JSONDecoder()
-        let goodApps = rawApps.filter { raw in
-            guard let itemData = try? JSONSerialization.data(withJSONObject: raw) else { return false }
-            return (try? probe.decode(AppSourceApp.self, from: itemData)) != nil
-        }
-        guard rawEntries.isEmpty || !goodApps.isEmpty else { return nil }
-        object["apps"] = goodApps
-        guard let rebuiltData = try? JSONSerialization.data(withJSONObject: object),
-              let document = try? await decodeCatalog(rebuiltData) else {
-            return nil
-        }
-        return document
     }
 
     private func decryptLegacyEncryptedCatalog(_ encryptedCatalog: String) async throws -> Data {
@@ -3134,33 +3185,6 @@ final class AppSourcesViewModel: ObservableObject {
     }
 
     /// 接受 http / https；没写协议的按 https 补全，尽量不因为写法差异拒绝添加。
-    private static func normalizedSourceURL(_ value: String) -> URL? {
-        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.isEmpty == false else { return nil }
-        let candidate = trimmed.contains("://") ? trimmed : "https://" + trimmed
-        guard var components = URLComponents(string: candidate),
-              let scheme = components.scheme?.lowercased(),
-              scheme == "https" || scheme == "http",
-              components.host?.isEmpty == false,
-              components.user == nil,
-              components.password == nil,
-              components.fragment == nil else {
-            return nil
-        }
-        components.scheme = scheme
-        components.host = components.host?.lowercased()
-        if components.path.isEmpty { components.path = "/" }
-        if scheme == "https", components.port == 443 { components.port = nil }
-        if scheme == "http", components.port == 80 { components.port = nil }
-        return components.url
-    }
-
-    private static func canonicalSubscriptionURL(_ value: String) -> URL? {
-        guard let url = normalizedSourceURL(value) else { return nil }
-        return GitHubReleaseAppSource(url: url)?.catalogURL
-            ?? AppSourceProvider(catalogURL: url)?.canonicalCatalogURL(url) ?? url
-    }
-
     private func reconcileDeviceCatalogAccess(_ catalog: AppSourceCatalogDocument, url: URL) async throws -> AppSourceCatalogDocument {
         guard !catalog.explicitlyAnonymousDevice,
               AppSourcePublishedAccess.cardMembershipText(catalog.deviceMembershipTerm) == nil,
@@ -3194,6 +3218,7 @@ final class AppSourcesViewModel: ObservableObject {
         postDoesNotIdentifyDevice: Bool = false
     ) async throws -> AppSourceCatalogDocument {
         guard url.scheme == "https", let deviceIdentifier, !deviceIdentifier.isEmpty,
+              !AppSourceAddress.isStaticCatalog(url) || document.offersDeviceCatalog,
               document.offersDeviceCatalog || document.apps.contains(where: \.isLocked)
                 || (receivedDeviceQuery && document.confirmsDevice(deviceIdentifier))
         else { return document }
@@ -3380,6 +3405,7 @@ private enum AppSourceFailure: LocalizedError {
     case sourceTimedOut
     case officialCatalogTimedOut
     case invalidCatalog
+    case catalogPasswordRequired
     case githubSourceRateLimited
     case githubExportRequiresDownload
     case catalogDeviceMismatch
@@ -3449,6 +3475,7 @@ private enum AppSourceFailure: LocalizedError {
         case .sourceTimedOut: "应用源响应较慢，列表已保留；请稍后点击右上角重试。"
         case .officialCatalogTimedOut: "官方源响应超时，请稍后重试。"
         case .invalidCatalog: "无法识别该应用源内容，请确认地址指向应用源 JSON。"
+        case .catalogPasswordRequired: "此页面需要访问密码。请向源维护者获取订阅直链。"
         case .githubSourceRateLimited: "GitHub 请求达到频率上限，请稍后刷新。"
         case .githubExportRequiresDownload: "请先在 Seal 内下载，再从下载中心导出到 LiveContainer。"
         case .catalogDeviceMismatch: "源站返回的设备与本机配对记录不一致，请刷新后重试。"
@@ -3474,7 +3501,7 @@ private enum AppSourceFailure: LocalizedError {
         case .sourceBusy: "应用源正在刷新，请稍后再试。"
         case .unsupportedUnlockProtocol: "这个应用源没有提供 Seal 可识别的卡密解锁方式。"
         case .invalidUnlockCode: "请输入有效的卡密。"
-        case .deviceNotPaired: "请先在 Seal 的设备页完成配对，再使用卡密解锁。"
+        case .deviceNotPaired: "请先在「我的」→「设备」确认设备信息，再试一次。"
         case .invalidUnlockResponse: "应用源没有返回有效的解锁结果，请稍后重试。"
         case .unlockRejected(let message): message ?? "卡密未通过验证，请检查后重试。"
         case .redemptionSessionRequired: "源站要求通过它的授权流程兑换卡密。请使用源方提供的兑换方式，完成后返回刷新。"
@@ -3485,11 +3512,17 @@ private enum AppSourceFailure: LocalizedError {
 
 /// 官方源设备授权快照。恢复时核对设备，并分别验证会员和下载地址的有效期。
 private struct AuthorizedOfficialCatalog: Codable {
-    var deviceIdentifier: String
+    var deviceKey: String?
+    var deviceIdentifier: String? = nil // 旧版缓存兼容。新快照只写入摘要。
     var revision: String?
     var savedAt: Date
     var locks: [Bool]
     var source: AppSourceSubscription
+
+    func matches(_ identifier: String?) -> Bool {
+        guard let key = AppSourcesViewModel.catalogDeviceKey(identifier) else { return false }
+        return (deviceKey ?? AppSourcesViewModel.catalogDeviceKey(deviceIdentifier)) == key
+    }
 }
 
 private struct AppSourceUnlockResponse: Decodable {

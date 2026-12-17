@@ -26,17 +26,8 @@ https://github.com/apple/swift-asn1
 GPL-3.0
 SideSign
 https://github.com/SideStore/SideSign
-WCLab — Liquid Glass core (hotd0g channel, WeChat experiment cache engine), adapted for Seal.
-https://github.com/huami1314/WCLab
-hotd0g — original channel implementation.
-https://github.com/lostfnm/hotd0g
-GlassForSlabs — QQ Liquid Glass configuration read/write, adapted for Seal.
-https://github.com/VincentGan260/GlassForSlabs
 
 AGPL-3.0
-LiveContainer — LCAppInfo.m metadata accessors, adapted for Seal.
-https://github.com/LiveContainer/LiveContainer
-Corresponding source: upstream/LiveContainer and Modules/SealLCMetadata.
 AnisetteKit, Minimuxer, CodeSignKit, GSACryptoKit, and ldid
 https://github.com/mahee96/AnisetteKit
 https://github.com/SideStore/minimuxer
@@ -72,9 +63,11 @@ JIT scripts. Upstream revision: b3e01a30ded4cd0b27cf1b6bd42f123bbdf49c3a.
 The MPL-2.0 license is included at LicenseTexts/MPL-2.0.txt.
 https://github.com/StikDebug/StikJIT
 
-StikDebug 3.1.10 scripts (AGPL-3.0)
+StikDebug 3.4.0 scripts and JIT integration (AGPL-3.0)
 Seal bundles unmodified universal.js, legacy.js, Geode.js, and maciOS.js.
-Corresponding source: https://github.com/StikDebug/StikDebug/tree/8f0439cd0cc08fa934525223d654fdcf4e8cee68/StikDebug/Scripts
+The installed-app eligibility check, per-app script selection, and JIT
+shortcut follow StikDebug's IdeviceFFIBridge, ScriptStore, and Intents.
+Corresponding source: https://github.com/StikDebug/StikDebug/tree/a70698fb4d720c8dfcbe98b444e28ebfb8fe2b36/StikDebug
 
 Wax local OTA listener and manifest helpers
 Copyright 2026 Local IPA Signer contributors

@@ -9,6 +9,32 @@ struct ApplePortalInventory: Codable, Equatable, Sendable {
     let certificates: [ApplePortalCertificateSnapshot]
     let fetchedAt: Date
     var appIDQuota: ApplePortalAppIDQuotaSnapshot? = nil
+    // Older caches have one ambiguous timestamp. Keep their contents for display only.
+    var appIDsFetchedAt: Date? = nil
+    var certificatesFetchedAt: Date? = nil
+
+    var hasAppIDInventory: Bool {
+        appIDsFetchedAt != nil || appIDQuota != nil || !appIDs.isEmpty
+    }
+
+    func hasRecentCertificates(at now: Date) -> Bool {
+        guard let certificatesFetchedAt else { return false }
+        return (0..<300).contains(now.timeIntervalSince(certificatesFetchedAt))
+    }
+
+    /// Empty results replace the requested section. Only the unrequested section can be reused.
+    func mergingUnrequestedData(from previous: Self?, scope: ApplePortalInventoryService.FetchScope) -> Self {
+        let cached = previous.flatMap { $0.accountID == accountID && $0.teamID == teamID ? $0 : nil }
+        return Self(
+            accountID: accountID, teamID: teamID, teamName: teamName,
+            appIDs: scope.includesAppIDs ? appIDs : cached?.appIDs ?? [],
+            certificates: scope.includesCertificates ? certificates : cached?.certificates ?? [],
+            fetchedAt: fetchedAt,
+            appIDQuota: scope.includesAppIDs ? appIDQuota : cached?.appIDQuota,
+            appIDsFetchedAt: scope.includesAppIDs ? (appIDsFetchedAt ?? fetchedAt) : cached?.appIDsFetchedAt,
+            certificatesFetchedAt: scope.includesCertificates ? (certificatesFetchedAt ?? fetchedAt) : cached?.certificatesFetchedAt
+        )
+    }
 
     var usedBundleIDCount: Int {
         Set(appIDs.map { $0.bundleIdentifier.lowercased() }).count
@@ -25,7 +51,9 @@ struct ApplePortalInventory: Codable, Equatable, Sendable {
                 CertificateDismissalStore.isDismissed(serialNumber: $0.serialNumber) == false
             },
             fetchedAt: fetchedAt,
-            appIDQuota: appIDQuota
+            appIDQuota: appIDQuota,
+            appIDsFetchedAt: appIDsFetchedAt,
+            certificatesFetchedAt: certificatesFetchedAt
         )
     }
 }
@@ -103,20 +131,22 @@ actor ApplePortalInventoryService {
     func fetchInventory(
         account: AppleAccountRecord,
         secret: AccountSecret,
-        scope: FetchScope = .all
+        scope: FetchScope = .all,
+        onAppIDs: (@Sendable (ApplePortalInventory) async -> Void)? = nil
     ) async throws -> ApplePortalInventory {
         do {
-            return try await fetchInventoryOnce(account: account, secret: secret, scope: scope)
+            return try await fetchInventoryOnce(account: account, secret: secret, scope: scope, onAppIDs: onAppIDs)
         } catch ALTAppleAPIError.invalidAnisetteData {
             await anisetteProvider.resetProvisioning()
-            return try await fetchInventoryOnce(account: account, secret: secret, scope: scope)
+            return try await fetchInventoryOnce(account: account, secret: secret, scope: scope, onAppIDs: onAppIDs)
         }
     }
 
     private func fetchInventoryOnce(
         account: AppleAccountRecord,
         secret: AccountSecret,
-        scope: FetchScope
+        scope: FetchScope,
+        onAppIDs: (@Sendable (ApplePortalInventory) async -> Void)?
     ) async throws -> ApplePortalInventory {
         try Task.checkCancellation()
         let anisette = try await anisetteProvider.fetch()
@@ -141,46 +171,11 @@ actor ApplePortalInventoryService {
             )
         }
 
-        let certificates = scope.includesCertificates
-            ? try await fetchCertificates(team: team, session: session)
-            : []
         let appIDInventory = scope.includesAppIDs
             ? try await fetchAppIDInventory(team: team, session: session)
             : nil
         let appIDs = appIDInventory?.appIDs ?? []
         let fetchedAt = Date()
-
-        // 本机私钥判定必须覆盖「当前绑定 + 历史 map」里的每一份 P12：
-        // 只看 current 字段会把历史证书误标为「无私钥」，而签名链路其实能经
-        // secret.p12(for:) 无感复用它（keychain 按 serial 存着每张自动创建过的证书）。
-        let localP12Data = [secret.certificateP12].compactMap { $0 }
-            + Array(secret.certificateP12BySerial.values)
-        let localP12SerialNumbers = await Task.detached(priority: .utility) {
-            var serials = Set<String>()
-            for p12 in localP12Data {
-                guard let parsed = try? ALTCertificate(p12Data: p12, password: nil) else { continue }
-                serials.insert(
-                    SigningCertificateSelectionPolicy.normalizedSerialNumber(parsed.serialNumber)
-                )
-            }
-            return serials
-        }.value
-
-        let certificateSnapshots = certificates.map { certificate in
-            let expirationDate = certificate.data
-                .flatMap(X509CertificateValidityReader.validity(from:))?
-                .notAfter
-            return ApplePortalCertificateSnapshot(
-                serialNumber: certificate.serialNumber,
-                certificateName: certificate.name,
-                machineName: certificate.machineName ?? "Apple Development",
-                machineIdentifier: certificate.machineIdentifier,
-                hasLocalPrivateKey: localP12SerialNumbers.contains(
-                    SigningCertificateSelectionPolicy.normalizedSerialNumber(certificate.serialNumber)
-                ),
-                expirationDate: expirationDate
-            )
-        }
 
         // Apple ID 页面只读取 Apple 返回的 App ID 元数据。
         // 刷新列表绝不能获取或生成 provisioning profile，否则会改变描述文件时间。
@@ -214,23 +209,69 @@ actor ApplePortalInventoryService {
             return result == .orderedAscending
         }
 
+        let appIDQuota = appIDInventory.map { inventory in
+            ApplePortalAppIDQuotaSnapshot(
+                returnedCount: inventory.appIDs.count,
+                maxQuantity: inventory.maxQuantity,
+                availableQuantity: inventory.availableQuantity
+            )
+        }
+        let appIDsResult = ApplePortalInventory(
+            accountID: account.id, teamID: team.identifier, teamName: team.name,
+            appIDs: sortedAppSnapshots, certificates: [], fetchedAt: fetchedAt,
+            appIDQuota: appIDQuota, appIDsFetchedAt: scope.includesAppIDs ? fetchedAt : nil
+        )
+        guard scope.includesCertificates else { return appIDsResult }
+        // Publish quota before the slower certificate lookup, using the same session.
+        if scope.includesAppIDs { await onAppIDs?(appIDsResult) }
+        try Task.checkCancellation()
+        let certificates = try await fetchCertificates(team: team, session: session)
+        let certificatesFetchedAt = Date()
+
+        // 本机私钥判定必须覆盖「当前绑定 + 历史 map」里的每一份 P12：
+        // 只看 current 字段会把历史证书误标为「无私钥」，而签名链路其实能经
+        // secret.p12(for:) 无感复用它（keychain 按 serial 存着每张自动创建过的证书）。
+        let localP12Data = [secret.certificateP12].compactMap { $0 }
+            + Array(secret.certificateP12BySerial.values)
+        let localP12SerialNumbers = await Task.detached(priority: .utility) {
+            var serials = Set<String>()
+            for p12 in localP12Data {
+                guard let parsed = try? ALTCertificate(p12Data: p12, password: nil) else { continue }
+                serials.insert(
+                    SigningCertificateSelectionPolicy.normalizedSerialNumber(parsed.serialNumber)
+                )
+            }
+            return serials
+        }.value
+
+        let certificateSnapshots = certificates.map { certificate in
+            let expirationDate = certificate.data
+                .flatMap(X509CertificateValidityReader.validity(from:))?
+                .notAfter
+            return ApplePortalCertificateSnapshot(
+                serialNumber: certificate.serialNumber,
+                certificateName: certificate.name,
+                machineName: certificate.machineName ?? "Apple Development",
+                machineIdentifier: certificate.machineIdentifier,
+                hasLocalPrivateKey: localP12SerialNumbers.contains(
+                    SigningCertificateSelectionPolicy.normalizedSerialNumber(certificate.serialNumber)
+                ),
+                expirationDate: expirationDate
+            )
+        }
+
         return ApplePortalInventory(
             accountID: account.id,
             teamID: team.identifier,
             teamName: team.name,
             appIDs: sortedAppSnapshots,
             certificates: certificateSnapshots,
-            fetchedAt: fetchedAt,
-            appIDQuota: appIDInventory.map {
-                ApplePortalAppIDQuotaSnapshot(
-                    returnedCount: $0.appIDs.count,
-                    maxQuantity: $0.maxQuantity,
-                    availableQuantity: $0.availableQuantity
-                )
-            }
+            fetchedAt: certificatesFetchedAt,
+            appIDQuota: appIDQuota,
+            appIDsFetchedAt: appIDsResult.appIDsFetchedAt,
+            certificatesFetchedAt: certificatesFetchedAt
         )
     }
-
 
     private static func displayName(
         from rawName: String,

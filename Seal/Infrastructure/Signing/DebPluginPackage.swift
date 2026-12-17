@@ -12,6 +12,21 @@ final class DebPluginPackage: Sendable, Identifiable {
         let basename: String
         let bundles: [String]
         let executables: [String]
+
+        var hasTargets: Bool { !bundles.isEmpty || !executables.isEmpty }
+
+        static func targets(_ value: Any?) throws -> [String] {
+            guard let value else { return [] }
+            let values: [String]
+            if let single = value as? String { values = [single] }
+            else if let list = value as? [String] { values = list }
+            else { throw IPAPluginEdit.failure("无法读取插件声明的适用应用。") }
+            let names = values.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+            guard values.isEmpty || !names.isEmpty else {
+                throw IPAPluginEdit.failure("插件声明的目标为空，请检查插件版本。")
+            }
+            return names
+        }
     }
 
     let filters: [Filter]
@@ -71,14 +86,14 @@ final class DebPluginPackage: Sendable, Identifiable {
             var written = Set<String>()
             var topLevel = Set<String>()
             var extractedFilters: [Filter] = []
+            var unreadablePlists = Set<String>()
             var frameworkBinaries: [String: [String]] = [:]
             var validatedFrameworks = Set<String>()
             try Self.read(isZIP ? source : payload, tar: true, zip: isZIP) { archive, rawPath, regular, size in
-                if rawPath.isEmpty { return }
-                guard let path = ArchivePathValidator.normalizedArchivePath(rawPath) else {
-                    throw Self.invalid
-                }
-                if path.isEmpty { return }
+                var path = rawPath
+                while path.hasPrefix("./") { path.removeFirst(2) }
+                if path.isEmpty || path == "." { return }
+                guard ArchivePathValidator.isSafe(path) else { throw Self.invalid }
                 guard regular else { return }
                 guard size >= 0, size <= Self.byteLimit - expanded else { throw Self.invalid }
                 expanded += size
@@ -86,6 +101,10 @@ final class DebPluginPackage: Sendable, Identifiable {
                 let parts = path.split(separator: "/").map(String.init)
                 guard let filename = parts.last else { return }
                 let suffix = (filename as NSString).pathExtension.lowercased()
+                let location = parts.dropLast().joined(separator: "/").lowercased()
+                let libraryFolder = location.isEmpty || [
+                    "library/mobilesubstrate/dynamiclibraries", "usr/lib/tweakinject", "usr/lib"
+                ].contains { location == $0 || location.hasSuffix("/" + $0) }
                 if isZIP && (suffix == "deb" || suffix == "zip") {
                     guard suffix != "zip" || zipDepth < 1 else { throw Self.invalid }
                     let nestedURL = directory.appendingPathComponent(UUID().uuidString).appendingPathExtension(suffix)
@@ -132,29 +151,32 @@ final class DebPluginPackage: Sendable, Identifiable {
                         throw IPAPluginEdit.failure("插件资源包内包含独立可执行组件。")
                     }
                     relativePath = resources.joined(separator: "/")
-                } else if suffix == "plist", isZIP || parts.contains(where: { ["DynamicLibraries", "TweakInject"].contains($0) }) {
+                } else if suffix == "plist", isZIP || libraryFolder || parts.contains(where: {
+                    ["dynamiclibraries", "tweakinject"].contains($0.lowercased())
+                }) {
                     guard size <= 1024 * 1024 else { throw Self.invalid }
                     let filter = directory.appendingPathComponent(UUID().uuidString + ".plist")
                     try Self.copyEntry(archive, size: size, to: filter)
-                    if let plist = try? PropertyListSerialization.propertyList(from: Data(contentsOf: filter), format: nil),
-                       let raw = (plist as? [String: Any])?["Filter"] as? [String: Any] {
+                    let basename = (filename as NSString).deletingPathExtension
+                    let bytes = try Data(contentsOf: filter)
+                    guard let plist = try? PropertyListSerialization.propertyList(from: bytes, format: nil) as? [String: Any] else {
+                        unreadablePlists.insert(basename.lowercased())
+                        return
+                    }
+                    if let declaration = plist["Filter"] {
+                        guard let raw = declaration as? [String: Any] else {
+                            unreadablePlists.insert(basename.lowercased())
+                            return
+                        }
                         extractedFilters.append(Filter(
-                            source: filter, basename: (filename as NSString).deletingPathExtension,
-                            bundles: raw["Bundles"] as? [String] ?? [],
-                            executables: raw["Executables"] as? [String] ?? []
+                            source: filter, basename: basename,
+                            bundles: try Filter.targets(raw["Bundles"]),
+                            executables: try Filter.targets(raw["Executables"])
                         ))
                     }
                     return
                 } else if filename.lowercased().hasSuffix(".dylib") {
-                    let location = parts.dropLast().joined(separator: "/")
-                    let allowedLocations: Set<String> = [
-                        "", "Library/MobileSubstrate/DynamicLibraries", "usr/lib/TweakInject", "usr/lib",
-                        "var/jb/Library/MobileSubstrate/DynamicLibraries", "var/jb/usr/lib/TweakInject", "var/jb/usr/lib"
-                    ]
-                    let standardLibraryTree = ["Library/MobileSubstrate/DynamicLibraries", "usr/lib/TweakInject", "usr/lib"]
-                    guard isZIP || allowedLocations.contains(location) || standardLibraryTree.contains(where: {
-                        location.hasSuffix("/" + $0)
-                    }) else { return }
+                    guard isZIP || libraryFolder else { return }
                     relativePath = filename
                 } else {
                     return
@@ -175,6 +197,13 @@ final class DebPluginPackage: Sendable, Identifiable {
                     frameworkBinaries[String(components[0]), default: []].append(String(components[1]))
                 }
                 topLevel.insert(String(relativePath.split(separator: "/")[0]))
+            }
+            // Ignore unrelated metadata, but never treat a broken companion filter as unrestricted.
+            for name in topLevel where name.lowercased().hasSuffix(".dylib") {
+                if unreadablePlists.contains(name.lowercased()) ||
+                    unreadablePlists.contains((name as NSString).deletingPathExtension.lowercased()) {
+                    throw IPAPluginEdit.failure("无法读取「\(name)」的配置文件，请重新下载插件。")
+                }
             }
             for name in topLevel where name.lowercased().hasSuffix(".framework") && !validatedFrameworks.contains(name) {
                 let info = contents.appendingPathComponent(name).appendingPathComponent("Info.plist")

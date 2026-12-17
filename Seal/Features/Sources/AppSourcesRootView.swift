@@ -11,26 +11,47 @@ private enum AppSourceDestination: Hashable {
 }
 
 private struct CrossSourceSearchResult: Identifiable, Sendable {
+    let id: String
     let sourceID: UUID
     let sourceName: String
     let icon: URL?
     let app: AppSourceApp
-
-    var id: String { "\(sourceID)|\(app.id)" }
 }
 
 private enum AppSourcePresentation: Identifiable {
     case details(AppSourceApp, version: AppSourceVersion?)
     case unlock(AppSourceApp?)
     case news(AppSourceNewsItem)
-    case downloadPage(SourcePackageBrowserRequest)
 
     var id: String {
         switch self {
         case .details(let app, _): "details-\(app.id)"
         case .unlock(let app): "unlock-\(app?.id ?? "source")"
         case .news(let item): "news-\(item.id)"
-        case .downloadPage(let request): "source-page-\(request.id)"
+        }
+    }
+}
+
+extension AppSourcesViewModel {
+    /// The catalog, product sheet and redirects from retrying an actual download all use this handoff.
+    func openSourceDestination(_ item: AppSourceDownloadStatus, onFailure: @escaping @MainActor (String) -> Void) {
+        guard UIApplication.shared.applicationState == .active, let action = item.externalAction else { return }
+        switch action {
+        case .website:
+            Task { @MainActor in
+                for url in action.browserDestinations {
+                    guard UIApplication.shared.applicationState == .active else { return }
+                    if await UIApplication.shared.open(url) { return }
+                }
+                onFailure("无法打开链接，请稍后重试。")
+            }
+        case .miniProgram(let url):
+            let token = recordExternalDownloadOpened(app: item.app, version: item.version, source: item.source)
+            UIApplication.shared.open(url) { accepted in
+                guard !accepted else { return }
+                self.cancelExternalDownloadReturn(token)
+                onFailure("无法打开来源链接。请确认已安装对应应用。")
+            }
         }
     }
 }
@@ -56,6 +77,8 @@ struct AppSourcesRootView: View, Equatable {
     @State private var crossSourceResults: [CrossSourceSearchResult] = []
     @State private var sourceSearchIndexes: [UUID: AppSourceSearchIndex] = [:]
     @State private var displayedCrossSourceSearch = ""
+    @ScaledMetric(relativeTo: .body) private var sourceSearchHeight: CGFloat = 46
+    @ScaledMetric(relativeTo: .body) private var sourceSearchRowHeight: CGFloat = 35
     @State private var operationError: String?
     @State private var isRefreshingOfficialSource = false
     @State private var isRefreshingSourceList = false
@@ -63,8 +86,10 @@ struct AppSourcesRootView: View, Equatable {
     @Binding var hidesTabBar: Bool
     @Binding private var incomingSourceAddresses: String?
     @State private var sourceAddressPrefill = ""
-    @State private var navigationPath: [AppSourceDestination] = []
-    @ScaledMetric(relativeTo: .largeTitle) private var sealTitleSize = SealLayout.rootPageTitleSize
+    @Environment(\.horizontalSizeClass) private var sourceSizeClass
+    @State private var selectedSource: AppSourceDestination?
+    @State private var sourceColumn: NavigationSplitViewColumn = .sidebar
+    @ScaledMetric(relativeTo: .largeTitle) private var sealTitleSize = 34
 
     nonisolated static func == (lhs: AppSourcesRootView, rhs: AppSourcesRootView) -> Bool {
         // Parent tab selection and signing progress do not change the source screen's model.
@@ -93,34 +118,48 @@ struct AppSourcesRootView: View, Equatable {
         self.viewModel = viewModel
     }
 
-    var body: some View {
-        NavigationStack(path: $navigationPath) {
-            sourceList
-                .navigationDestination(for: AppSourceDestination.self) { destination in
-                    switch destination {
-                    case .official, .source, .application:
-                        let id: UUID = switch destination {
-                        case .source(let id), .application(let id, _): id
-                        case .official: SealOfficialSourceEndpoint.sourceID
-                        }
-                        let initialApp: AppSourceApp? = switch destination {
-                        case .application(_, let app): app
-                        case .official, .source: nil
-                        }
-                        AppSourceDetailView(
-                            viewModel: viewModel,
-                            sourceID: id,
-                            initialApp: initialApp,
-                            onOpenDevice: onOpenDevice,
-                            onImportDownload: importSelectedDownload,
-                            onImportAccepted: {
-                                guard !viewModel.hasReadySourceDownloads else { return }
-                                navigationPath = []
-                                onShowPendingApps()
-                            }
-                        )
-                    }
+    private func selectSource(_ target: AppSourceDestination?) {
+        selectedSource = target
+        sourceColumn = target == nil ? .sidebar : .detail
+    }
+
+    @ViewBuilder private func detail(_ destination: AppSourceDestination) -> some View {
+        switch destination {
+        case .official, .source, .application:
+            let id: UUID = switch destination {
+            case .source(let id), .application(let id, _): id
+            case .official: SealOfficialSourceEndpoint.sourceID
+            }
+            let initialApp: AppSourceApp? = switch destination {
+            case .application(_, let app): app
+            case .official, .source: nil
+            }
+            AppSourceDetailView(
+                viewModel: viewModel,
+                sourceID: id,
+                initialApp: initialApp,
+                onOpenDevice: onOpenDevice,
+                onImportDownload: importSelectedDownload,
+                onImportAccepted: {
+                    guard !viewModel.hasReadySourceDownloads else { return }
+                    selectSource(nil)
+                    onShowPendingApps()
                 }
+            )
+        }
+    }
+
+    var body: some View {
+        SealAdaptiveNavigation(column: $sourceColumn) {
+            sourceList
+        } detail: {
+            NavigationStack {
+                if let selectedSource {
+                    detail(selectedSource).id(selectedSource)
+                } else {
+                    Text("选择要查看的软件源").foregroundStyle(.secondary)
+                }
+            }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background { viewModel.externalDownloadDidLeaveSeal() }
@@ -129,11 +168,8 @@ struct AppSourcesRootView: View, Equatable {
                 openDownloadedSourceForSigning()
             }
         }
-        .onChange(of: navigationPath, initial: true) { _, path in
-            hidesTabBar = !path.isEmpty || showsDownloadCenter
-        }
-        .onChange(of: showsDownloadCenter) { _, isPresented in
-            hidesTabBar = isPresented || !navigationPath.isEmpty
+        .onChange(of: showsDownloadCenter || (sourceSizeClass == .compact && sourceColumn == .detail), initial: true) { _, hidden in
+            hidesTabBar = hidden
         }
         .sealScreenBackground()
         .task { await viewModel.loadLocalCache() }
@@ -175,7 +211,7 @@ struct AppSourcesRootView: View, Equatable {
         guard let incomingSourceAddresses, !isAddSourcePresented, !showsDownloadCenter else { return }
         sourceAddressPrefill = incomingSourceAddresses
         self.incomingSourceAddresses = nil
-        navigationPath = []
+        selectSource(nil)
         isAddSourcePresented = true
     }
 
@@ -201,14 +237,14 @@ struct AppSourcesRootView: View, Equatable {
             if let error {
                 operationError = error
             } else {
-                navigationPath = []
+                selectSource(nil)
                 onShowPendingApps()
             }
         }
     }
 
     private var sourceList: some View {
-        VStack(alignment: .leading, spacing: SealLayout.rootPageSpacing) {
+        VStack(alignment: .leading, spacing: 18) {
             SealRootPageHeader(
                 title: "软件源",
                 titleSize: sealTitleSize,
@@ -225,11 +261,12 @@ struct AppSourcesRootView: View, Equatable {
 
             // 搜索框保持 46pt 视觉高度；行占位与应用页 35pt 分组栏一致。
             sourceSearchField
+                .frame(height: sourceSearchRowHeight)
 
             sourceRows
         }
         .padding(.horizontal, SealLayout.screenHorizontalInset)
-        .padding(.top, SealLayout.rootPageTopInset)
+        .padding(.top, 18)
         .sealReadableWidth()
         .toolbar(.hidden, for: .navigationBar)
     }
@@ -247,7 +284,7 @@ struct AppSourcesRootView: View, Equatable {
 
                     LazyVStack(spacing: 0) {
                         if matchesOfficialSource {
-                            NavigationLink(value: AppSourceDestination.official) { officialSourceRow }
+                            Button { selectSource(.official) } label: { officialSourceRow }
                                 .buttonStyle(.plain)
                                 .contextMenu {
                                     Button("刷新应用源", systemImage: "arrow.clockwise") {
@@ -264,7 +301,7 @@ struct AppSourcesRootView: View, Equatable {
                         if !entries.isEmpty {
                             if matchesOfficialSource { SealAppListDivider() }
                             ForEach(entries, id: \.element.id) { entry in
-                                NavigationLink(value: AppSourceDestination.source(entry.element.id)) {
+                                Button { selectSource(.source(entry.element.id)) } label: {
                                     sourceRow(entry.element, index: entry.offset)
                                 }
                                 .buttonStyle(.plain)
@@ -350,9 +387,12 @@ struct AppSourcesRootView: View, Equatable {
                 guard let index else { continue }
                 indexes[source.id] = index
                 var seen = Set<String>()
-                for app in index.matches(query) where seen.insert(app.id).inserted {
-                    matches.append(CrossSourceSearchResult(sourceID: source.id, sourceName: source.name,
-                                                            icon: source.iconURL, app: app))
+                let icon = source.iconURL
+                for app in index.matches(query) {
+                    let key = app.id
+                    guard seen.insert(key).inserted else { continue }
+                    matches.append(CrossSourceSearchResult(id: "\(source.id)|\(key)", sourceID: source.id,
+                                                           sourceName: source.name, icon: icon, app: app))
                 }
             }
             return (indexes, matches)
@@ -380,7 +420,7 @@ struct AppSourcesRootView: View, Equatable {
         } else {
             LazyVStack(spacing: 0) {
                 ForEach(crossSourceResults) { result in
-                    NavigationLink(value: AppSourceDestination.application(result.sourceID, result.app)) {
+                    Button { selectSource(.application(result.sourceID, result.app)) } label: {
                         HStack(spacing: 12) {
                             SourceRemoteIcon(url: result.app.iconURL, fallbackURL: result.icon,
                                              size: SealLayout.appListIconSize, cornerRadius: SealLayout.appListIconRadius,
@@ -405,7 +445,21 @@ struct AppSourcesRootView: View, Equatable {
     }
 
     private var sourceSearchField: some View {
-        SealRootSearchField(prompt: "搜索应用或软件源", query: $sourceSearchText, identifier: "source-search")
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass").font(.system(size: 17))
+                .foregroundStyle(Color.sealTextSecondary)
+            TextField("搜索应用或软件源", text: $sourceSearchText)
+                .font(.callout).textInputAutocapitalization(.never).autocorrectionDisabled()
+                .submitLabel(.search)
+            if !sourceSearchText.isEmpty {
+                Button { sourceSearchText = "" } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(Color.sealTextSecondary)
+                }.buttonStyle(.plain).accessibilityLabel("清除搜索")
+            }
+        }
+        .padding(.horizontal, 14)
+        .frame(height: sourceSearchHeight)
+        .sourceSearchSurface(cornerRadius: 16, colorScheme: colorScheme)
     }
 
     @MainActor
@@ -454,13 +508,13 @@ struct AppSourcesRootView: View, Equatable {
         isRefreshingOfficialSource = true
         defer { isRefreshingOfficialSource = false }
 
-        let deviceIdentifier = await installChannel?.storedDeviceIdentifier()
+        let deviceIdentifier = await viewModel.officialDeviceIdentifier()
         _ = try await viewModel.loadOfficialSource(deviceIdentifier: deviceIdentifier, forceRefresh: true)
     }
 
     private var officialSourceRow: some View {
         sourceRowLabel(
-            title: "应用集",
+            selected: selectedSource == .official, title: "应用集",
             subtitle: viewModel.officialSource.map { "\($0.apps.count) 个应用" } ?? "浏览官方应用"
         ) {
             Image("SealBrandIcon")
@@ -470,7 +524,7 @@ struct AppSourcesRootView: View, Equatable {
     }
 
     private func sourceRowLabel<Icon: View>(
-        title: String, subtitle: String, warning: String? = nil, @ViewBuilder icon: @escaping () -> Icon
+        selected: Bool, title: String, subtitle: String, warning: String? = nil, @ViewBuilder icon: @escaping () -> Icon
     ) -> some View {
         SealAppListRow {
             icon()
@@ -496,11 +550,12 @@ struct AppSourcesRootView: View, Equatable {
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(Color.sealTextSecondary.opacity(0.75))
         }
+        .background(selected && sourceSizeClass == .regular ? Color.sealAccent.opacity(0.12) : Color.clear)
     }
 
     private func sourceRow(_ source: AppSourceListEntry, index: Int) -> some View {
         sourceRowLabel(
-            title: source.name,
+            selected: selectedSource == .source(source.id), title: source.name,
             subtitle: "\(source.applicationCount) 个应用",
             warning: source.applicationCount == 0 ? "未解析到内容" : nil
         ) {
@@ -572,6 +627,26 @@ struct AppSourcesRootView: View, Equatable {
         }
     }
 
+}
+
+private extension View {
+    func sourceSearchSurface(cornerRadius: CGFloat, colorScheme: ColorScheme) -> some View {
+        sealListCard(cornerRadius: cornerRadius)
+            .overlay {
+                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                    .inset(by: 1)
+                    .strokeBorder(
+                        LinearGradient(
+                            colors: [.white.opacity(colorScheme == .dark ? 0.12 : 0.8), .clear],
+                            startPoint: .top,
+                            endPoint: .center
+                        ),
+                        lineWidth: 0.75
+                    )
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+    }
 }
 
 private struct SourceIcon: View {
@@ -786,29 +861,63 @@ private struct SealAppCollectionMaintenanceNotice: View {
     }
 }
 
-private struct AppSourceDetailView: View {
-    private enum CategoryFilter: Hashable, Identifiable, Sendable {
-        case recent
-        case all
-        case source(String)
+enum SourceAppCategory: Hashable, Identifiable, Sendable {
+    case recent
+    case all
+    case source(String)
 
-        var id: String {
-            switch self {
-            case .recent: return "seal:recent"
-            case .all: return "seal:all"
-            case .source(let value): return "source:\(value)"
-            }
-        }
-
-        var title: String {
-            switch self {
-            case .recent: return "最近更新"
-            case .all: return "全部"
-            case .source(let value): return value
-            }
+    var id: String {
+        switch self {
+        case .recent: return "seal:recent"
+        case .all: return "seal:all"
+        case .source(let value): return "source:\(value)"
         }
     }
 
+    var title: String {
+        switch self {
+        case .recent: return "最近更新"
+        case .all: return "全部"
+        case .source(let value): return value
+        }
+    }
+}
+
+/// The category, its results and the page limit change together. Paging callbacks from
+/// the previous category must not grow the new list before the first page is shown.
+struct SourceAppListPage {
+    static let pageSize = 20
+    private(set) var category: SourceAppCategory = .all
+    private(set) var apps: [AppSourceApp] = []
+    private(set) var limit = pageSize
+    private(set) var scrollGeneration = 0
+
+    var visible: ArraySlice<AppSourceApp> { apps.prefix(limit) }
+    var isLastPage: Bool { limit >= apps.count }
+
+    mutating func apply(_ results: [AppSourceApp], category: SourceAppCategory) {
+        if category != self.category { reset() }
+        self.category = category
+        apps = results
+    }
+
+    mutating func reset() {
+        // A deep lazy grid keeps estimated heights in the enclosing ScrollView.
+        // Invalidate that geometry only when going back to the first page.
+        if limit > Self.pageSize { scrollGeneration &+= 1 }
+        limit = Self.pageSize
+    }
+
+    mutating func loadMore(for selected: SourceAppCategory) {
+        guard category == selected, !isLastPage else { return }
+        // Keep the first pages small. Deep in a feed, avoid diffing thousands of
+        // previously loaded indices again for every 20 rows scrolled.
+        let batch = min(200, max(Self.pageSize, limit / 4))
+        limit = min(limit + batch, apps.count)
+    }
+}
+
+private struct AppSourceDetailView: View {
     @ObservedObject var viewModel: AppSourcesViewModel
     let sourceID: UUID
     let initialApp: AppSourceApp?
@@ -818,7 +927,6 @@ private struct AppSourceDetailView: View {
 
     @Environment(\.colorScheme) private var sourceColorScheme
     @Environment(\.scenePhase) private var sourceScenePhase
-    @Environment(\.openURL) private var openURL
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("appearance.accent") private var toolbarTheme = SealAccentTheme.system
     @AppStorage(SealAccentTheme.customHexStorageKey) private var toolbarCustomHex = SealAccentTheme.defaultCustomHex
@@ -831,24 +939,23 @@ private struct AppSourceDetailView: View {
     @State private var openedInitialApp = false
     @State private var appPresentation: AppSourcePresentation?
     @State private var pendingDetailImport: (() -> Void)?
+    @State private var ipaExport: SourceIPAExportRequest?
     @State private var pluginShare: SourcePluginShare?
     @State private var errorMessage: String?
     @State private var searchText = ""
     @FocusState private var sourceSearchFocused: Bool
     @State private var searchIndex: AppSourceSearchIndex?
-    @State private var selectedCategory: CategoryFilter = .all
+    @State private var selectedCategory: SourceAppCategory = .all
     @State private var categoryHeaderHeight: CGFloat = 50
-    @State private var renderedCategory: CategoryFilter = .all
-    @State private var requestedCategoryScroll: CategoryFilter?
-    @State private var categoryScrollGeneration = 0
-    @State private var filteredApps: [AppSourceApp] = []
+    @State private var announcementExpanded = true
+    @State private var page = SourceAppListPage()
+    // 按本次目录条目保留版本选择，切换分类重建网格时不回到默认版本。
+    @State private var selectedVersions: [String: AppSourceVersion] = [:]
     @State private var sourceCategoryNames: [String] = []
     @State private var isFilteringApps = true
-    @State private var visibleAppCount = 20
     @State private var showBackToTop = false
     @State private var endHint = SourceListEndHintState()
 
-    private let appListPageSize = 20
     private let appListTopAnchor = "app-source-list-top"
     /// 应用列表起点：切换分组时滚到这里，而不是滚回页面最顶部。
     private let appsSectionAnchor = "app-source-apps-section"
@@ -879,11 +986,8 @@ private struct AppSourceDetailView: View {
         let usesIndex = !query.isEmpty && searchIndex?.revision == catalogRevision
         return "\(catalogRevision)|\(selectedCategory.id)|\(usesIndex)|\(query)"
     }
-    private var categories: [CategoryFilter] {
-        [.recent, .all] + sourceCategoryNames.map(CategoryFilter.source)
-    }
-    private var visibleApps: ArraySlice<AppSourceApp> {
-        filteredApps.prefix(visibleAppCount)
+    private var categories: [SourceAppCategory] {
+        [.recent, .all] + sourceCategoryNames.map(SourceAppCategory.source)
     }
 
     private func rebuildSearchIndex() async {
@@ -906,7 +1010,7 @@ private struct AppSourceDetailView: View {
     /// created once per pass instead of once per app and per SwiftUI body update.
     private func rebuildFilteredApps() async {
         guard let source else {
-            filteredApps = []
+            page = SourceAppListPage()
             sourceCategoryNames = []
             isFilteringApps = false
             return
@@ -922,49 +1026,52 @@ private struct AppSourceDetailView: View {
         isFilteringApps = true
 
         if !query.isEmpty {
+            // filterRequestID triggers a new pass when this catalog's index is ready.
+            guard searchIndex != nil else {
+                page.apply([], category: .all)
+                return
+            }
             do { try await Task.sleep(for: .milliseconds(70)) }
             catch { return }
         }
 
         let worker = Task.detached(priority: .userInitiated) { () -> ([AppSourceApp], [String]) in
             if !query.isEmpty, let searchIndex { return (searchIndex.matches(query), []) }
-            let dateParser = SourceFeedDateParser()
+            let dateParser = category == .recent ? SourceFeedDateParser() : nil
             var matches: [AppSourceApp] = []
-            matches.reserveCapacity(min(sourceApps.count, 256))
+            if category != .all { matches.reserveCapacity(min(sourceApps.count, 256)) }
             var categories = Set<String>()
+            var labels: [String: String] = [:]
             for (index, app) in sourceApps.enumerated() {
                 if index.isMultiple(of: 128), Task.isCancelled { return ([], []) }
-                let appCategory = displayableSourceCategory(app.category, sourceFormat: sourceFormat)
-                if let appCategory, appCategory != "全部", appCategory != "最近更新" {
-                    categories.insert(appCategory)
+                var appCategory: String?
+                if let raw = app.category {
+                    if let cached = labels[raw] {
+                        appCategory = cached
+                    } else if let label = displayableSourceCategory(raw, sourceFormat: sourceFormat) {
+                        labels[raw] = label
+                        appCategory = label
+                        if label != "全部", label != "最近更新" { categories.insert(label) }
+                    }
                 }
                 let categoryMatches: Bool
                 switch category {
                 case .recent:
                     if let rawDate = app.selectedVersion?.date,
-                       let date = dateParser.date(from: rawDate) {
+                       let date = dateParser?.date(from: rawDate) {
                         categoryMatches = date >= cutoff && date <= now
                     } else {
                         categoryMatches = false
                     }
                 case .all:
-                    categoryMatches = true
+                    continue
                 case .source(let selected):
                     categoryMatches = appCategory == selected
                 }
-                guard categoryMatches else { continue }
-                guard query.isEmpty == false else {
-                    matches.append(app)
-                    continue
-                }
-                let queryMatches = [
-                    app.name, app.bundleIdentifier, app.developerName, app.subtitle,
-                    app.localizedDescription, app.category, app.selectedVersion?.version,
-                    app.selectedVersion?.buildVersion
-                ].contains { $0?.localizedStandardContains(query) == true }
-                if queryMatches { matches.append(app) }
+                if categoryMatches { matches.append(app) }
             }
-            return (matches, categories.sorted { $0.localizedStandardCompare($1) == .orderedAscending })
+            return (category == .all ? sourceApps : matches,
+                    categories.sorted { $0.localizedStandardCompare($1) == .orderedAscending })
         }
         let result = await withTaskCancellationHandler {
             await worker.value
@@ -973,17 +1080,17 @@ private struct AppSourceDetailView: View {
         }
         guard !Task.isCancelled, catalogRevision == revision, self.query == query,
               (!query.isEmpty || selectedCategory == category) else { return }
-        if renderedCategory != category {
-            resetAppList()
-            renderedCategory = category
+        if query.isEmpty {
+            sourceCategoryNames = result.1
+            // 以本次目录为准。刷新删掉当前分类时，直接显示全部，避免短暂提交空列表。
+            if case .source(let name) = category, !result.1.contains(name) {
+                selectedCategory = .all
+                return
+            }
         }
-        filteredApps = result.0
-        if query.isEmpty { sourceCategoryNames = result.1 }
+        if page.category != category { endHint = SourceListEndHintState() }
+        page.apply(result.0, category: category)
         isFilteringApps = false
-        if query.isEmpty, requestedCategoryScroll == category {
-            requestedCategoryScroll = nil
-            categoryScrollGeneration += 1
-        }
     }
 
     private var emptyAppsMessage: String {
@@ -995,24 +1102,25 @@ private struct AppSourceDetailView: View {
     private var displayedNews: [AppSourceNewsItem] { source?.news ?? [] }
 
     /// 分组标签：吸顶在搜索框下方，不随内容滚动，任何时候都能切换。
-    private var categoryFilterBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
+    private func categoryFilterBar(onSelect: @escaping (SourceAppCategory) -> Void) -> some View {
+        ScrollView(.horizontal) {
             HStack(spacing: 8) {
                 ForEach(categories) { category in
                     Button {
                         guard selectedCategory != category else { return }
-                        requestedCategoryScroll = category
-                        selectedCategory = category
+                        onSelect(category)
                     } label: {
                         Text(category.title)
                             .font(.subheadline.weight(.medium))
                             .foregroundStyle(selectedCategory == category ? Color.sealAccent : Color.sealTextSecondary)
-                            .padding(.horizontal, 13)
+                            .padding(.horizontal, 10)
                             .padding(.vertical, 8)
                             .background(
                                 selectedCategory == category ? Color.sealAccent.opacity(0.12) : Color.sealSurfaceElevated,
                                 in: Capsule()
                             )
+                            .frame(minWidth: 44, minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(selectedCategory == category ? .isSelected : [])
@@ -1023,7 +1131,8 @@ private struct AppSourceDetailView: View {
     }
 
     private var sourcePageBackground: Color {
-        sourceColorScheme == .dark
+        guard SealTabBackground.isDuo else { return SealTabBackground.apps }
+        return sourceColorScheme == .dark
             ? Color(red: 14.0 / 255, green: 19.0 / 255, blue: 27.0 / 255)
             : Color(red: 245.0 / 255, green: 247.0 / 255, blue: 250.0 / 255)
     }
@@ -1034,11 +1143,10 @@ private struct AppSourceDetailView: View {
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .navigationTitle("软件源")
+        .navigationTitle(isOfficial ? "应用集" : source?.name ?? "软件源")
         .navigationBarTitleDisplayMode(.inline)
         .background(sourcePageBackground.ignoresSafeArea())
         .toolbar(.visible, for: .navigationBar)
-        .toolbar(.hidden, for: .tabBar)
         .toolbar { sourceToolbar }
         .accessibilityHidden(presentsMaintenanceNotice)
         .overlay {
@@ -1070,9 +1178,6 @@ private struct AppSourceDetailView: View {
             guard isOfficial, sourceScenePhase == .active else { return }
             await updateApplicationCollectionOnVisit()
         }
-        .onChange(of: source?.updatedAt) { _, _ in
-            if categories.contains(selectedCategory) == false { selectedCategory = .all }
-        }
         .onChange(of: isInMaintenance) { _, active in
             guard active else { return }
             sourceSearchFocused = false
@@ -1091,6 +1196,7 @@ private struct AppSourceDetailView: View {
             Text(sourceImportError ?? "")
         }
         .sourcePluginShare($pluginShare)
+        .modifier(SourceIPAExportPresenter(downloads: viewModel, request: $ipaExport))
         .sheet(item: $appPresentation, onDismiss: {
             let next = pendingDetailImport
             pendingDetailImport = nil
@@ -1124,8 +1230,6 @@ private struct AppSourceDetailView: View {
                 SourceNewsDetailDrawer(item: item)
                     .presentationDragIndicator(.hidden)
                     .sealSheetBackground()
-            case .downloadPage(let request):
-                SourcePackageBrowser(request: request, viewModel: viewModel) { appPresentation = nil }
             }
         }
         .alert("无法读取应用源", isPresented: Binding(
@@ -1278,17 +1382,24 @@ private struct AppSourceDetailView: View {
         viewportHeight: CGFloat
     ) -> some View {
         ScrollView(showsIndicators: false) {
-            LazyVStack(alignment: .leading, spacing: 14, pinnedViews: [.sectionHeaders]) {
+            LazyVStack(alignment: .leading, spacing: viewportHeight < 620 ? 8 : 14, pinnedViews: [.sectionHeaders]) {
                 Color.clear
                     .frame(height: 1)
                     .id(appListTopAnchor)
 
-                if query.isEmpty { sourceIntroContent(source: source) }
+                if query.isEmpty { sourceIntroContent(source: source, compact: viewportHeight < 620) }
 
                 Section {
+                    // 锚点是外层懒加载栈的直接子项，不随分类的网格一起回收。
+                    Color.clear.frame(height: 1).id(appsSectionAnchor)
                     sourceAppsSection(source: source, viewportHeight: viewportHeight)
                 } header: {
-                    categoryHeader
+                    categoryHeader { category in
+                        if page.limit == SourceAppListPage.pageSize {
+                            scrollToApps(using: scrollProxy, viewportHeight: viewportHeight)
+                        }
+                        selectedCategory = category
+                    }
                 }
             }
             .padding(.horizontal, 20)
@@ -1297,7 +1408,7 @@ private struct AppSourceDetailView: View {
             .background(SourceScrollObserver { offset, height, remaining, _, dragging, velocityY in
                 let shouldShow = showBackToTop ? offset > height : offset >= height * 2
                 if shouldShow != showBackToTop {
-                    withAnimation(.easeInOut(duration: 0.2)) { showBackToTop = shouldShow }
+                    showBackToTop = shouldShow
                 }
                 if remaining <= height { loadMoreAppsIfNeeded() }
                 var nextEndHint = endHint
@@ -1306,51 +1417,39 @@ private struct AppSourceDetailView: View {
                     remaining: Double(remaining),
                     dragging: dragging,
                     velocityY: Double(velocityY),
-                    reachedLastPage: visibleAppCount >= filteredApps.count && filteredApps.isEmpty == false
+                    reachedLastPage: page.isLastPage && page.apps.isEmpty == false
                 )
                 if nextEndHint != endHint { endHint = nextEndHint }
             })
         }
+        .id(page.scrollGeneration)
         .coordinateSpace(name: "app-source-list-scroll")
         .scrollBounceBehavior(.always)
         .overlay(alignment: .bottomTrailing) {
-            if showBackToTop {
-                Button {
-                    withAnimation(.smooth(duration: 0.42)) {
-                        scrollProxy.scrollTo(appListTopAnchor, anchor: .top)
-                    }
-                } label: {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(Color.sealAccent)
-                        .frame(width: 48, height: 48)
-                }
-                .buttonStyle(.plain)
-                .glassSurface(cornerRadius: 24)
-                .accessibilityLabel("回到顶部")
-                .padding(.horizontal, 20)
-                .padding(.bottom, 16)
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+            SourceListBackToTopButton(isVisible: showBackToTop, scrollToTop: {
+                scrollProxy.scrollTo(appListTopAnchor, anchor: .top)
+            }) {
+                Image(systemName: "arrow.up")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundStyle(Color.sealAccent)
+                    .frame(width: 48, height: 48)
+                    .glassSurface(cornerRadius: 24)
             }
         }
         .onChange(of: searchText) { _, _ in
-            requestedCategoryScroll = nil
             resetAppList()
-            scrollToApps(using: scrollProxy, viewportHeight: viewportHeight)
+            if query.isEmpty { scrollToApps(using: scrollProxy, viewportHeight: viewportHeight) }
+            else { scrollProxy.scrollTo(appListTopAnchor, anchor: .top) }
         }
-        .task(id: categoryScrollGeneration) {
-            guard categoryScrollGeneration > 0 else { return }
-            // Wait for the new list and the reset page count to be submitted to the scroll view.
-            await Task.yield()
-            guard !Task.isCancelled, query.isEmpty, requestedCategoryScroll == nil,
-                  selectedCategory == renderedCategory else { return }
+        .onChange(of: page.category) { _, category in
+            guard query.isEmpty, selectedCategory == category else { return }
             scrollToApps(using: scrollProxy, viewportHeight: viewportHeight)
         }
     }
 
-    private func sourceSummaryCard(source: AppSourceSubscription?) -> some View {
+    private func sourceSummaryCard(source: AppSourceSubscription?, compact: Bool = false) -> some View {
         SourceSummaryCard(
-            title: isOfficial ? "应用集" : source?.name ?? "应用源",
+            compact: compact, title: isOfficial ? "应用集" : source?.name ?? "应用源",
             isOfficial: isOfficial,
             sourceIconURL: source?.iconURL,
             applicationCount: isInMaintenance ? 0 : source?.apps.count,
@@ -1361,8 +1460,8 @@ private struct AppSourceDetailView: View {
     }
 
     @ViewBuilder
-    private func sourceIntroContent(source: AppSourceSubscription) -> some View {
-        sourceSummaryCard(source: source)
+    private func sourceIntroContent(source: AppSourceSubscription, compact: Bool) -> some View {
+        sourceSummaryCard(source: source, compact: compact)
 
         sourceAnnouncement(source.announcement)
 
@@ -1400,16 +1499,24 @@ private struct AppSourceDetailView: View {
     private func sourceAnnouncement(_ text: String?) -> some View {
         if text != nil || announcementRecovery != nil {
             SourceNoticeCard(text: text ?? "", maintenanceRecovery: announcementRecovery,
-                             loadDeviceIdentifier: { await viewModel.pairedSourceUDID() })
+                             loadDeviceIdentifier: { await viewModel.sourceIdentifier(official: isOfficial) },
+                             announcementExpanded: $announcementExpanded)
                 .transition(.opacity.combined(with: .move(edge: .top)))
         }
     }
 
     @ViewBuilder
-    private var categoryHeader: some View {
+    private func categoryHeader(onSelect: @escaping (SourceAppCategory) -> Void) -> some View {
         if query.isEmpty, categories.count > 1 {
-            categoryFilterBar
-                .padding(.vertical, 6)
+            ScrollViewReader { categoryProxy in
+                categoryFilterBar(onSelect: onSelect)
+                    .onAppear {
+                        if case .source = selectedCategory {
+                            categoryProxy.scrollTo(selectedCategory.id, anchor: .center)
+                        }
+                    }
+            }
+                .padding(.vertical, 2)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .background(sourcePageBackground.padding(.horizontal, -20))
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
@@ -1420,18 +1527,14 @@ private struct AppSourceDetailView: View {
 
     private func sourceAppsSection(source: AppSourceSubscription, viewportHeight: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            Color.clear
-                .frame(height: 1)
-                .id(appsSectionAnchor)
-
             HStack {
                 Text(query.isEmpty ? "应用" : "搜索结果")
                     .font(.system(size: 22, weight: .semibold))
                 Spacer()
-                Text("共 \(filteredApps.count) 个")
+                Text("共 \(page.apps.count) 个")
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(Color.sealTextSecondary)
-                    .accessibilityLabel("共 \(filteredApps.count) 个应用")
+                    .accessibilityLabel("共 \(page.apps.count) 个应用")
             }
             .padding(.top, 8)
 
@@ -1446,9 +1549,9 @@ private struct AppSourceDetailView: View {
 
     @ViewBuilder
     private func sourceAppListContent(source: AppSourceSubscription) -> some View {
-        if filteredApps.isEmpty && (isFilteringApps || (!query.isEmpty && searchIndex?.revision != catalogRevision)) {
+        if page.apps.isEmpty && (isFilteringApps || (!query.isEmpty && searchIndex?.revision != catalogRevision)) {
             sourceAppsLoadingPlaceholder
-        } else if filteredApps.isEmpty {
+        } else if page.apps.isEmpty {
             Text(emptyAppsMessage)
                 .font(.subheadline)
                 .foregroundStyle(Color.sealTextSecondary)
@@ -1481,12 +1584,19 @@ private struct AppSourceDetailView: View {
     }
 
     private func sourceAppRows(source: AppSourceSubscription) -> some View {
-        LazyVStack(spacing: 10) {
-            ForEach(visibleApps) { app in
-                sourceAppRow(app, source: source)
+        // Capture the same immutable slice for both the indices and the lazy cell
+        // factory. A delayed cell must never subscript a newer, shorter search result.
+        let visible = page.visible
+        return VStack(spacing: 10) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 310), spacing: 12)], spacing: 10) {
+                ForEach(visible.indices, id: \.self) { index in
+                    sourceAppRow(visible[index], source: source)
+                }
             }
+            // 同一位置在不同分类里对应不同的应用。
+            .id(page.category)
 
-            if visibleAppCount >= filteredApps.count {
+            if page.isLastPage {
                 Text("没有更多了")
                     .font(.footnote)
                     .foregroundStyle(Color.sealTextSecondary)
@@ -1510,8 +1620,9 @@ private struct AppSourceDetailView: View {
             onGet: { performSourceDownloadAction(app, source: source, version: $0) },
             onUnlock: { appPresentation = .unlock(app) },
             availability: viewModel.canRequestSourceDownload(for: app, from: source) ? (false, true) : nil,
-            downloads: viewModel,
-            downloadID: AppSourceDownloadStatus.key(app: app, source: source)
+            downloads: viewModel, ipaExport: $ipaExport,
+            downloadID: AppSourceDownloadStatus.key(app: app, source: source),
+            selectedVersion: $selectedVersions[app.id]
         )
     }
 
@@ -1520,7 +1631,7 @@ private struct AppSourceDetailView: View {
             Image(systemName: "magnifyingglass")
                 .font(.system(size: 16, weight: .medium))
                 .foregroundStyle(Color.sealTextSecondary)
-            TextField("名称、拼音或关键词", text: isInMaintenance ? .constant("") : $searchText)
+            TextField("名称、拼音或首字母", text: isInMaintenance ? .constant("") : $searchText)
                 .font(.body)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
@@ -1540,7 +1651,7 @@ private struct AppSourceDetailView: View {
         }
         .padding(.horizontal, 14)
         .frame(height: 48)
-        .background(Color.sealSurface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .sourceSearchSurface(cornerRadius: 14, colorScheme: sourceColorScheme)
     }
 
     private var isRefreshingCurrentSource: Bool {
@@ -1561,20 +1672,22 @@ private struct AppSourceDetailView: View {
     }
 
     private func loadMoreAppsIfNeeded() {
-        guard !isFilteringApps, requestedCategoryScroll == nil, visibleAppCount < filteredApps.count else { return }
-        visibleAppCount = min(visibleAppCount + appListPageSize, filteredApps.count)
+        guard !isFilteringApps, !page.isLastPage else { return }
+        page.loadMore(for: query.isEmpty ? selectedCategory : .all)
     }
 
     private func resetAppList() {
         endHint = SourceListEndHintState()
-        visibleAppCount = appListPageSize
+        page.reset()
     }
 
     private func scrollToApps(using scrollProxy: ScrollViewProxy, viewportHeight: CGFloat) {
         let topInset = query.isEmpty && categories.count > 1 ? categoryHeaderHeight : 0
         // Align the one-point marker below the pinned header instead of hiding it behind the header.
         let y = min(1, topInset / max(1, viewportHeight - 1))
-        withAnimation(reduceMotion ? nil : .smooth(duration: 0.28)) {
+        var transaction = Transaction(animation: nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
             scrollProxy.scrollTo(appsSectionAnchor, anchor: UnitPoint(x: 0.5, y: y))
         }
     }
@@ -1633,30 +1746,13 @@ private struct AppSourceDetailView: View {
     }
 
     private func openSourceDownloadAction(_ item: AppSourceDownloadStatus) {
-        guard maintenanceRecovery == nil, UIApplication.shared.applicationState == .active,
-              let action = item.externalAction else { return }
+        guard maintenanceRecovery == nil else { return }
         switch appPresentation {
         case nil: break
         case .details(let app, _) where item.matches(app: app, source: item.source): break
         default: return
         }
-        if case .website(let url) = action {
-            let request = SourcePackageBrowserRequest(url: url, app: item.app, version: item.version, source: item.source)
-            if appPresentation != nil {
-                pendingDetailImport = { appPresentation = .downloadPage(request) }
-                appPresentation = nil
-            } else {
-                appPresentation = .downloadPage(request)
-            }
-        } else {
-            let token = viewModel.recordExternalDownloadOpened(app: item.app, version: item.version, source: item.source)
-            openURL(action.url) { accepted in
-                if !accepted {
-                    viewModel.cancelExternalDownloadReturn(token)
-                    errorMessage = "无法打开来源链接。请确认已安装对应应用。"
-                }
-            }
-        }
+        viewModel.openSourceDestination(item) { errorMessage = $0 }
     }
 
 }
@@ -1689,6 +1785,13 @@ private struct SourceRemoteIcon<Fallback: View>: View {
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .task(id: request) { [request] in
             guard let primaryURL = url ?? fallbackURL else { return }
+            if loadedRequest == request, loadedImage != nil { return }
+            // Avoid starting shared disk/network jobs for rows that fly past in one or two frames.
+            if SourceAppIconCache.shared.cachedImage(for: primaryURL) == nil {
+                do { try await Task.sleep(for: .milliseconds(55)) }
+                catch { return }
+            }
+            guard !Task.isCancelled else { return }
             var image = await SourceAppIconCache.shared.image(for: primaryURL)
             guard Task.isCancelled == false else { return }
 
@@ -1706,6 +1809,32 @@ private func displayableSourceCategory(_ rawValue: String?, sourceFormat: AppSou
     appSourceCategoryDisplayName(rawValue, sourceFormat: sourceFormat)
 }
 
+private struct SourceVersionMenu: View {
+    let versions: [AppSourceVersion]
+    let selected: AppSourceVersion?
+    var canSelect: (AppSourceVersion) -> Bool = { _ in true }
+    let select: (AppSourceVersion) -> Void
+
+    var body: some View {
+        let title = selected?.pickerTitle ?? "版本未知"
+        Menu {
+            ForEach(Array(versions.enumerated()), id: \.offset) { _, option in
+                Button { select(option) } label: {
+                    Label(option.pickerTitle, systemImage: option == selected ? "checkmark" : "circle")
+                }
+                .disabled(!canSelect(option))
+            }
+        } label: {
+            Label(title, systemImage: "chevron.up.chevron.down")
+                .fontWeight(.medium)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(Color.sealAccent)
+        .accessibilityLabel("选择版本，当前\(title)")
+    }
+}
+
 struct SourceAppRow: View {
     let app: AppSourceApp
     let source: AppSourceSubscription
@@ -1714,84 +1843,76 @@ struct SourceAppRow: View {
     let onUnlock: () -> Void
     var availability: (locked: Bool, downloadable: Bool)? = nil
     let downloads: AppSourcesViewModel
+    @Binding var ipaExport: SourceIPAExportRequest?
     let downloadID: String
-
-    @State private var selectedVersion: AppSourceVersion?
-    @State private var isOpeningLiveContainer = false
-    @State private var liveContainerError: String?
+    @Binding var selectedVersion: AppSourceVersion?
 
     private var downloadStatus: AppSourceDownloadStatus? { downloads.sourceDownloadStatus(id: downloadID) }
     private var isImporting: Bool { downloads.importingSourceDownloadID == downloadID }
 
-    private var versions: [AppSourceVersion] { app.compatibleVersions }
     private var canFetchVersionLinks: Bool {
         availability?.downloadable == true
     }
-    private var activeDownloadVersion: AppSourceVersion? {
-        guard let downloadStatus, downloadStatus.phase != .failed else { return nil }
-        return downloadStatus.version
-    }
-    private var version: AppSourceVersion? {
-        if let activeDownloadVersion { return activeDownloadVersion }
+    private func resolveVersion(_ versions: [AppSourceVersion], status: AppSourceDownloadStatus?,
+                                baseURL: URL?) -> AppSourceVersion? {
+        if let status, status.locksVersion { return status.version }
         if let selectedVersion {
-            if app.versions.contains(selectedVersion) { return selectedVersion }
+            if versions.contains(selectedVersion) { return selectedVersion }
             if let current = versions.first(where: {
-                $0.matchesRelease(selectedVersion) && ($0.downloadURLString != nil || canFetchVersionLinks)
+                $0.matchesSelectedDownload(selectedVersion) && (canFetchVersionLinks || $0.hasAcquisition(relativeTo: baseURL))
             }) {
                 return current
             }
         }
-        if let failedVersion = downloadStatus?.version, app.versions.contains(failedVersion) { return failedVersion }
-        if !isLocked, let downloadable = versions.first(where: { $0.downloadURLString != nil }) { return downloadable }
-        return app.selectedVersion
+        if let previous = status?.version, versions.contains(previous) { return previous }
+        if !isLocked, versions.count > 1, let downloadable = versions.first(where: { $0.hasAcquisition(relativeTo: baseURL) }) {
+            return downloadable
+        }
+        return versions.first
     }
 
     private var isLocked: Bool { availability?.locked ?? app.isLocked }
-    private var externalAction: AppSourceExternalAction? {
-        version?.externalAction(relativeTo: source.url) ?? displayedDownloadStatus?.externalAction
-    }
-    private var canDownload: Bool {
-        downloadStatus != nil || version?.isPackageAddress == true || externalAction != nil || canFetchVersionLinks
-    }
 
-    private var liveContainerVersion: AppSourceVersion? {
-        guard !isLocked, let version, externalAction == nil, displayedDownloadStatus?.pluginKind == nil,
-              downloads.canImportIntoLiveContainer(version, app: app, from: source) else { return nil }
+    private func exportVersion(_ version: AppSourceVersion?, status: AppSourceDownloadStatus?,
+                               externalAction: AppSourceExternalAction?, canDownload: Bool) -> AppSourceVersion? {
+        guard let version, status?.pluginKind == nil,
+              !app.advertisesPlugin(version: version), isLocked || canDownload else { return nil }
+        // Browser downloads retain the website action even after the IPA has been validated.
+        guard externalAction == nil || status?.localIPA(for: version) != nil else { return nil }
         return version
     }
 
-    private var actionTitle: String {
-        if isLocked {
-            return "解锁"
-        }
-        if !canDownload { return "暂不可获取" }
-        if let externalAction { return externalAction.title }
-        switch downloadStatus?.phase {
-        case .ready: return "导入"
-        case .failed: return "重试"
-        case .preparing: return "准备中"
-        default: return "获取"
-        }
+    private func versionDetails(_ version: AppSourceVersion?) -> String {
+        let size = version?.size.flatMap { $0 > 0 ? $0.sealFormattedByteCount : nil }
+        return [size, sourceVersionDateLabel(version?.date)].compactMap { $0 }.joined(separator: " · ")
     }
 
-    private var canAct: Bool { isLocked || canDownload }
-
-    private var versionText: String {
-        guard let version else {
-            return app.versions.isEmpty ? "暂无可下载版本" : "暂无兼容版本"
+    @ViewBuilder
+    private func versionLabel(_ version: AppSourceVersion?, versions: [AppSourceVersion], locked: Bool) -> some View {
+        if let version {
+            if versions.count > 1, !locked {
+                SourceVersionMenu(versions: versions, selected: version, canSelect: {
+                    isLocked || canFetchVersionLinks || $0.hasAcquisition(relativeTo: source.url)
+                }) { selectedVersion = $0 }
+            } else {
+                Text(version.pickerTitle)
+            }
+        } else {
+            Text(app.versions.isEmpty ? "暂无可下载版本" : "暂无兼容版本")
         }
-        let versionName = version.displayVersion ?? "版本未知"
-        var details = ["v\(versionName)"]
-        if let size = version.size {
-            details.append(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
-        }
-        if let date = sourceVersionDateLabel(version.date) {
-            details.append(date)
-        }
-        return details.joined(separator: " · ")
     }
 
     var body: some View {
+        let versions = app.compatibleVersions
+        let baseURL = source.url
+        let transfer = downloadStatus
+        let version = resolveVersion(versions, status: transfer, baseURL: baseURL)
+        let status = transfer?.displayed(for: version)
+        let externalAction = version?.externalAction(relativeTo: baseURL) ?? status?.externalAction
+        let canDownload = status != nil || externalAction != nil || canFetchVersionLinks
+            || version?.hasAcquisition(relativeTo: baseURL) == true
+        let canAct = isLocked || canDownload
+        let details = versionDetails(version)
         HStack(spacing: 12) {
             Button { onShowDetails(version) } label: {
                 SourceRemoteIcon(
@@ -1811,33 +1932,17 @@ struct SourceAppRow: View {
                 }
                 .buttonStyle(.plain)
 
-                if versions.count > 1, activeDownloadVersion == nil {
-                    Menu {
-                        ForEach(Array(versions.enumerated()), id: \.offset) { _, option in
-                            Button {
-                                selectedVersion = option
-                            } label: {
-                                Text(versionMenuTitle(option))
-                                if option == version { Image(systemName: "checkmark") }
-                            }
-                            .disabled(!isLocked && !canFetchVersionLinks && option.downloadURLString == nil)
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            versionLabel
-                            Image(systemName: "chevron.up.chevron.down")
-                                .font(.caption)
-                        }
-                        .contentShape(Rectangle())
-                    }
-                    .buttonStyle(.plain)
-                    .foregroundStyle(Color.sealAccent)
-                    .accessibilityHint("选择此应用的版本")
-                } else {
-                    versionLabel.foregroundStyle(Color.sealTextSecondary)
+                HStack(spacing: 4) {
+                    versionLabel(version, versions: versions, locked: transfer?.locksVersion == true).layoutPriority(1)
+                    if !details.isEmpty { Text("· " + details) }
                 }
+                .font(.system(size: 12))
+                .foregroundStyle(Color.sealTextSecondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.82)
+                .allowsTightening(true)
 
-                if let status = downloadStatus,
+                if let status,
                    [.preparing, .downloading, .paused, .cancelling].contains(status.phase) {
                     SourceDownloadStateText(status: status)
                 }
@@ -1857,69 +1962,41 @@ struct SourceAppRow: View {
                         .frame(minWidth: 74, minHeight: 44)
                         .accessibilityLabel("正在导入")
                 } else if isLocked || !canDownload {
-                    SourceActionPill(title: actionTitle, isEnabled: canAct)
+                    SourceActionPill(title: isLocked ? "解锁" : "暂不可获取", isEnabled: canAct)
                 } else {
-                    let status = displayedDownloadStatus
-                    SourceDownloadActionControl(status: status, idleTitle: actionTitle)
+                    SourceDownloadActionControl(status: status, idleTitle: externalAction?.title ?? "获取")
                 }
             }
             .buttonStyle(.plain)
-            .disabled(isImporting || !canAct || downloadStatus?.phase == .preparing || downloadStatus?.phase == .cancelling)
+            .disabled(isImporting || !canAct || status?.phase == .preparing || status?.phase == .cancelling)
             .opacity(canAct ? 1 : 0.45)
         }
         .padding(14)
         .sealListCard(cornerRadius: 20)
+        .contentShape(.interaction, RoundedRectangle(cornerRadius: 20))
+        .contentShape(.contextMenuPreview, RoundedRectangle(cornerRadius: 20))
         .contextMenu {
-            if let version = liveContainerVersion {
-                Button("导入到 LiveContainer", systemImage: "arrow.up.forward.app") {
-                    openInLiveContainer(version)
+            if let version = exportVersion(version, status: status, externalAction: externalAction, canDownload: canDownload) {
+                Button("分享 IPA", systemImage: "square.and.arrow.up") {
+                    export(version, to: .share)
                 }
-                .disabled(isOpeningLiveContainer)
-            }
-        }
-        .alert("无法导入到 LiveContainer", isPresented: Binding(
-            get: { liveContainerError != nil },
-            set: { if !$0 { liveContainerError = nil } }
-        )) {
-            Button("知道了", role: .cancel) { liveContainerError = nil }
-        } message: {
-            Text(liveContainerError ?? "")
-        }
-    }
-
-    private func openInLiveContainer(_ version: AppSourceVersion) {
-        guard !isOpeningLiveContainer else { return }
-        isOpeningLiveContainer = true
-        Task {
-            defer { isOpeningLiveContainer = false }
-            do {
-                try await downloads.openInLiveContainer(version, app: app, from: source)
-            } catch {
-                liveContainerError = error.localizedDescription
+                .disabled(exportUnavailable)
+                Button("导入到 LiveContainer", systemImage: "arrow.up.forward.app") {
+                    export(version, to: .liveContainer)
+                }
+                .disabled(exportUnavailable)
             }
         }
     }
 
-    private func versionMenuTitle(_ option: AppSourceVersion) -> String {
-        let number = "v\(option.displayVersion ?? "版本未知")"
-        let build = option.buildVersion.flatMap { build in
-            number.hasSuffix("(\(build))") ? nil : "构建 \(build)"
-        }
-        return [number, build, sourceVersionDateLabel(option.date)].compactMap { $0 }.joined(separator: " · ")
+    private var exportUnavailable: Bool {
+        isImporting || ipaExport != nil || downloadStatus?.phase == .cancelling
     }
 
-    private var displayedDownloadStatus: AppSourceDownloadStatus? {
-        guard let downloadStatus, let version else { return nil }
-        if downloadStatus.phase == .failed, !downloadStatus.version.matchesSelectedDownload(version) { return nil }
-        return downloadStatus
-    }
-
-    private var versionLabel: some View {
-        Text(versionText)
-            .font(.system(size: 12))
-            .lineLimit(1)
-            .minimumScaleFactor(0.82)
-            .allowsTightening(true)
+    private func export(_ version: AppSourceVersion, to destination: SourceIPAExportRequest.Destination) {
+        guard !exportUnavailable else { return }
+        guard !isLocked else { onUnlock(); return }
+        ipaExport = SourceIPAExportRequest(destination: destination, app: app, source: source, version: version)
     }
 
     private var fallbackIcon: some View {
@@ -2099,7 +2176,6 @@ private struct SourceDownloadCenterView: View {
 }
 
 private struct SourceDownloadCenterContent: View {
-    @Environment(\.openURL) private var openURL
     @Environment(\.dismiss) private var dismiss
     let viewModel: AppSourcesViewModel
     let appsViewModel: AppsViewModel
@@ -2111,6 +2187,9 @@ private struct SourceDownloadCenterContent: View {
     @State private var exportError: String?
     @State private var importingID: String?
     @State private var importError: String?
+    #if DEBUG
+    @State private var boxImportName: String?
+    #endif
     @State private var pendingLiveExports: [URL] = []
     @State private var liveExportTotal = 0
     @State private var returnedFromLiveContainer = false
@@ -2120,7 +2199,6 @@ private struct SourceDownloadCenterContent: View {
     @State private var isImportingSelection = false
     @State private var detailItem: AppSourceDownloadStatus?
     @State private var afterDetailsDismiss: (() -> Void)?
-    @State private var browserRequest: SourcePackageBrowserRequest?
     @State private var pluginShare: SourcePluginShare?
     @State private var pluginsToQueue: SourcePluginShare?
     @State private var didQueuePlugins = false
@@ -2200,9 +2278,6 @@ private struct SourceDownloadCenterContent: View {
         }
         .interactiveDismissDisabled(isPreparingTransfer || isImporting)
         .sourcePluginShare($pluginShare)
-        .sheet(item: $browserRequest) { request in
-            SourcePackageBrowser(request: request, viewModel: viewModel) { browserRequest = nil }
-        }
         .sheet(item: $pluginsToQueue) { share in
             SealDrawer(title: "选择待签名应用", closeTitle: "取消", showsFooter: false, onClose: {
                 pluginsToQueue = nil
@@ -2227,8 +2302,18 @@ private struct SourceDownloadCenterContent: View {
         .alert("已加入待注入清单", isPresented: $didQueuePlugins) {
             Button("完成", role: .cancel) {}
         }
+        #if DEBUG
+        .alert("已导入 Box", isPresented: Binding(
+            get: { boxImportName != nil },
+            set: { if !$0 { boxImportName = nil } }
+        )) {
+            Button("完成", role: .cancel) { boxImportName = nil }
+        } message: {
+            Text(boxImportName ?? "")
+        }
+        #endif
 
-        .alert("无法导出插件", isPresented: Binding(
+        .alert("插件操作未完成", isPresented: Binding(
             get: { pluginShareError != nil },
             set: { if !$0 { pluginShareError = nil } }
         )) {
@@ -2283,7 +2368,7 @@ private struct SourceDownloadCenterContent: View {
     private func header(hasItems: Bool) -> some View {
         if isSelecting {
             SealIPASelectionHeader(
-                title: selectedIDs.isEmpty ? "选择 IPA" : "\(selectedIDs.count) 项",
+                title: selectedIDs.isEmpty ? "选择下载项" : "\(selectedIDs.count) 项",
                 allSelected: allSelected,
                 canSelect: hasItems && !isLiveExportQueued,
                 onToggleAll: toggleAll, onDone: endSelection
@@ -2436,6 +2521,12 @@ private struct SourceDownloadCenterContent: View {
                     Button("添加到待签名应用", systemImage: "plus.app") { choosePluginTarget([item]) }
                         .disabled(isPreparingTransfer || isImporting)
                 }
+                #if DEBUG
+                if item.phase == .ready, item.pluginKind == nil, item.localURL != nil {
+                    Button("导入 Box") { importDownloadIntoBox(id: item.id) }
+                        .disabled(isPreparingTransfer || isImporting)
+                }
+                #endif
                 Button("移除下载记录", systemImage: "trash", role: .destructive) {
                     viewModel.removeSourceDownload(id: item.id)
                 }
@@ -2473,7 +2564,7 @@ private struct SourceDownloadCenterContent: View {
         }
         .font(.caption)
         .foregroundStyle(Color.sealTextSecondary)
-        .lineLimit(1)
+        .lineLimit(item.phase == .failed ? 2 : 1)
     }
 
     private func statusDescription(_ item: AppSourceDownloadStatus) -> String {
@@ -2488,6 +2579,22 @@ private struct SourceDownloadCenterContent: View {
         }
     }
 
+    #if DEBUG
+    private func importDownloadIntoBox(id: String) {
+        guard !isImporting, !isPreparingTransfer,
+              let item = viewModel.sourceDownloadStatus(id: id), item.phase == .ready,
+              item.pluginKind == nil, let url = item.localURL else { return }
+        importingID = id
+        Task { @MainActor in
+            defer { importingID = nil }
+            do {
+                boxImportName = try await BoxLibrary.shared.importIPA(url).name
+            } catch {
+                importError = (error as? ImportFailure)?.reason ?? error.localizedDescription
+            }
+        }
+    }
+    #endif
 
     private func performAction(id: String) {
         guard let item = viewModel.sourceDownloadStatus(id: id), !isImporting else { return }
@@ -2532,25 +2639,9 @@ private struct SourceDownloadCenterContent: View {
     }
 
     private func openSourceDownloadAction(_ item: AppSourceDownloadStatus) {
-        guard UIApplication.shared.applicationState == .active, browserRequest == nil,
-              detailItem.map({ $0.id == item.id }) ?? true, let action = item.externalAction else { return }
-        if case .website(let url) = action {
-            let request = SourcePackageBrowserRequest(url: url, app: item.app, version: item.version, source: item.source)
-            if detailItem != nil {
-                afterDetailsDismiss = { browserRequest = request }
-                detailItem = nil
-            } else {
-                browserRequest = request
-            }
-        } else {
-            let token = viewModel.recordExternalDownloadOpened(app: item.app, version: item.version, source: item.source)
-            openURL(action.url) { accepted in
-                if !accepted {
-                    viewModel.cancelExternalDownloadReturn(token)
-                    importError = "无法打开来源链接。请确认已安装对应应用。"
-                }
-            }
-        }
+        guard detailItem.map({ $0.id == item.id }) ?? true else { return }
+        if item.isWebsiteOnly { detailItem = nil }
+        viewModel.openSourceDestination(item) { importError = $0 }
     }
 
     private func importSelectedItems() {
@@ -2625,7 +2716,12 @@ private struct SourceDownloadCenterContent: View {
                 didQueuePlugins = true
             } catch {
                 pluginsToQueue = nil
-                pluginShareError = error.localizedDescription
+                if let failure = error as? ImportFailure {
+                    pluginShareError = failure.userMessage
+                    await appsViewModel.logPluginFailure(operation: "添加", failure: failure)
+                } else {
+                    pluginShareError = error.localizedDescription
+                }
             }
         }
     }
@@ -2641,19 +2737,26 @@ private struct SourceDownloadCenterContent: View {
     }
 
     private var deletionMessage: String {
-        var files = 0, active = 0, other = 0
+        var ipas = 0, plugins = 0, active = 0, records = 0, cancelling = 0
         for item in selectedDownloads {
             switch item.phase {
-            case .ready: files += 1
+            case .ready where item.pluginKind != nil: plugins += 1
+            case .ready: ipas += 1
             case .preparing, .downloading, .paused: active += 1
-            case .failed, .needsAction, .cancelling: other += 1
+            case .failed, .needsAction: records += 1
+            case .cancelling: cancelling += 1
             }
         }
+        let files = [
+            ipas > 0 ? "\(ipas) 个 IPA" : nil,
+            plugins > 0 ? "\(plugins) 个插件" : nil
+        ].compactMap { $0 }.joined(separator: "、")
         return [
-            files > 0 ? "删除 \(files) 个已下载的 IPA" : nil,
+            files.isEmpty ? nil : "删除 \(files)",
             active > 0 ? "取消 \(active) 个未完成的下载" : nil,
-            other > 0 ? "移除 \(other) 条下载记录" : nil
-        ].compactMap { $0 }.joined(separator: "、") + "。"
+            records > 0 ? "移除 \(records) 条下载记录" : nil,
+            cancelling > 0 ? "\(cancelling) 项正在取消" : nil
+        ].compactMap { $0 }.joined(separator: "，") + "。"
     }
 
     private func toggleAll() {
@@ -2948,9 +3051,10 @@ struct SourceAppProductDetailView: View {
         if hasActiveVersion, let status = downloadStatus { return status.version }
         guard let chosen = selectedVersion ?? displayedVersion else {
             return isLocked ? app.selectedVersion
-                : (app.compatibleVersions.first { $0.downloadURLString != nil } ?? app.selectedVersion)
+                : (app.compatibleVersions.first { $0.hasAcquisition(relativeTo: sourceURL) } ?? app.selectedVersion)
         }
-        return app.compatibleVersions.first { $0 == chosen || $0.matchesRelease(chosen) } ?? app.selectedVersion
+        let versions = app.compatibleVersions
+        return versions.first { $0 == chosen } ?? versions.first { $0.matchesSelectedDownload(chosen) } ?? app.selectedVersion
     }
 
     private var isLocked: Bool { availability?.locked ?? app.isLocked }
@@ -2958,18 +3062,15 @@ struct SourceAppProductDetailView: View {
         version?.externalAction(relativeTo: sourceURL) ?? currentDownload?.externalAction
     }
     private var canDownload: Bool {
-        externalAction != nil || (availability?.downloadable ?? (version?.isPackageAddress == true))
+        externalAction != nil || (availability?.downloadable ?? (version?.hasAcquisition(relativeTo: sourceURL) == true))
     }
 
     private var currentDownload: AppSourceDownloadStatus? {
-        guard let status = downloadStatus else { return nil }
-        if status.phase == .failed, let version, !status.version.matchesSelectedDownload(version) { return nil }
-        return status
+        downloadStatus?.displayed(for: version)
     }
 
     private var hasActiveVersion: Bool {
-        guard let phase = downloadStatus?.phase else { return false }
-        return phase != .failed
+        downloadStatus?.locksVersion == true
     }
 
 
@@ -3238,28 +3339,13 @@ struct SourceAppProductDetailView: View {
 
     @ViewBuilder
     private var versionPicker: some View {
-        let title = version?.displayVersion.map { "v\($0)" } ?? "版本未知"
         if app.compatibleVersions.count > 1, !hasActiveVersion {
-            Menu {
-                ForEach(Array(app.compatibleVersions.enumerated()), id: \.offset) { _, option in
-                    Button {
-                        selectedVersion = option
-                    } label: {
-                        Label(
-                            option.displayVersion.map { "v\($0)" } ?? "版本未知",
-                            systemImage: option == version ? "checkmark" : "circle"
-                        )
-                    }
-                }
-            } label: {
-                Label(title, systemImage: "chevron.up.chevron.down")
-                    .font(.footnote.weight(.medium))
-            }
-            .buttonStyle(.plain)
-            .foregroundStyle(Color.sealAccent)
-            .accessibilityLabel("选择版本，当前\(title)")
+            SourceVersionMenu(versions: app.compatibleVersions, selected: version, canSelect: {
+                isLocked || availability?.downloadable == true || $0.hasAcquisition(relativeTo: sourceURL)
+            }) { selectedVersion = $0 }
+            .font(.footnote)
         } else {
-            Text(title).font(.footnote.weight(.medium)).foregroundStyle(Color.sealTextSecondary)
+            Text(version?.pickerTitle ?? "版本未知").font(.footnote.weight(.medium)).foregroundStyle(Color.sealTextSecondary)
         }
     }
 
@@ -3382,24 +3468,14 @@ func beijingSourceDate(_ rawValue: String) -> String {
 struct SourceFeedDateParser {
     private let fractionalISO8601: ISO8601DateFormatter
     private let plainISO8601: ISO8601DateFormatter
-    private let fallback: DateFormatter
+    private let fallback: [DateFormatter]
 
     init() {
         fractionalISO8601 = ISO8601DateFormatter()
         fractionalISO8601.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         plainISO8601 = ISO8601DateFormatter()
         plainISO8601.formatOptions = [.withInternetDateTime]
-        fallback = DateFormatter()
-        fallback.locale = Locale(identifier: "en_US_POSIX")
-        fallback.timeZone = TimeZone(identifier: "Asia/Shanghai")
-    }
-
-    func date(from rawValue: String) -> Date? {
-        let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.isEmpty == false else { return nil }
-        if let date = fractionalISO8601.date(from: trimmed) { return date }
-        if let date = plainISO8601.date(from: trimmed) { return date }
-        for pattern in [
+        fallback = [
             "yyyy-MM-dd'T'HH:mm:ss.SSSXXXXX",
             "yyyy-MM-dd'T'HH:mm:ssXXXXX",
             "yyyy-MM-dd'T'HH:mm:ss.SSS",
@@ -3407,25 +3483,56 @@ struct SourceFeedDateParser {
             "yyyy-MM-dd HH:mm:ss",
             "yyyy-MM-dd",
             "yyyy/MM/dd"
-        ] {
-            fallback.dateFormat = pattern
-            if let date = fallback.date(from: trimmed) { return date }
+        ].map { pattern in
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
+            formatter.dateFormat = pattern
+            return formatter
+        }
+    }
+
+    func date(from rawValue: String) -> Date? {
+        let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.utf8.count == 10, let date = fallback.last?.date(from: trimmed) { return date }
+        if let date = fractionalISO8601.date(from: trimmed) { return date }
+        if let date = plainISO8601.date(from: trimmed) { return date }
+        for formatter in fallback {
+            if let date = formatter.date(from: trimmed) { return date }
         }
         return nil
     }
 }
 
-func parseSourceFeedDate(_ rawValue: String) -> Date? {
-    SourceFeedDateParser().date(from: rawValue)
+@MainActor
+private enum SourceVersionDates {
+    static let parser = SourceFeedDateParser()
+    static let formatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
+        formatter.dateFormat = "yyyy/MM/dd"
+        return formatter
+    }()
+    static let labels: NSCache<NSString, NSString> = {
+        let cache = NSCache<NSString, NSString>()
+        cache.countLimit = 512
+        return cache
+    }()
 }
 
-private func sourceVersionDateLabel(_ rawValue: String?) -> String? {
-    guard let rawValue, let date = parseSourceFeedDate(rawValue) else { return nil }
-    let formatter = DateFormatter()
-    formatter.locale = Locale(identifier: "en_US_POSIX")
-    formatter.timeZone = TimeZone(identifier: "Asia/Shanghai")
-    formatter.dateFormat = "yyyy/MM/dd"
-    return formatter.string(from: date)
+@MainActor
+func sourceVersionDateLabel(_ rawValue: String?) -> String? {
+    guard let rawValue, !rawValue.isEmpty else { return nil }
+    if let label = SourceVersionDates.labels.object(forKey: rawValue as NSString) {
+        return label.length == 0 ? nil : label as String
+    }
+    let label = SourceVersionDates.parser.date(from: rawValue).map(SourceVersionDates.formatter.string(from:))
+    if rawValue.utf8.count <= 128 {
+        SourceVersionDates.labels.setObject((label ?? "") as NSString, forKey: rawValue as NSString)
+    }
+    return label
 }
 
 private struct SourceMetadataSection: View {
@@ -3481,7 +3588,9 @@ private struct SourceCardUnlockSheet: View {
     @State private var cardCode = ""
     @State private var waitingForExternalReturn = false
     @State private var didLeaveForExternalPage = false
+    @ObservedObject private var binding = DeviceBindingController.shared
     @State private var deviceUDID: String?
+    @State private var checkingPurchase = false
     @State private var copied = false
     @State private var errorMessage: String?
     @State private var redemptionResult: SourceCardRedemptionResult?
@@ -3541,6 +3650,11 @@ private struct SourceCardUnlockSheet: View {
                             .sealBackgroundPrivacy()
                             .foregroundStyle(Color.sealTextSecondary)
                     }
+                } else if isOfficial {
+                    Text("请先绑定设备或完成配对。")
+                        .font(.subheadline)
+                        .foregroundStyle(Color.sealTextSecondary)
+                    DeviceBindingButton { title in Text(title).font(.subheadline.weight(.medium)) }
                 } else {
                     Text("请先在「我的 → 设备」完成配对，以获取设备 UDID。")
                         .font(.subheadline)
@@ -3552,9 +3666,18 @@ private struct SourceCardUnlockSheet: View {
                     .font(.subheadline.weight(.medium))
                 }
 
-                if let obtainURL {
+                if let obtainURL, !isOfficial || deviceUDID != nil {
                     Button {
-                        openAccessPage(obtainURL, isPurchase: true)
+                        guard !checkingPurchase else { return }
+                        checkingPurchase = true
+                        Task {
+                            defer { checkingPurchase = false }
+                            if isOfficial {
+                                deviceUDID = await viewModel.officialDeviceIdentifier()
+                                guard deviceUDID != nil else { return }
+                            }
+                            openAccessPage(obtainURL, isPurchase: true)
+                        }
                     } label: {
                         Label("前往\(purchaseTitle)", systemImage: "arrow.up.right")
                     }
@@ -3609,7 +3732,8 @@ private struct SourceCardUnlockSheet: View {
                         }
                 }
 
-                if supportsInAppRedemption, let redemptionPage, redemptionPage != obtainURL {
+                if supportsInAppRedemption, let redemptionPage, redemptionPage != obtainURL,
+                   !isOfficial || deviceUDID != nil {
                     Button {
                         openAccessPage(redemptionPage)
                     } label: {
@@ -3658,19 +3782,25 @@ private struct SourceCardUnlockSheet: View {
             }
         }
         .fullScreenCover(item: $accessPage, onDismiss: refreshAuthorization) { page in
-            if page.isOfficialPurchase {
+            if page.isOfficialPurchase, let deviceUDID {
                 NavigationStack {
                     OfficialSourcePurchasePage(deviceUDID: deviceUDID)
                         .navigationTitle(purchaseTitle)
                         .navigationBarTitleDisplayMode(.inline)
                         .toolbar {
+                            ToolbarItem(placement: .principal) {
+                                Text(purchaseTitle)
+                                    .font(.headline)
+                                    .lineLimit(1)
+                                    .accessibilityAddTraits(.isHeader)
+                            }
                             ToolbarItem(placement: .topBarTrailing) {
                                 Button("完成") { accessPage = nil }
                             }
                         }
                 }
             } else {
-                SourceAccessBrowser(url: page.url) { accessPage = nil }
+                if !page.isOfficialPurchase { SourceAccessBrowser(url: page.url) { accessPage = nil } }
             }
         }
         .onChange(of: scenePhase) { _, phase in
@@ -3682,9 +3812,11 @@ private struct SourceCardUnlockSheet: View {
                 refreshAuthorization()
             }
         }
-        .task {
-            deviceUDID = await viewModel.pairedSourceUDID()
-            if app != nil, deviceUDID != nil { await checkAuthorization() }
+        .task(id: isOfficial ? binding.identifier : nil) {
+            let identifier = await viewModel.sourceIdentifier(official: isOfficial)
+            guard !Task.isCancelled else { return }
+            deviceUDID = identifier
+            if app != nil, identifier != nil { await checkAuthorization() }
         }
         .onChange(of: viewModel.source(id: source.id)?.updatedAt) { _, _ in
             if !isVisitingAccessPage, let app, let current = viewModel.source(id: source.id),
@@ -3700,13 +3832,13 @@ private struct SourceCardUnlockSheet: View {
     }
 
     private func openAccessPage(_ url: URL, isPurchase: Bool = false) {
-        guard !isVisitingAccessPage else { return }
+        guard !isVisitingAccessPage, !isOfficial || deviceUDID != nil else { return }
         guard let action = AppSourceExternalAction.resolve(url.absoluteString, website: true) else {
             errorMessage = "源站链接无法打开。"
             return
         }
         if case .miniProgram(let destination) = action {
-            copyUDID()
+            if !isOfficial { copyUDID() }
             errorMessage = nil
             waitingForExternalReturn = true
             didLeaveForExternalPage = false
@@ -3723,9 +3855,9 @@ private struct SourceCardUnlockSheet: View {
             errorMessage = "源站链接无法打开。"
             return
         }
-        copyUDID()
+        if !isOfficial { copyUDID() }
         errorMessage = nil
-        if isPurchase, pageURL.host == source.url?.host, (pageURL.port ?? 443) == (source.url?.port ?? 443),
+        if isPurchase, !isOfficial, pageURL.host == source.url?.host, (pageURL.port ?? 443) == (source.url?.port ?? 443),
            let deviceUDID, !deviceUDID.isEmpty {
             var items = (components.queryItems ?? []).filter { $0.name.caseInsensitiveCompare("udid") != .orderedSame }
             items.append(URLQueryItem(name: "udid", value: deviceUDID))
@@ -3820,7 +3952,7 @@ private struct SourceAccessBrowser: UIViewControllerRepresentable {
 
 /// The provider's purchase form does not read the UDID query itself.
 private struct OfficialSourcePurchasePage: UIViewRepresentable {
-    let deviceUDID: String?
+    let deviceUDID: String
 
     func makeCoordinator() -> Coordinator { Coordinator(deviceUDID: deviceUDID) }
 
@@ -3828,20 +3960,18 @@ private struct OfficialSourcePurchasePage: UIViewRepresentable {
         let web = WKWebView()
         web.navigationDelegate = context.coordinator
         web.uiDelegate = context.coordinator
-        var target = URLComponents(url: SealOfficialSourceEndpoint.buyURL, resolvingAgainstBaseURL: false)
-        if let deviceUDID { target?.queryItems = [URLQueryItem(name: "udid", value: deviceUDID)] }
-        web.load(URLRequest(url: target?.url ?? SealOfficialSourceEndpoint.buyURL))
+        web.load(URLRequest(url: SealOfficialSourceEndpoint.buyURL))
         return web
     }
 
     func updateUIView(_ web: WKWebView, context: Context) {}
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
-        let deviceUDID: String?
-        init(deviceUDID: String?) { self.deviceUDID = deviceUDID }
+        let deviceUDID: String
+        init(deviceUDID: String) { self.deviceUDID = deviceUDID }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            guard let deviceUDID, webView.url?.scheme == "https",
+            guard webView.url?.scheme == "https", webView.url?.port == nil || webView.url?.port == 443,
                   webView.url?.host == SealOfficialSourceEndpoint.buyURL.host,
                   webView.url?.path == SealOfficialSourceEndpoint.buyURL.path else { return }
             webView.callAsyncJavaScript(
@@ -3869,235 +3999,147 @@ private struct OfficialSourcePurchasePage: UIViewRepresentable {
     }
 }
 
-struct SourceDownloadImportSheet: View {
-    private enum Phase: Equatable {
-        case choosingVersion
-        case downloading
-        case ready
-        case failed
-    }
+struct SourceIPAExportRequest: Identifiable {
+    enum Destination { case share, liveContainer }
 
-    @Environment(\.dismiss) private var dismiss
+    let id = UUID()
+    let destination: Destination
     let app: AppSourceApp
     let source: AppSourceSubscription
-    @ObservedObject var viewModel: AppSourcesViewModel
-    let appsViewModel: AppsViewModel
-    var resumingVersion: AppSourceVersion? = nil
-    let onImportReady: (URL) -> Void
+    let version: AppSourceVersion
+    var waiting = false
 
-    @State private var phase: Phase = .downloading
-    @State private var localURL: URL?
-    @State private var errorMessage: String?
-    @State private var isShareSheetPresented = false
-    @State private var selectedVersionIndex = 0
-    @State private var downloadTask: Task<Void, Never>?
+    var downloadID: String { AppSourceDownloadStatus.key(app: app, source: source) }
 
-    private var appVersion: AppSourceVersion? {
-        if let resumingVersion { return resumingVersion }
-        guard app.compatibleVersions.indices.contains(selectedVersionIndex) else { return nil }
-        return app.compatibleVersions[selectedVersionIndex]
-    }
+    enum Step { case prepare, openLiveContainer, wait, cancel, reportFailure }
 
-    var body: some View {
-        SealDrawer(title: sheetTitle, onClose: { dismiss() }, heightTier: .standard) {
-            VStack(alignment: .leading, spacing: 16) {
-            switch phase {
-            case .choosingVersion:
-                Text("选择要下载的版本")
-                    .font(.subheadline)
-                    .foregroundStyle(Color.sealTextSecondary)
-
-                Menu {
-                    ForEach(Array(app.compatibleVersions.enumerated()), id: \.offset) { index, version in
-                        Button {
-                            selectedVersionIndex = index
-                        } label: {
-                            if index == selectedVersionIndex {
-                                Label(versionTitle(version), systemImage: "checkmark")
-                            } else {
-                                Text(versionTitle(version))
-                            }
-                        }
-                    }
-                } label: {
-                    HStack {
-                        Text(versionTitle(appVersion))
-                            .foregroundStyle(.primary)
-                        Spacer()
-                        Image(systemName: "chevron.up.chevron.down")
-                            .foregroundStyle(Color.sealTextSecondary)
-                    }
-                    .font(.subheadline)
-                    .padding(14)
-                    .background(Color.sealSurfaceElevated, in: RoundedRectangle(cornerRadius: 14))
-                }
-
-            case .downloading:
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(spacing: 12) {
-                        ProgressView()
-                        Text("正在下载 \(app.name).ipa")
-                            .font(.subheadline)
-                            .foregroundStyle(Color.sealTextSecondary)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-
-                    if let progress = viewModel.downloadProgress {
-                        if let fraction = progress.fractionCompleted {
-                            ProgressView(value: fraction)
-                                .tint(.sealAccent)
-                            Text("已下载 \(progress.receivedText) / \(progress.expectedText ?? "")")
-                                .font(.footnote.monospacedDigit())
-                                .foregroundStyle(Color.sealTextSecondary)
-                                .lineLimit(1)
-                        } else {
-                            ProgressView()
-                                .tint(.sealAccent)
-                            Text("已下载 \(progress.receivedText)")
-                                .font(.footnote.monospacedDigit())
-                                .foregroundStyle(Color.sealTextSecondary)
-                                .lineLimit(1)
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, minHeight: 88, alignment: .leading)
-            case .ready:
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("\(app.name).ipa 已下载，可选择导入位置。")
-                        .font(.subheadline)
-                        .foregroundStyle(Color.sealTextSecondary)
-
-
-                }
-            case .failed:
-                Text(errorMessage ?? "下载失败，请检查网络后重试。")
-                    .font(.subheadline)
-                    .foregroundStyle(Color.sealDanger)
-                    .frame(maxWidth: .infinity, minHeight: 72, alignment: .leading)
-
-            }
-
-            }
-        } footer: {
-            downloadFooter
-        }
-        .sealReadableWidth()
-        .onAppear {
-            guard downloadTask == nil, phase == .downloading else { return }
-            if resumingVersion == nil, app.compatibleVersions.count > 1 {
-                phase = .choosingVersion
-            } else {
-                startDownload()
-            }
-        }
-        .sheet(isPresented: $isShareSheetPresented) {
-            if let localURL {
-                SourcePackageShareSheet(activityItems: [localURL]) { activityType, completed in
-                    guard completed,
-                          activityType?.rawValue.localizedCaseInsensitiveContains("livecontainer") == true else { return }
-                    // 分享扩展已接收本地 IPA；保留文件供 LiveContainer 完成导入。
-                    dismiss()
-                }
-                .ignoresSafeArea()
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var downloadFooter: some View {
+    func step(for phase: AppSourceDownloadStatus.Phase?, canOpenDirectly: Bool) -> Step {
         switch phase {
-        case .choosingVersion:
-                Button {
-                    phase = .downloading
-                    startDownload()
-                } label: {
-                    Text("下载所选版本")
-                }
-                .sealPrimaryAction()
-        case .ready:
-                    Button("导入待安装列表") {
-                        if let localURL {
-                            onImportReady(localURL)
-                        }
-                    }
-                    .sealPrimaryAction()
+        case .preparing, .downloading: return .wait
+        case .cancelling: return .cancel
+        case .needsAction: return .reportFailure
+        case .paused: return waiting ? .cancel : .prepare
+        case .failed where waiting: return .reportFailure
+        case nil where waiting: return .cancel
+        case .ready, .failed, nil:
+            // Keep LiveContainer's direct link path unless Seal is already fetching the IPA.
+            return !waiting && destination == .liveContainer && canOpenDirectly ? .openLiveContainer : .prepare
+        }
+    }
+}
 
-                    Button("分享到 LiveContainer") {
-                        guard localURL != nil else { return }
-                        isShareSheetPresented = true
-                    }
-                    .sealOutlineAction(cornerRadius: 14)
-                    .disabled(localURL == nil)
-        case .failed:
-                Button("重新下载") {
-                    errorMessage = nil
-                    phase = .downloading
-                    startDownload()
-                }
-                .sealPrimaryAction()
-        case .downloading:
-            Button("取消下载") {
-                downloadTask?.cancel()
-                dismiss()
+/// Keep the presentation on the source screen even if the row scrolls out of view.
+struct SourceIPAExportPresenter: ViewModifier {
+    let downloads: AppSourcesViewModel
+    @Binding var request: SourceIPAExportRequest?
+    @State private var share: SourceIPAShareFile?
+    @State private var failure: String?
+
+    private struct Trigger: Equatable {
+        let id: UUID
+        let waiting: Bool
+        let phase: AppSourceDownloadStatus.Phase?
+    }
+
+    func body(content: Content) -> some View {
+        let trigger = request.map {
+            Trigger(id: $0.id, waiting: $0.waiting,
+                    phase: $0.waiting ? downloads.sourceDownloadStatus(id: $0.downloadID)?.phase : nil)
+        }
+        content
+            .task(id: trigger) {
+                guard let request, request.id == trigger?.id else { return }
+                await perform(request)
             }
-            .sealOutlineAction(cornerRadius: 14)
-        }
+            .onDisappear { request = nil }
+            .sheet(item: $share) { item in
+                ShareSheet(activityItems: [item.file])
+            }
+            .alert("无法导出 IPA", isPresented: Binding(
+                get: { failure != nil }, set: { if !$0 { failure = nil } }
+            )) {
+                Button("知道了", role: .cancel) { failure = nil }
+            } message: { Text(failure ?? "") }
     }
 
-    private var sheetTitle: String {
-        switch phase {
-        case .choosingVersion: "选择版本"
-        case .downloading: "正在获取"
-        case .ready: "下载完成"
-        case .failed: "下载失败"
-        }
-    }
-
-    private func startDownload() {
-        guard downloadTask == nil else { return }
-        downloadTask = Task {
-            await beginDownload()
-            downloadTask = nil
-        }
-    }
-
-    @MainActor
-    private func beginDownload() async {
-        guard phase == .downloading else { return }
-        guard let appVersion else {
-            errorMessage = app.versions.isEmpty
-                ? "这个应用暂时没有可用的下载版本。"
-                : "这个应用没有适配当前系统的版本。"
-            phase = .failed
+    private func perform(_ item: SourceIPAExportRequest) async {
+        let current = downloads.sourceDownloadStatus(id: item.downloadID)
+        let status = item.waiting ? current : current?.applicable(to: item.version)
+        let direct = item.destination == .liveContainer && !item.waiting
+            && downloads.canImportIntoLiveContainer(item.version, app: item.app, from: item.source)
+        let step = item.step(for: status?.phase, canOpenDirectly: direct)
+        switch step {
+        case .wait:
+            if !item.waiting { request?.waiting = true }
             return
+        case .cancel:
+            request = nil
+            return
+        case .reportFailure:
+            failure = status?.isWebsiteOnly == true
+                ? "点「打开链接」在浏览器中下载，再将安装包导入 Seal。"
+                : (status?.message ?? "请先在下载中心完成下载，再试一次。")
+            request = nil
+            return
+        case .prepare, .openLiveContainer: break
         }
-
         do {
-            let downloadedURL: URL
-            if resumingVersion == nil, let original = await appsViewModel.localSourceIPA(for: app, version: appVersion),
-               let staged = await viewModel.stageLocalSourcePackage(original, version: appVersion) {
-                downloadedURL = staged
-            } else {
+            if step == .openLiveContainer {
+                try await downloads.openInLiveContainer(item.version, app: item.app, from: item.source)
+            } else if let file = try await downloads.prepareSourceIPAExport(
+                item.version, app: item.app, from: item.source, start: !item.waiting
+            ) {
                 try Task.checkCancellation()
-                downloadedURL = try await viewModel.download(appVersion, app: app, from: source)
+                switch item.destination {
+                case .share:
+                    let prepared = try await SourceIPAShareFile.prepare(file, name: item.app.name)
+                    try Task.checkCancellation()
+                    share = prepared
+                case .liveContainer:
+                    try await LiveContainerIPAExport.open(file)
+                }
+            } else {
+                if request?.id == item.id { request?.waiting = true }
+                return
             }
-            guard !Task.isCancelled else { return }
-            localURL = downloadedURL
-            phase = .ready
         } catch is CancellationError {
-            return
         } catch {
-            errorMessage = error.localizedDescription
-            phase = .failed
+            if !Task.isCancelled { failure = error.localizedDescription }
         }
+        if request?.id == item.id { request = nil }
     }
+}
 
-    private func versionTitle(_ version: AppSourceVersion?) -> String {
-        guard let version else { return "没有可下载版本" }
-        let name = "v\(version.displayVersion ?? "版本未知")"
-        guard let size = version.size else { return name }
-        return "\(name) · \(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))"
+/// The share sheet owns a separate file name. Removing it never removes a download.
+final class SourceIPAShareFile: Identifiable, Sendable {
+    let file: URL
+    private init(file: URL) { self.file = file }
+
+    deinit { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+
+    static func prepare(_ original: URL, name: String) async throws -> SourceIPAShareFile {
+        try await Task.detached(priority: .userInitiated) {
+            let manager = FileManager.default
+            guard original.isFileURL else { throw CocoaError(.fileReadUnsupportedScheme) }
+            let attributes = try original.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard attributes.isRegularFile == true, attributes.isSymbolicLink != true else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            let directory = manager.temporaryDirectory.appendingPathComponent("SealShare-\(UUID())", isDirectory: true)
+            let invalid = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/\\:"))
+            let cleaned = name.components(separatedBy: invalid).joined(separator: "-")
+                .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
+            let stem = String(cleaned.unicodeScalars.prefix(50))
+            let file = directory.appendingPathComponent(stem.isEmpty ? "应用" : stem).appendingPathExtension("ipa")
+            try manager.createDirectory(at: directory, withIntermediateDirectories: false)
+            do {
+                try manager.copyItem(at: original, to: file)
+                return SourceIPAShareFile(file: file)
+            } catch {
+                try? manager.removeItem(at: directory)
+                throw error
+            }
+        }.value
     }
 }
 
@@ -4153,27 +4195,13 @@ final class SourcePluginShare: Identifiable, Sendable {
 extension View {
     func sourcePluginShare(_ item: Binding<SourcePluginShare?>) -> some View {
         sheet(item: item) { share in
-            SourcePackageShareSheet(activityItems: share.files) { _, _ in }
+            ShareSheet(activityItems: share.files)
         }
     }
-}
-
-private struct SourcePackageShareSheet: UIViewControllerRepresentable {
-    let activityItems: [Any]
-    let onComplete: (UIActivity.ActivityType?, Bool) -> Void
-
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        let controller = UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
-        controller.completionWithItemsHandler = { activityType, completed, _, _ in
-            onComplete(activityType, completed)
-        }
-        return controller
-    }
-
-    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
 
 private struct SourceSummaryCard: View {
+    let compact: Bool
     let title: String
     let isOfficial: Bool
     let sourceIconURL: URL?
@@ -4210,27 +4238,29 @@ private struct SourceSummaryCard: View {
     var body: some View {
         backdrop(
             VStack(spacing: 12) {
-                if typeSize.isAccessibilitySize {
-                    VStack(alignment: .leading, spacing: 9) {
-                        identity
-                        amount
+                if !compact || typeSize.isAccessibilitySize {
+                    if typeSize.isAccessibilitySize {
+                        VStack(alignment: .leading, spacing: 9) {
+                            identity
+                            amount
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        HStack(spacing: 12) {
+                            identity
+                            Spacer(minLength: 2)
+                            amount
+                        }
                     }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                } else {
-                    HStack(spacing: 12) {
-                        identity
-                        Spacer(minLength: 2)
-                        amount
-                    }
-                }
 
-                Rectangle()
-                    .fill(Color.sealHairline)
-                    .frame(height: 0.5)
-                    .accessibilityHidden(true)
+                    Rectangle()
+                        .fill(Color.sealHairline)
+                        .frame(height: 0.5)
+                        .accessibilityHidden(true)
+                }
                 status
             }
-            .padding(16)
+            .padding(compact ? 12 : 16)
         )
         .task(id: sourceIconURL) {
             sourceImage = nil
@@ -4288,14 +4318,14 @@ private struct SourceSummaryCard: View {
                 item("最近同步", value: syncTime)
                 if let membership {
                     Spacer(minLength: 4)
-                    item("会员到期", value: membership)
+                    item(membership == "未解锁" ? "会员状态" : "会员到期", value: membership)
                 } else {
                     Spacer(minLength: 0)
                 }
             }
             VStack(alignment: .leading, spacing: 6) {
                 item("最近同步", value: syncTime, wraps: true)
-                if let membership { item("会员到期", value: membership, wraps: true) }
+                if let membership { item(membership == "未解锁" ? "会员状态" : "会员到期", value: membership, wraps: true) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -4340,7 +4370,7 @@ struct SourceNoticeCard: View {
     var maintenanceRecovery: Date? = nil
     var loadDeviceIdentifier: (() async -> String?)? = nil
     @State private var pairedDeviceIdentifier: String?
-    @State private var announcementExpanded = true
+    @Binding var announcementExpanded: Bool
     @State private var maintenanceExpanded = true
 
     private var isExpanded: Bool {
@@ -4390,7 +4420,8 @@ struct SourceNoticeCard: View {
                 SourceAnnouncementTextView(text: display)
             }
         }
-        .padding(14)
+        .padding(.horizontal, 14)
+        .padding(.vertical, isExpanded ? 14 : 6)
         .frame(maxWidth: .infinity, alignment: .leading)
         .sealListCard(cornerRadius: 16)
         .animation(reduceMotion ? nil : .smooth(duration: 0.35), value: isExpanded)

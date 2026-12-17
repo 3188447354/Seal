@@ -1,4 +1,5 @@
 import Foundation
+import LocalAuthentication
 import Security
 
 /// 本 App 全部钥匙串条目所在的 service。迁移要按 service 逐个改可访问性。
@@ -13,6 +14,216 @@ enum SealKeychainServices {
     static var all: [String] { [accountVault, anisetteProvisioning, remoteAnisetteProvisioning] }
 }
 
+/// 通用密码只批量取属性和引用。读取数据时必须限定为单项，避免同名跨组条目串读。
+struct KeychainPasswordItems {
+    typealias Query = [String: Any]
+    var copyMatching: (Query) throws -> Any = { query in
+        var result: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &result)
+        guard status == errSecSuccess else { throw KeychainError(status: status) }
+        guard let result else { throw KeychainError(status: errSecDecode) }
+        return result
+    }
+    var add: (Query) -> OSStatus = { SecItemAdd($0 as CFDictionary, nil) }
+
+    /// Security 也会为普通条目返回 SecAccessControl。保留完整对象，不能只复制可访问等级。
+    private struct Protection {
+        let accessible: String?
+        let control: CFTypeRef?
+
+        init(_ attributes: Query) throws {
+            let level = attributes[kSecAttrAccessible as String]
+            accessible = level as? String
+            if level != nil && accessible?.isEmpty != false {
+                throw SelfAccessMismatch.keychain(.protectedItem)
+            }
+            if let value = attributes[kSecAttrAccessControl as String] {
+                let object = value as CFTypeRef
+                guard CFGetTypeID(object) == SecAccessControlGetTypeID() else {
+                    throw SelfAccessMismatch.keychain(.protectedItem)
+                }
+                control = object
+            } else {
+                guard accessible != nil else { throw SelfAccessMismatch.keychain(.missingProtection) }
+                control = nil
+            }
+        }
+
+        func apply(to insert: inout Query) {
+            if let control {
+                insert[kSecAttrAccessControl as String] = control
+            } else {
+                insert[kSecAttrAccessible as String] = accessible
+            }
+        }
+
+        func matches(_ attributes: Query) -> Bool {
+            guard let other = try? Protection(attributes) else { return false }
+            switch (control, other.control) {
+            case let (lhs?, rhs?):
+                // 对象已包含保护等级，系统可以省略单独的 accessible 字段。
+                if let accessible, let level = other.accessible, accessible != level { return false }
+                return CFEqual(lhs, rhs)
+            case (nil, nil): return accessible == other.accessible
+            default: return false
+            }
+        }
+    }
+
+    func metadata(matching request: Query) throws -> [Query] {
+        var query = request
+        query[kSecReturnAttributes as String] = true
+        query[kSecReturnPersistentRef as String] = true
+        do {
+            let result = try copyMatching(query)
+            if let rows = result as? [Query] { return rows }
+            if let row = result as? Query { return [row] }
+            throw KeychainError(status: errSecDecode)
+        } catch let error as KeychainError where error.status == errSecItemNotFound {
+            return []
+        }
+    }
+
+    /// 不对已消失的条目执行跨组回退。再次核对身份和保护条件，防止两次读取间条目变化。
+    func read(_ row: Query) throws -> Data {
+        guard let protection = try? Protection(row) else { throw KeychainError(status: errSecDecode) }
+        return try read(row, protection: protection, context: nil)
+    }
+
+    private func read(_ row: Query, protection: Protection, context: LAContext?) throws -> Data {
+        guard let reference = row[kSecValuePersistentRef as String] as? Data, !reference.isEmpty else {
+            throw KeychainError(status: errSecDecode)
+        }
+        var query: Query = [
+            kSecValuePersistentRef as String: reference,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+            kSecReturnAttributes as String: true,
+            kSecReturnData as String: true
+        ]
+        if let context { query[kSecUseAuthenticationContext as String] = context }
+        guard let item = try copyMatching(query) as? Query,
+              let bytes = item[kSecValueData as String] as? Data else { throw KeychainError(status: errSecDecode) }
+        for key in [kSecAttrService, kSecAttrAccount, kSecAttrAccessGroup] {
+            guard let expected = row[key as String] as? String, item[key as String] as? String == expected else {
+                throw KeychainError(status: errSecDecode)
+            }
+        }
+        guard protection.matches(item) else {
+            if context != nil { throw SelfAccessMismatch.keychain(.sourceProtectionChanged) }
+            throw KeychainError(status: errSecDecode)
+        }
+        return bytes
+    }
+
+    /// 仅补齐同一个应用从电脑签名模板切换到固定组时缺少的条目，不更新或删除已有数据。
+    func preserve(
+        service: String, template: String, target: SignedAppAccessIdentity,
+        opaqueConflict: SelfAccessMismatch.KeychainStep = .conflict
+    ) throws {
+        // 后台续签和撤销预检都不能弹出认证框，也不能静默跳过受保护条目。
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        let base: Query = [
+            kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+            kSecUseAuthenticationContext as String: context,
+            kSecAttrSynchronizable as String: false
+        ]
+        var request = base
+        request[kSecMatchLimit as String] = kSecMatchLimitAll
+        let rows = try checked(.inventory) { try metadata(matching: request) }
+        for row in rows {
+            guard row[kSecAttrService as String] as? String == service,
+                  let group = row[kSecAttrAccessGroup as String] as? String else {
+                throw SelfAccessMismatch.keychain(.unexpectedGroup)
+            }
+            if target.orderedGroups.contains(group) { continue }
+            guard group == template else { throw SelfAccessMismatch.keychain(.unexpectedGroup) }
+            guard let account = row[kSecAttrAccount as String] as? String, !account.isEmpty else {
+                throw SelfAccessMismatch.keychain(.missingAccount)
+            }
+            let protection = try Protection(row)
+            let bytes = try checked(.read) { try read(row, protection: protection, context: context) }
+            var destination = base
+            destination[kSecAttrAccount as String] = account
+            destination[kSecAttrAccessGroup as String] = target.applicationIdentifier
+            var insert = destination
+            protection.apply(to: &insert)
+            insert[kSecValueData as String] = bytes
+            let status = add(insert)
+            guard status == errSecSuccess || status == errSecDuplicateItem else {
+                throw SelfAccessMismatch.keychain(.add, status)
+            }
+            destination[kSecMatchLimit as String] = kSecMatchLimitOne
+            destination[kSecReturnAttributes as String] = true
+            destination[kSecReturnData as String] = true
+            let result = try checked(.verify) { try copyMatching(destination) }
+            guard let item = result as? Query,
+                  item[kSecAttrService as String] as? String == service,
+                  item[kSecAttrAccount as String] as? String == account,
+                  item[kSecAttrAccessGroup as String] as? String == target.applicationIdentifier,
+                  let copy = item[kSecValueData as String] as? Data else {
+                throw SelfAccessMismatch.keychain(.verify)
+            }
+            guard protection.matches(item) else { throw SelfAccessMismatch.keychain(.destinationProtectionChanged) }
+            if copy == bytes { continue }
+            guard status == errSecDuplicateItem else { throw SelfAccessMismatch.keychain(.verify) }
+            // 仅既有副本可能已经回填，新增条目必须逐字节回读一致。
+            try verifyExistingCopy(bytes, copy, service: service, account: account, opaqueConflict: opaqueConflict)
+        }
+    }
+
+    private func verifyExistingCopy(
+        _ source: Data, _ copy: Data, service: String, account: String,
+        opaqueConflict: SelfAccessMismatch.KeychainStep
+    ) throws {
+        // Codable 会忽略未知字段。遇到不能核对的新版材料时，不推断两项等价。
+        func decode<T: Decodable>(_ type: T.Type, _ data: Data, known: (String) -> Bool) -> T? {
+            guard let fields = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  fields.keys.allSatisfy(known) else { return nil }
+            return try? JSONDecoder().decode(type, from: data)
+        }
+        if service == SealKeychainServices.accountVault {
+            func known(_ key: String) -> Bool { AccountSecret.CodingKeys(stringValue: key) != nil }
+            guard let original = decode(AccountSecret.self, source, known: known),
+                  let current = decode(AccountSecret.self, copy, known: known) else {
+                throw SelfAccessMismatch.keychain(.accountFormat)
+            }
+            if original == current { return }
+            let login = LoginIDNormalizer.vaultKey(forLoginID: current.loginID)
+            guard !login.isEmpty, login == LoginIDNormalizer.vaultKey(forLoginID: original.loginID),
+                  original.accountIdentifier == current.accountIdentifier,
+                  original.dsid == current.dsid,
+                  [current.accountIdentifier, current.dsid].allSatisfy({
+                      !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                  }) else { throw SelfAccessMismatch.keychain(.accountIdentity) }
+            // 重新登录只会更新固定组。旧模板中的 token 会过时，不能把它写回去。
+            guard original.password == current.password || (original.password == nil && current.password?.isEmpty == false),
+                  !current.authToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw SelfAccessMismatch.keychain(.accountSession)
+            }
+            guard current.preservesSigningMaterial(from: original) else {
+                throw SelfAccessMismatch.keychain(.certificateHistory)
+            }
+            return
+        }
+        if service == SealKeychainServices.anisetteProvisioning || service == SealKeychainServices.remoteAnisetteProvisioning {
+            guard account == "provisioning" else { throw SelfAccessMismatch.keychain(.provisioningState) }
+            func known(_ key: String) -> Bool { ["identifier", "adiPB", "clientInfo"].contains(key) }
+            guard let original = decode(AnisetteProvisioningState.self, source, known: known),
+                  let current = decode(AnisetteProvisioningState.self, copy, known: known),
+                  original == current else { throw SelfAccessMismatch.keychain(.provisioningState) }
+            return
+        }
+        throw SelfAccessMismatch.keychain(opaqueConflict)
+    }
+
+    private func checked<T>(_ step: SelfAccessMismatch.KeychainStep, _ operation: () throws -> T) throws -> T {
+        do { return try operation() }
+        catch let mismatch as SelfAccessMismatch { throw mismatch }
+        catch { throw SelfAccessMismatch.keychain(step, (error as? KeychainError)?.status) }
+    }
+}
+
 /// 钥匙串默认组必须来自运行中二进制实际签入的访问组。
 /// Apple 规则：首个 `keychain-access-groups` 是默认组；未显式签入时才使用 App ID。
 /// `application-identifier` 不一定等于首个显式钥匙串组。
@@ -25,8 +236,31 @@ enum SealKeychainAccessGroup {
 
     static let accessGroup: String? = {
         guard let signedIdentity else { return nil }
-        return signedIdentity.keychainAccessGroups?.first ?? signedIdentity.applicationIdentifier
+        return (signedIdentity.desktopTemplateReplacement ?? signedIdentity).orderedGroups.first
     }()
+
+    /// 仅当前进程自己的确切模板可迁移。仅追加同一应用的条目，重复项必须核对内容。
+    /// 查询、写入或回读失败一律停止覆盖，不删除任何旧条目。
+    static func verifiedAccess(_ source: SignedAppAccessIdentity) throws -> SignedAppAccessIdentity {
+        guard let target = source.desktopTemplateReplacement else { return source }
+        guard source == signedIdentity, let template = source.orderedGroups.first,
+              accessGroup == target.applicationIdentifier else { throw SelfAccessMismatch.running }
+        let items = KeychainPasswordItems()
+        for service in SealKeychainServices.all {
+            try items.preserve(service: service, template: template, target: target)
+        }
+        // 这些条目仍只接受逐字节相同的副本，诊断只保留类别。
+        let opaque: [(String, SelfAccessMismatch.KeychainStep)] = [
+            (CredentialVaultKeyStore.service, .vaultKey),
+            (ImportedSigningCertificate.keychainService, .importedCertificate),
+            ("com.mjorb.seal.installed-certificate-recovery", .recoveryMaterial),
+            ("com.mjorb.seal.github-source", .sourceCredential)
+        ]
+        for (service, category) in opaque {
+            try items.preserve(service: service, template: template, target: target, opaqueConflict: category)
+        }
+        return target
+    }
 
     static func scoped(_ query: [String: Any]) -> [String: Any] {
         guard let accessGroup else { return query }

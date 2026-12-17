@@ -282,3 +282,83 @@ struct MachOEncryptionHeaderTests {
         #expect(IPAParserService.isEncryptedMachOHeader(fat) == false)
     }
 }
+
+struct IPAImportLayoutTests {
+    private func makeArchive(_ paths: [String]) throws -> Archive {
+        let archive = try Archive(data: Data(), accessMode: .create)
+        let info = try PropertyListSerialization.data(
+            fromPropertyList: ["CFBundleExecutable": "Demo", "CFBundleIdentifier": "org.example.demo", "CFBundleName": "Example"],
+            format: .binary, options: 0
+        )
+        for path in paths {
+            let data = path.lowercased().hasSuffix("/info.plist") ? info : Data(repeating: 0, count: 32)
+            try archive.addEntry(with: path, type: .file, uncompressedSize: Int64(data.count)) { offset, count in
+                data.subdata(in: Int(offset)..<(Int(offset) + count))
+            }
+        }
+        return archive
+    }
+
+    @Test(arguments: ["Payload/Demo.app/Info.plist", "payload/Demo.APP/info.PLIST",
+                      "导出/Payload/Demo.app/Info.plist", "Folder/PAYLOAD/Demo.ApP/INFO.PLIST"])
+    func downloadAndSigningReadTheSameLogicalPaths(manifest: String) throws {
+        let root = manifest.split(separator: "/").dropLast().joined(separator: "/")
+        let archive = try makeArchive([manifest, root + "/Demo", root + "/PlugIns/Share.appex/Info.plist",
+                                       root + "/Assets/Image.PNG", root + "/Examples/demo.ipa",
+                                       "__MACOSX/Payload/Ghost.app/Info.plist"])
+        #expect(try IPAArchivePathPolicy.canImportDownloadedIPA(in: archive))
+        let encoding = IPAArchivePathPolicy.selectEncoding(
+            utf8Archive: archive, defaultArchive: archive, maximumMetadataSize: ArchiveLimits().maximumMetadataSize
+        )
+        let paths = archive.map { encoding.path(for: $0) }
+        #expect(paths.filter(IPAArchivePathPolicy.isMainInfoPlist) == ["Payload/Demo.app/Info.plist"])
+        #expect(paths.contains("Payload/Demo.app/Demo"))
+        #expect(paths.contains("Payload/Demo.app/PlugIns/Share.appex/Info.plist"))
+        #expect(paths.contains("Payload/Demo.app/Assets/Image.PNG"))
+        #expect(archive.first(where: { $0.path == manifest }) != nil)
+    }
+
+    @Test(arguments: ["Payload/Other.app/Info.plist", "Copy/Payload/Demo.app/Info.plist",
+                      "../outside", "Payload/Demo.app/Demo", "Folder/payload/Demo.app/Demo"])
+    func rejectsAmbiguityAndUnsafePaths(other: String) throws {
+        let archive = try makeArchive(["Folder/payload/Demo.APP/Info.plist", "Folder/payload/Demo.APP/Demo", other])
+        #expect(try !IPAArchivePathPolicy.canImportDownloadedIPA(in: archive))
+    }
+
+    @Test func parsesWrappedMixedCaseIPAWithoutRewritingSource() throws {
+        let root = "Export/pAyLoAd/Demo.APP/"
+        let archive = try makeArchive([root + "info.plist", root + "Demo", root + "PlugIns/Share.appex/Info.plist"])
+        let url = URL.temporaryDirectory.appending(path: UUID().uuidString + ".ipa")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let bytes = try #require(archive.data)
+        try bytes.write(to: url)
+        let parsed = try IPAParserService().parse(url: url)
+        #expect(parsed.bundleIdentifier == "org.example.demo")
+        #expect(parsed.extensions.count == 1)
+        #expect(try Data(contentsOf: url) == bytes)
+    }
+
+    @Test func rejectsMixedStandardAndWrappedManifestsDuringLocalImport() throws {
+        let archive = try makeArchive(["Payload/Demo.app/Info.plist", "Payload/Demo.app/Demo",
+                                       "Export/Payload/Demo.app/info.plist", "Export/Payload/Demo.app/Demo"])
+        let url = URL.temporaryDirectory.appending(path: UUID().uuidString + ".ipa")
+        defer { try? FileManager.default.removeItem(at: url) }
+        let bytes = try #require(archive.data)
+        try bytes.write(to: url)
+        do {
+            _ = try IPAParserService().parse(url: url)
+            Issue.record("Mixed main app roots must not be merged")
+        } catch let failure as ImportFailure {
+            #expect(failure.code == "SEAL-IPA-103")
+        }
+    }
+
+    @Test func doesNotGuessExecutableOrSearchArbitrarySubfolders() throws {
+        let missing = try makeArchive(["folder/Payload/Demo.app/info.plist", "folder/Payload/Demo.app/demo"])
+        #expect(try !IPAArchivePathPolicy.canImportDownloadedIPA(in: missing))
+        let deep = try makeArchive(["a/b/Payload/Demo.app/Info.plist", "a/b/Payload/Demo.app/Demo"])
+        #expect(try !IPAArchivePathPolicy.canImportDownloadedIPA(in: deep))
+        let wrapper = try makeArchive(["__MACOSX/._copy.ipa", "download.ipa"])
+        #expect(try IPAArchivePathPolicy.canImportDownloadedIPA(in: wrapper))
+    }
+}
