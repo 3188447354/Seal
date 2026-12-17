@@ -5778,7 +5778,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 1181,
+          "line": 1202,
           "path": "Seal/Infrastructure/Signing/SigningWorkspace.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -5800,7 +5800,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 1217,
+          "line": 1238,
           "path": "Seal/Infrastructure/Signing/SigningWorkspace.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -5821,7 +5821,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 1227,
+          "line": 1248,
           "path": "Seal/Infrastructure/Signing/SigningWorkspace.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -5842,7 +5842,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 1238,
+          "line": 1259,
           "path": "Seal/Infrastructure/Signing/SigningWorkspace.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -9841,7 +9841,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 132,
+          "line": 133,
           "path": "Seal/Core/Import/IPAParserService.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -9862,7 +9862,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 123,
+          "line": 124,
           "path": "Seal/Core/Import/IPAParserService.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -9904,7 +9904,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 172,
+          "line": 173,
           "path": "Seal/Core/Import/IPAParserService.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -9925,7 +9925,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 221,
+          "line": 222,
           "path": "Seal/Core/Import/IPAParserService.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -9934,7 +9934,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 517,
+          "line": 518,
           "path": "Seal/Core/Import/IPAParserService.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -9943,7 +9943,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 525,
+          "line": 526,
           "path": "Seal/Core/Import/IPAParserService.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -9952,7 +9952,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 550,
+          "line": 551,
           "path": "Seal/Core/Import/IPAParserService.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -9961,7 +9961,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 559,
+          "line": 560,
           "path": "Seal/Core/Import/IPAParserService.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -9982,7 +9982,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 378,
+          "line": 379,
           "path": "Seal/Core/Import/IPAParserService.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -10003,7 +10003,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 140,
+          "line": 141,
           "path": "Seal/Core/Import/IPAParserService.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -10024,7 +10024,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 102,
+          "line": 103,
           "path": "Seal/Core/Import/IPAParserService.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -10045,7 +10045,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 653,
+          "line": 655,
           "path": "Seal/Core/Import/IPAParserService.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -13698,7 +13698,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3993,
+          "line": 4014,
           "path": "Seal/Infrastructure/Signing/SigningWorkspace.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -13741,7 +13741,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 2811,
+          "line": 2832,
           "path": "Seal/Infrastructure/Signing/SigningWorkspace.swift",
           "role": "structured_failure_emission",
           "semanticFields": [
@@ -13762,7 +13762,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 2904,
+          "line": 2925,
           "path": "Seal/Infrastructure/Signing/SigningWorkspace.swift",
           "role": "structured_failure_emission",
           "semanticFields": [
@@ -17174,7 +17174,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 1400,
+          "line": 1421,
           "path": "Seal/Infrastructure/Signing/SigningWorkspace.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -17183,7 +17183,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 1409,
+          "line": 1430,
           "path": "Seal/Infrastructure/Signing/SigningWorkspace.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -17192,7 +17192,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 1475,
+          "line": 1496,
           "path": "Seal/Infrastructure/Signing/SigningWorkspace.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -17213,7 +17213,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 2438,
+          "line": 2459,
           "path": "Seal/Infrastructure/Signing/SigningWorkspace.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -17234,7 +17234,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 952,
+          "line": 973,
           "path": "Seal/Infrastructure/Signing/SigningWorkspace.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -17264,7 +17264,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 527,
+          "line": 526,
           "path": "Seal/Infrastructure/Signing/SigningWorkspace.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -17273,7 +17273,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 536,
+          "line": 556,
           "path": "Seal/Infrastructure/Signing/SigningWorkspace.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -17282,7 +17282,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 580,
+          "line": 600,
           "path": "Seal/Infrastructure/Signing/SigningWorkspace.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -17291,7 +17291,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 588,
+          "line": 608,
           "path": "Seal/Infrastructure/Signing/SigningWorkspace.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -17300,7 +17300,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 635,
+          "line": 655,
           "path": "Seal/Infrastructure/Signing/SigningWorkspace.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -17309,7 +17309,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 945,
+          "line": 966,
           "path": "Seal/Infrastructure/Signing/SigningWorkspace.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -17438,7 +17438,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 1093,
+          "line": 1114,
           "path": "Seal/Infrastructure/Signing/SigningWorkspace.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -17459,7 +17459,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 1114,
+          "line": 1135,
           "path": "Seal/Infrastructure/Signing/SigningWorkspace.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -17480,7 +17480,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 1255,
+          "line": 1276,
           "path": "Seal/Infrastructure/Signing/SigningWorkspace.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -17510,7 +17510,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 986,
+          "line": 1007,
           "path": "Seal/Infrastructure/Signing/SigningWorkspace.swift",
           "role": "comment_reference",
           "semanticFields": [],
@@ -17532,7 +17532,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 986,
+          "line": 1007,
           "path": "Seal/Infrastructure/Signing/SigningWorkspace.swift",
           "role": "comment_reference",
           "semanticFields": [],
@@ -17541,7 +17541,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 1047,
+          "line": 1068,
           "path": "Seal/Infrastructure/Signing/SigningWorkspace.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -17558,12 +17558,12 @@
     "SEAL-SIGN-407": {
       "auditStatus": "unreviewed",
       "identifierKinds": {
-        "standard_error_code": 2
+        "standard_error_code": 3
       },
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 559,
+          "line": 543,
           "path": "Seal/Infrastructure/Signing/SigningWorkspace.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -17572,7 +17572,16 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 664,
+          "line": 579,
+          "path": "Seal/Infrastructure/Signing/SigningWorkspace.swift",
+          "role": "structured_failure_emission",
+          "semanticFields": [],
+          "semanticValues": {},
+          "source": "code: \"SEAL-SIGN-407\""
+        },
+        {
+          "identifierKind": "standard_error_code",
+          "line": 684,
           "path": "Seal/Infrastructure/Signing/SigningWorkspace.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -17580,9 +17589,9 @@
           "source": "code: \"SEAL-SIGN-407\""
         }
       ],
-      "occurrenceCount": 2,
+      "occurrenceCount": 3,
       "roles": {
-        "structured_failure_emission": 2
+        "structured_failure_emission": 3
       }
     },
     "SEAL-SIGN-408": {
@@ -17593,7 +17602,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 622,
+          "line": 642,
           "path": "Seal/Infrastructure/Signing/SigningWorkspace.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -18763,20 +18772,20 @@
     "identifierKinds": {
       "diagnostic_tag": 80,
       "legacy_error_identifier": 10,
-      "standard_error_code": 1092
+      "standard_error_code": 1093
     },
-    "occurrences": 1182,
+    "occurrences": 1183,
     "roles": {
       "comment_reference": 147,
       "executable_reference": 249,
       "failure_emission_candidate": 279,
       "internal_event_or_log": 270,
-      "structured_failure_emission": 237
+      "structured_failure_emission": 238
     },
     "structuredFailureContracts": {
-      "directOccurrences": 237,
+      "directOccurrences": 238,
       "withExplicitSemantics": 106,
-      "withoutExplicitSemantics": 131
+      "withoutExplicitSemantics": 132
     },
     "uniqueIdentifiers": 546
   }

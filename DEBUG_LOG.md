@@ -1,3 +1,10 @@
+# 2026-12-17｜1.1.15 真机弹窗 SEAL-SIGN-403：Payload/. 点条目误拒（1.1.17）
+
+现象：MJ 截图弹窗「无法签名：IPA 路径超出解压目录：Payload/。(SEAL-SIGN-403)」，三客启动全灭。
+根因：ArchivePathValidator.isSafe 对任何 `.` 组件一律判不安全，normalizedArchiveEntryPath 也不去掉点组件；第三方打包器常见的 `Payload/.`、`./Payload/`、`Payload//X.app/`、尾斜杠目录条目全被误拒，与 1.1.16 修的符号链接是两回事。
+修复：ArchivePathValidator 新增 normalizedArchivePath——拒绝绝对路径/`..`/反斜杠/控制字符/盘符，去掉空组件与 `.` 组件，根点条目（`.`/`./`）归一为空串由调用方跳过（解包时消费 CRC 后跳过）；isSafe 改为「可规范化且非空」，`.` 单独仍不是合法文件名。接入面：SigningWorkspace validate/extract、IPAArchivePathPolicy（isMainInfoPlist/isPackagingMetadata/canImportDownloadedIPA/编码选择）、IPAParserService archivePath、AppSources 插件扫描、DebPluginPackage、BoxContainerStore 备份导入。单测：ArchivePathValidatorTests 覆盖 Payload/.、./Payload/、Payload//Demo.app/、内层 ./ 与越界/绝对/盘符拒绝；SigningWorkspaceTests 新增 unpackGuestWorkspace 点条目解包与越界拒绝集成测。
+验证：本地静态自检+打包前硬检查清单，无编译器、守卫不本地执行，待 CI 与真机验三客启动。
+
 # 2026-12-17｜1.1.15 客启动全灭「无法签名」（1.1.16）
 
 现象：组解析成功，导入 3 客 ok，prepare guest 后 1 秒内 launch failed: 无法签名，三客全灭。

@@ -31,6 +31,52 @@ struct SigningWorkspaceTests {
     }
 
     @Test
+    func unpacksGuestWithDotAndDoubledSeparatorEntries() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let archiveURL = root.appendingPathComponent("Guest.ipa")
+        let archive = try Archive(url: archiveURL, accessMode: .create)
+        for path in ["./", "Payload/.", "./Payload/", "Payload//Demo.app/"] {
+            try archive.addEntry(with: path, type: .directory, uncompressedSize: Int64(0)) { _, _ in Data() }
+        }
+        let plist = try PropertyListSerialization.data(
+            fromPropertyList: ["CFBundleExecutable": "Demo"], format: .binary, options: 0)
+        for (path, data) in [
+            ("./Payload/Demo.app/Info.plist", plist),
+            ("Payload//Demo.app/./Demo", Data([0xCF, 0xFA, 0xED, 0xFE]))
+        ] {
+            try archive.addEntry(with: path, type: .file, uncompressedSize: Int64(data.count)) {
+                position, count in data.subdata(in: Int(position)..<(Int(position) + count))
+            }
+        }
+        let staging = root.appendingPathComponent("Staging", isDirectory: true)
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
+        try SigningWorkspace().unpackGuestWorkspace(from: archiveURL, to: staging)
+        let app = staging.appendingPathComponent("Payload/Demo.app", isDirectory: true)
+        #expect(FileManager.default.fileExists(atPath: app.appendingPathComponent("Info.plist").path))
+        #expect(FileManager.default.fileExists(atPath: app.appendingPathComponent("Demo").path))
+    }
+
+    @Test(arguments: ["../evil", "Payload/../evil", "/Payload/evil"])
+    func unpackGuestRejectsEscapingEntries(path: String) throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let archiveURL = root.appendingPathComponent("Guest.ipa")
+        let archive = try Archive(url: archiveURL, accessMode: .create)
+        let data = Data([1])
+        try archive.addEntry(with: path, type: .file, uncompressedSize: Int64(data.count)) {
+            position, count in data.subdata(in: Int(position)..<(Int(position) + count))
+        }
+        let staging = root.appendingPathComponent("Staging", isDirectory: true)
+        try FileManager.default.createDirectory(at: staging, withIntermediateDirectories: false)
+        #expect(throws: ImportFailure.self) {
+            try SigningWorkspace().unpackGuestWorkspace(from: archiveURL, to: staging)
+        }
+    }
+
+    @Test
     func appendedLoadsFindPluginWithoutInstallNameOrReferenceIPA() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)

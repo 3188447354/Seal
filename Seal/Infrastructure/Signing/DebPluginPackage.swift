@@ -74,10 +74,11 @@ final class DebPluginPackage: Sendable, Identifiable {
             var frameworkBinaries: [String: [String]] = [:]
             var validatedFrameworks = Set<String>()
             try Self.read(isZIP ? source : payload, tar: true, zip: isZIP) { archive, rawPath, regular, size in
-                var path = rawPath
-                while path.hasPrefix("./") { path.removeFirst(2) }
-                if path.isEmpty || path == "." { return }
-                guard ArchivePathValidator.isSafe(path) else { throw Self.invalid }
+                if rawPath.isEmpty { return }
+                guard let path = ArchivePathValidator.normalizedArchivePath(rawPath) else {
+                    throw Self.invalid
+                }
+                if path.isEmpty { return }
                 guard regular else { return }
                 guard size >= 0, size <= Self.byteLimit - expanded else { throw Self.invalid }
                 expanded += size

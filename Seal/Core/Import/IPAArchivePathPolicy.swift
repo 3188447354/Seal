@@ -21,16 +21,20 @@ enum IPAArchivePathEncoding: Equatable, Sendable {
 
 enum IPAArchivePathPolicy {
     static func isPackagingMetadata(_ path: String) -> Bool {
-        path.split(separator: "/").contains {
-            $0 == "__MACOSX" || $0 == ".DS_Store" || $0.hasPrefix("._")
-        }
+        (ArchivePathValidator.normalizedArchivePath(path) ?? path)
+            .split(separator: "/").contains {
+                $0 == "__MACOSX" || $0 == ".DS_Store" || $0.hasPrefix("._")
+            }
     }
 
     static func isMainInfoPlist(_ path: String) -> Bool {
-        let components = path.split(separator: "/")
+        guard let normalized = ArchivePathValidator.normalizedArchivePath(path) else {
+            return false
+        }
+        let components = normalized.split(separator: "/")
         return components.count == 3 && components[0] == "Payload"
             && components[1].lowercased().hasSuffix(".app") && components[2] == "Info.plist"
-            && !isPackagingMetadata(path)
+            && !isPackagingMetadata(normalized)
     }
 
     static func canImportDownloadedIPA(in archive: Archive) throws -> Bool {
@@ -38,9 +42,10 @@ enum IPAArchivePathPolicy {
         var nestedCount = 0
         for (index, entry) in archive.enumerated() {
             if index.isMultiple(of: 256) { try Task.checkCancellation() }
-            let path = entry.path
-            guard ArchivePathValidator.isSafe(path) else { return false }
-            if path.hasPrefix("Payload/") { hasPayload = true }
+            guard let path = ArchivePathValidator.normalizedArchivePath(entry.path) else {
+                return false
+            }
+            if path == "Payload" || path.hasPrefix("Payload/") { hasPayload = true }
             if entry.type == .file, !isPackagingMetadata(path), path.lowercased().hasSuffix(".ipa") {
                 nestedCount += 1
             }
@@ -85,7 +90,8 @@ enum IPAArchivePathPolicy {
         maximumMetadataSize: UInt64
     ) -> Bool {
         func path(for entry: Entry) -> String {
-            pathEncoding.map { entry.path(using: $0) } ?? entry.path
+            let raw = pathEncoding.map { entry.path(using: $0) } ?? entry.path
+            return ArchivePathValidator.normalizedArchivePath(raw) ?? raw
         }
         var infoEntry: Entry?
         var infoCount = 0

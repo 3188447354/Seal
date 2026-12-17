@@ -519,13 +519,33 @@ struct SigningWorkspace: Sendable {
             try Task.checkCancellation()
             if extractionProgress?.isCancelled == true { throw CancellationError() }
             let rawPath = pathEncoding.path(for: entry)
-            let path = normalizedArchiveEntryPath(rawPath)
-            guard ArchivePathValidator.isSafe(rawPath),
+            guard let path = ArchivePathValidator.normalizedArchivePath(rawPath),
                   entry.type != .symlink || allowSafeSymlinks else {
                 throw Self.signingFailure(
                     reason: "IPA 包含不安全路径：\(rawPath)。",
                     code: "SEAL-SIGN-403"
                 )
+            }
+            // A root dot entry (`.` / `./`) names the destination
+            // directory itself; consume it for CRC and skip writing.
+            if path.isEmpty {
+                do {
+                    let checksum = try archive.extract(entry, consumer: { _ in })
+                    guard checksum == entry.checksum else {
+                        throw ZIPFoundation.Archive.ArchiveError.invalidCRC32
+                    }
+                } catch let archiveError as ZIPFoundation.Archive.ArchiveError {
+                    if case .invalidCRC32 = archiveError {
+                        throw ImportFailure(
+                            title: "IPA 校验失败",
+                            reason: "IPA 内部数据校验未通过，文件可能不完整或已损坏。Seal 尚未生成签名包。",
+                            recovery: "从原来源重新完整获取 IPA 后再导入；签名前确保剩余空间满足提示。",
+                            code: "SEAL-SIGN-407"
+                        )
+                    }
+                    throw archiveError
+                }
+                continue
             }
             // Finder 的资源分叉和目录缓存不属于应用内容，签名前即可丢弃。
             guard !IPAArchivePathPolicy.isPackagingMetadata(path) else { continue }
@@ -671,7 +691,8 @@ struct SigningWorkspace: Sendable {
     }
 
     private func normalizedArchiveEntryPath(_ path: String) -> String {
-        path.split(separator: "/", omittingEmptySubsequences: true).joined(separator: "/")
+        ArchivePathValidator.normalizedArchivePath(path)
+            ?? path.split(separator: "/", omittingEmptySubsequences: true).joined(separator: "/")
     }
 
     /// 打包：逐条目选择压缩方法，并用单遍归档写入（2026-10-26）。
@@ -938,7 +959,7 @@ struct SigningWorkspace: Sendable {
         var expandedSize: UInt64 = 0
         for entry in archive {
             let path = pathEncoding.path(for: entry)
-            guard ArchivePathValidator.isSafe(path),
+            guard ArchivePathValidator.normalizedArchivePath(path) != nil,
                   entry.type != .symlink || allowSafeSymlinks else {
                 throw Self.signingFailure(
                     reason: "IPA 包含不安全路径：\(path)。",

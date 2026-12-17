@@ -2471,8 +2471,7 @@ final class AppSourcesViewModel: ObservableObject {
             if acceptsPlugins || expectsPlugin {
                 var hasPlugin = false
                 for entry in archive {
-                    let path = entry.path
-                    guard ArchivePathValidator.isSafe(path) else {
+                    guard let path = ArchivePathValidator.normalizedArchivePath(entry.path) else {
                         throw isDirect ? AppSourceFailure.invalidDirectPackage : AppSourceFailure.invalidPackage
                     }
                     guard entry.type == .file, !IPAArchivePathPolicy.isPackagingMetadata(path) else { continue }

@@ -1,5 +1,5 @@
 // Canonical app version shared by Seal, Live Activity, Xcode Run, and IPA builds.
-MARKETING_VERSION = 1.1.16
+MARKETING_VERSION = 1.1.17
 CURRENT_PROJECT_VERSION = 1
 
 // Box + Liquid Glass test IPA 1.1.14

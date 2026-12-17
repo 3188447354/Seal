@@ -94,7 +94,8 @@ struct IPAParserService: Sendable {
         for (index, entry) in archive.enumerated() {
             if index.isMultiple(of: 256) { try Task.checkCancellation() }
             let path = archivePath(for: entry)
-            guard ArchivePathValidator.isSafe(path) else {
+            // "" is a root dot entry (`.` / `./`): harmless, names no file.
+            guard path.isEmpty || ArchivePathValidator.isSafe(path) else {
                 throw failure(
                     title: "IPA 不安全",
                     reason: "压缩包包含非法路径：\(path)。",
@@ -109,7 +110,7 @@ struct IPAParserService: Sendable {
             if !hasPayload, entry.type == .file, path.lowercased().hasSuffix(".ipa") {
                 hasNestedIPA = true
             }
-            if path.hasPrefix("Payload/") { hasPayload = true }
+            if path == "Payload" || path.hasPrefix("Payload/") { hasPayload = true }
             guard entry.type == .file, IPAArchivePathPolicy.isMainInfoPlist(path) else { continue }
             appInfoCount += 1
             if appInfoCount == 1 { appInfoEntry = entry }
@@ -636,7 +637,8 @@ struct IPAParserService: Sendable {
 
     /// 主程序存在性决定 ZIP 路径编码：兼容 UTF-8 标志缺失的中文包，也兼容按 ZIP 默认编码写入的旧包。
     private func archivePath(for entry: Entry) -> String {
-        pathEncoding.path(for: entry)
+        let raw = pathEncoding.path(for: entry)
+        return ArchivePathValidator.normalizedArchivePath(raw) ?? raw
     }
 
     private func sourceFileSize(at url: URL) throws -> Int64 {

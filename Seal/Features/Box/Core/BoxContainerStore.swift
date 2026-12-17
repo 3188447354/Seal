@@ -664,8 +664,9 @@ struct BoxContainerStore {
         var expanded: UInt64 = 0
         for entry in archive {
             try Task.checkCancellation()
-            let raw = entry.path(using: .utf8)
-            guard ArchivePathValidator.isSafe(raw), entry.type != .symlink else { throw BoxContainerError.invalidBackup }
+            guard let raw = ArchivePathValidator.normalizedArchivePath(entry.path(using: .utf8)),
+                  entry.type != .symlink else { throw BoxContainerError.invalidBackup }
+            if raw.isEmpty { continue }
             if raw == "Manifest.json" {
                 guard manifest == nil, entry.type == .file, entry.uncompressedSize <= 65_536 else { throw BoxContainerError.invalidBackup }
                 manifest = entry
