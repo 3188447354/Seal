@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct SealConnectionHint: View {
+    static let displayDuration: Duration = .seconds(2)
+
     let guidance: String
     var warning: String?
     var entryDeadline: ContinuousClock.Instant?
@@ -76,7 +78,7 @@ struct SealConnectionHint: View {
                 case .entry(let deadline):
                     try await Task.sleep(until: deadline)
                 case .warning:
-                    try await Task.sleep(for: .seconds(5))
+                    try await Task.sleep(for: Self.displayDuration)
                 }
             } catch { return }
             guard !Task.isCancelled else { return }

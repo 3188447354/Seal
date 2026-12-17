@@ -27,18 +27,13 @@ private enum LogResultFilter: String, CaseIterable {
 
 struct LogViewerView: View {
     @ObservedObject var viewModel: SettingsViewModel
-    @State private var entries: [SealLogEntry]
+    @State private var entries: [SealLogEntry] = []
     @State private var isLoading = true
     @State private var exportDocument: LogExportDocument?
     @State private var showClearConfirm = false
     @State private var selectedFailure: LogFailureDetail?
     @State private var exportFailure: ImportFailure?
     @State private var resultFilter: LogResultFilter = .all
-
-    init(viewModel: SettingsViewModel) {
-        self.viewModel = viewModel
-        _entries = State(initialValue: LogViewerPolicy.visibleEntries(viewModel.logs))
-    }
 
     private var filteredEntries: [SealLogEntry] {
         switch resultFilter {
@@ -66,10 +61,10 @@ struct LogViewerView: View {
     var body: some View {
         ScrollView {
             LazyVStack(spacing: 0) {
-                Text("最近 20 条操作结果 · 完整日志可从右上角导出")
+                Text("本版最近 \(LogViewerPolicy.maximumVisibleEntries) 条操作结果 · 可导出完整日志")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
-                    .singleLine()
+                    .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 12)
 
@@ -127,6 +122,7 @@ struct LogViewerView: View {
                 }
             }
             .padding(.horizontal, 18)
+            .sealReadableWidth()
             .padding(.top, 8)
             .padding(.bottom, 20)
         }
@@ -148,11 +144,11 @@ struct LogViewerView: View {
                 }
             }
         }
-        .alert("清空日志？", isPresented: $showClearConfirm) {
+        .alert("清空当前版本的日志？", isPresented: $showClearConfirm) {
             Button("取消", role: .cancel) {}
             Button("清空", role: .destructive) { Task { await clearLogs() } }
         } message: {
-            Text("将删除所有本地日志，此操作不可恢复。")
+            Text("日志清空后无法恢复，版本记录会保留。")
         }
         .alert(item: $exportFailure) { failure in
             Alert(
@@ -271,14 +267,14 @@ private struct LogEntryRow: View {
 
             switch item.outcome {
             case _ where item.isSignedPendingInstallation:
-                Button("已签名·待安装") {
+                Button("待安装") {
                     onSelectFailure("\(item.appName) 安装未完成", item.failureReason ?? entry.message)
                 }
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(Color.sealWarning)
                 .singleLine()
             case .succeeded:
-                Text(item.profileOnly == true ? "描述文件已更新" : item.profileExpirationDate.map {
+                Text(item.profileExpirationDate.map {
                     "有效期至 \(RenewalRoundSummary.formatExpirationDate($0))"
                 } ?? "成功")
                 .font(.system(size: 12))
@@ -350,13 +346,16 @@ private struct LogEntryRow: View {
     }
 
     private func headingDate(_ summary: RenewalRoundSummary) -> String {
-        SealSettingsDateFormatter.string(from: entry.timestamp)
+        if Calendar.current.isDateInToday(entry.timestamp) {
+            return "今天 " + entry.timestamp.formatted(date: .omitted, time: .standard)
+        }
+        return SealSettingsDateFormatter.string(from: entry.timestamp)
     }
 
     private func headingTitle(_ summary: RenewalRoundSummary) -> String {
         let title = summary.operationTitle
         if summary.operation == .batchRenewal {
-            return "\(title) · \(summary.items.count)个App"
+            return "\(title) · \(summary.items.count) 个应用"
         }
         return title
     }
@@ -379,9 +378,6 @@ private struct LogEntryRow: View {
         }
         if summary.needsActionCount > 0 {
             return summary.succeededCount > 0 ? "部分未执行" : "未执行"
-        }
-        if summary.items.isEmpty == false, summary.items.allSatisfy({ $0.profileOnly == true }) {
-            return "描述文件已更新"
         }
         return "成功"
     }
@@ -443,6 +439,7 @@ private struct LogFailureReasonSheet: View {
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(20)
+                    .sealReadableWidth()
             }
             .background(Color(.systemBackground))
             .navigationTitle(detail.title)
@@ -464,14 +461,4 @@ private struct LogFailureReasonSheet: View {
         }
         .sealFixedDrawerHeight(.standard)
     }
-}
-
-struct ShareSheet: UIViewControllerRepresentable {
-    let activityItems: [Any]
-
-    func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: activityItems, applicationActivities: nil)
-    }
-
-    func updateUIViewController(_ uiViewController: UIActivityViewController, context: Context) {}
 }

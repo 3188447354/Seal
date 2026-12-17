@@ -6,8 +6,8 @@ enum AgreementMetadata {
     static let effectiveDate = "2026.11.26"
     /// 隐私政策
     enum Privacy {
-        static let displayVersion = 3
-        static let effectiveDate = AgreementMetadata.effectiveDate
+        static let displayVersion = 4
+        static let effectiveDate = "2026.12.15"
         static let title = "隐私政策"
     }
 

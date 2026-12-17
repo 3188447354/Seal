@@ -36,6 +36,16 @@ enum AgreementOnboardingLayout {
     static let brandTaglinePointSize: CGFloat = 20
     static let brandTagline = "为你的应用保持可用"
     static let consentTitle = "欢迎使用"
+
+    static func drawerHeight(maximum: CGFloat) -> CGFloat {
+        min(maximum, max(300, maximum * initialDrawerFraction))
+    }
+
+    /// 图标和光晕共用窗口中心线，光晕半径不参与布局。
+    static func brandCenter(in size: CGSize) -> CGPoint {
+        let visibleHeight = size.height - drawerHeight(maximum: size.height)
+        return CGPoint(x: size.width / 2, y: min(size.height / 2, max(116, visibleHeight / 2)))
+    }
 }
 
 /// 首次启动（或协议更新后）的协议同意页。
@@ -48,9 +58,7 @@ struct AgreementOnboardingView: View {
     var onAgreed: () -> Void
     var onDeclined: () -> Void
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
-    @State private var appeared = false
     @State private var showDeclineHint = false
     @State private var didConfirmAgreement = false
     @State private var presentationState = AgreementOnboardingPresentationState(
@@ -60,17 +68,18 @@ struct AgreementOnboardingView: View {
 
     var body: some View {
         GeometryReader { geo in
-            ZStack(alignment: .top) {
-                background(size: geo.size)
-
-                // 品牌区相对较短的抽屉下移，避免顶部与底部各自独立而显得割裂。
-                VStack(spacing: 0) {
-                    Spacer().frame(height: min(240, geo.size.height * 0.25))
-                    brandSection
-                    Spacer()
+            let center = AgreementOnboardingLayout.brandCenter(in: geo.size)
+            brandSection
+                .fixedSize(horizontal: false, vertical: true)
+                .background {
+                    brandGlow(width: geo.size.width)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-            }
+                .position(center)
+                .frame(width: geo.size.width, height: geo.size.height)
+                .background(colorScheme == .dark ? Color.sealBackground : Color.white)
+                .clipped()
         }
         .ignoresSafeArea()
         .sheet(isPresented: $presentationState.isConsentSheetPresented, onDismiss: {
@@ -110,15 +119,6 @@ struct AgreementOnboardingView: View {
                 )
             }
         }
-        .onAppear {
-            guard !reduceMotion else {
-                appeared = true
-                return
-            }
-            withAnimation(.spring(response: 0.7, dampingFraction: 0.82)) {
-                appeared = true
-            }
-        }
         .alert("需要您的同意", isPresented: $showDeclineHint) {
             Button("好的", role: .cancel) {}
         } message: {
@@ -132,32 +132,13 @@ struct AgreementOnboardingView: View {
         }
     }
 
-    private func background(size: CGSize) -> some View {
-        let firstGlow = min(370, size.width * 0.96)
-        let secondGlow = min(290, size.width * 0.76)
-        let thirdGlow = min(260, size.width * 0.68)
-        let dark = colorScheme == .dark
-        return ZStack {
-            if dark { Color.sealBackground } else { Color.white }
-
-            Circle()
-                .fill(Color(red: 0.57, green: 0.83, blue: 1.0).opacity(dark ? 0.10 : 0.18))
-                .frame(width: firstGlow, height: firstGlow)
-                .blur(radius: 70)
-                .offset(y: -125)
-
-            Circle()
-                .fill(dark ? Color.blue.opacity(0.12) : Color(red: 0.82, green: 0.94, blue: 1.0).opacity(0.35))
-                .frame(width: secondGlow, height: secondGlow)
-                .blur(radius: 60)
-                .offset(x: size.width * 0.29, y: 170)
-
-            Circle()
-                .fill(dark ? Color.clear : Color.white.opacity(0.95))
-                .frame(width: thirdGlow, height: thirdGlow)
-                .blur(radius: 65)
-                .offset(x: -size.width * 0.34, y: 260)
-        }
+    private func brandGlow(width: CGFloat) -> some View {
+        let radius = min(255, width * 0.48 + 70)
+        let tint = Color(red: 0.57, green: 0.83, blue: 1.0)
+            .opacity(colorScheme == .dark ? 0.10 : 0.18)
+        return RadialGradient(colors: [tint, tint.opacity(0.78), .clear], center: .center,
+                              startRadius: 0, endRadius: radius)
+            .frame(width: radius * 2, height: radius * 2)
     }
 
     private var brandSection: some View {
@@ -184,8 +165,6 @@ struct AgreementOnboardingView: View {
                 .foregroundStyle(colorScheme == .dark ? Color.sealTextSecondary : Color(red: 0.22, green: 0.29, blue: 0.46))
 
         }
-        .opacity(appeared ? 1 : 0)
-        .scaleEffect(appeared ? 1 : 0.94)
     }
 
     private var sealIcon: some View {
@@ -222,7 +201,7 @@ struct AgreementOnboardingView: View {
 /// 原生 sheet 的内容。协议门控由外层禁用交互式关闭，内容只负责明确的同意/暂不使用动作。
 private struct AgreementConsentDetent: CustomPresentationDetent {
     static func height(in context: Context) -> CGFloat? {
-        min(context.maxDetentValue, max(300, context.maxDetentValue * AgreementOnboardingLayout.initialDrawerFraction))
+        AgreementOnboardingLayout.drawerHeight(maximum: context.maxDetentValue)
     }
 }
 
@@ -311,22 +290,46 @@ private struct AgreementConsentSheet: View {
     }
 
     private var agreementDescription: some View {
-        HStack(spacing: 0) {
-            Text("请先阅读并同意")
-                .singleLine()
-            Button("《隐私政策》") { onOpenPolicy(.privacy) }
-                .foregroundStyle(Color(uiColor: .link))
-                .accessibilityIdentifier("agreement-privacy-link")
-            Text("与")
-                .singleLine()
-            Button("《用户协议》") { onOpenPolicy(.terms) }
-                .foregroundStyle(Color(uiColor: .link))
-                .accessibilityIdentifier("agreement-terms-link")
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 6) {
+                Text("请先阅读并同意")
+                agreementLinks
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            VStack(spacing: 8) {
+                Text("请先阅读并同意")
+                ViewThatFits(in: .horizontal) {
+                    agreementLinks.fixedSize(horizontal: true, vertical: false)
+                    VStack(spacing: 8) {
+                        privacyLink
+                        termsLink
+                    }
+                }
+            }
         }
-        .lineLimit(1)
-        .minimumScaleFactor(0.76)
+        .multilineTextAlignment(.center)
         .foregroundStyle(.secondary)
         .font(.subheadline)
+    }
+
+    private var agreementLinks: some View {
+        HStack(spacing: 6) {
+            privacyLink
+            Text("与")
+            termsLink
+        }
+    }
+
+    private var privacyLink: some View {
+        Button("《隐私政策》") { onOpenPolicy(.privacy) }
+            .foregroundStyle(Color(uiColor: .link))
+            .accessibilityIdentifier("agreement-privacy-link")
+    }
+
+    private var termsLink: some View {
+        Button("《用户协议》") { onOpenPolicy(.terms) }
+            .foregroundStyle(Color(uiColor: .link))
+            .accessibilityIdentifier("agreement-terms-link")
     }
 }
 

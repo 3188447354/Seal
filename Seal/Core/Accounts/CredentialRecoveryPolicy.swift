@@ -16,6 +16,33 @@ import Foundation
 ///   码 `SEAL-AUTH-105a`）。
 /// 本类型只负责**判定**（纯函数）与**唯一的待恢复失败出口**，不碰存储。
 enum CredentialRecoveryPolicy {
+    static let unavailableKeyCode = "SEAL-KEYCHAIN-006"
+
+    // 仅在主存未命中且已有加密文件的钥匙不可见时使用。保留原账号、备份和证书。
+    static func unavailableKeyFailure(operation: FailureOperation) -> ImportFailure {
+        let instruction: String
+        switch operation {
+        case .renew, .batchRenew:
+            instruction = "前往「我的」→「Apple ID」，选择原签名账号重新验证，完成后再续签。"
+        case .sign:
+            instruction = "前往「我的」→「Apple ID」，选择原签名账号重新验证，完成后再签名。"
+        default:
+            instruction = "前往「我的」→「Apple ID」，选择原签名账号重新验证。"
+        }
+        return ImportFailure(
+            title: "重新验证 Apple ID",
+            reason: instruction,
+            recovery: "去验证",
+            code: unavailableKeyCode,
+            condition: .accountVerificationRequired,
+            action: .reauthenticateAccount,
+            route: .account,
+            retryDisposition: .manual,
+            operation: operation,
+            origin: .authentication
+        )
+    }
+
     static let readditionGuidance = "请重新添加此 Apple ID，添加成功后，在“已安装”中点击 Seal 并续签一次。"
 
     /// 账号是否处于「凭据待恢复」：记录在、但本机与保险库都没有它的 secret。

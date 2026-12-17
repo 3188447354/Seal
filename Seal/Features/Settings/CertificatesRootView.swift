@@ -22,6 +22,7 @@ struct CertificatesRootView: View {
                 }
             }
             .padding(20)
+            .sealReadableWidth()
         }
         .navigationTitle("Apple ID 证书")
         .navigationBarTitleDisplayMode(.inline)
@@ -80,22 +81,11 @@ struct CertificatesRootView: View {
                         $0.teamIdentifier.caseInsensitiveCompare(account.teamID) == .orderedSame
                     }
             }.count
-            // ⚠️ 必须说清「会一并清除本机签名凭据」：本机证书私钥就存在该账号的
-            // Keychain 条目里（`AccountSecret.certificateP12BySerial`），删账号会把它们
-            // 一起删掉。之后重新添加同一个 Apple ID 会拿到**新的账号标识**，读不回旧私钥
-            // ⇒ 下一次续签只能撤销旧证书、另建新证书；而撤销会让所有用旧证书签名的
-            // 已安装应用失效，于是**自动重签全部受影响应用**。
-            // 真机 2026-09-25 构建 39 反馈「点一个应用续签，结果签了三个」正是这条链路 ——
-            // 行为本身是必要的（不重签那些应用会打不开），但用户事先毫不知情。
-            // ⚠️ 刻意用三元表达式、与既有写法同构：`message:` 闭包是 `@ViewBuilder`，
-            // 结果构建器对「只含赋值语句的 if/else 分支」的解析与普通闭包不同，
-            // 这里不值得为了排版去冒这个风险（本机无 Swift 工具链，编译只能等 CI）。
+            // 删除账号会移除它的本地签名材料。用户可事先导出，再用同一账号导入。
             Text(
                 count == 0
-                    ? "删除后会移除这个账号，并清除本机保存的账号密码。"
-                    : "这个账号关联过 \(count) 个应用。删除不会卸载应用，"
-                        + "但会清除本机保存的账号密码——之后重新添加同一个 Apple ID 时，"
-                        + "需要换一张签名证书，这 \(count) 个应用会自动重新签名安装一次。"
+                    ? "将清除本机保存的账号密码和签名私钥。如需保留私钥，请先导出开发证书。"
+                    : "关联的 \(count) 个应用不会卸载。将清除本机保存的账号密码和签名私钥。如需继续使用原证书，请先导出开发证书。"
             )
         }
         .navigationDestination(
@@ -120,13 +110,13 @@ struct CertificatesRootView: View {
             )
         }
         .task {
-            await viewModel.load()
-            await refreshLocalCertificatePresentation()
+            await viewModel.load(force: true)
+            guard !Task.isCancelled else { return }
             await viewModel.refreshApplePortalInventories()
         }
         .refreshable {
             await viewModel.load(force: true)
-            await refreshLocalCertificatePresentation()
+            guard !Task.isCancelled else { return }
             await viewModel.refreshApplePortalInventories(force: true)
         }
         .onChange(of: viewModel.requestedRoute) { route in
@@ -198,7 +188,7 @@ struct CertificatesRootView: View {
 
     private func accountRow(_ account: AppleAccountRecord) -> some View {
         Button {
-            if AccountAvailabilityPolicy.isSelectable(account) {
+            if !viewModel.needsAccountVerification(account) {
                 detailAccount = account
             } else {
                 accountPendingReverification = account
@@ -247,6 +237,7 @@ struct CertificatesRootView: View {
             } label: {
                 Label("复制邮箱", systemImage: "doc.on.doc")
             }
+            Button("重新验证 Apple ID") { accountPendingReverification = account }
             Button("删除账号", role: .destructive) {
                 accountPendingDeletion = account
             }
@@ -263,28 +254,26 @@ struct CertificatesRootView: View {
         return name.isEmpty ? "名称未记录" : name
     }
 
-    private func refreshLocalCertificatePresentation() async {
-        await viewModel.refreshSelfManagementState()
-        for account in viewModel.accounts where AccountAvailabilityPolicy.isSelectable(account) {
-            await viewModel.refreshCertificateHealthLocally(for: account)
-        }
-    }
-
     private func certificateStatusTitle(_ account: AppleAccountRecord) -> String {
-        AccountAvailabilityPolicy.isSelectable(account) ? "可用" : "需验证"
+        viewModel.needsAccountVerification(account) ? "去验证" : "可用"
     }
 
     private func certificateStatusColor(_ account: AppleAccountRecord) -> Color {
-        AccountAvailabilityPolicy.isSelectable(account) ? Color.sealSuccess : Color.sealDanger
+        viewModel.needsAccountVerification(account) ? Color.sealAccent : Color.sealSuccess
     }
 
     private func appIDQuotaTitle(_ account: AppleAccountRecord) -> String {
-        if let inventory = viewModel.certificateInventory(for: account.id) {
+        let loading = viewModel.appIDInventoryLoadingIDs.contains(account.id)
+        if !loading, !viewModel.needsAccountVerification(account),
+           viewModel.appIDInventoryFailures[account.id] != nil {
+            return "刷新失败，下拉重试"
+        }
+        if let inventory = viewModel.appIDInventory(for: account.id) {
             if let available = inventory.appIDQuota?.availableQuantity, available >= 0 {
                 return "已签名 \(inventory.usedBundleIDCount) · 可签名 \(available)"
             }
             return "已签名 \(inventory.usedBundleIDCount) · 可签名 —"
         }
-        return "暂未统计"
+        return loading ? "正在同步" : "暂未统计"
     }
 }

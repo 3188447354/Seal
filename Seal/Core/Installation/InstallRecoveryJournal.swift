@@ -20,6 +20,10 @@ struct InstallRecoveryJournalEntry: Codable, Equatable, Sendable, Identifiable {
     let teamIdentifier: String?
     let markerVersion: Int?
     var artifactMarker: String? = nil
+    // Only a new process may confirm a certificate update of the running Seal.
+    // Older journals and ordinary installations have no process token.
+    static let processToken = UUID()
+    var selfOTASubmitter: UUID? = nil
     /// A new app or changed version/build can also be confirmed by inventory.
     /// Same-version replacement still requires this artifact's unique marker.
     var canConfirmVersionFromInventory: Bool? = nil
@@ -39,9 +43,33 @@ struct InstallRecoveryJournalEntry: Codable, Equatable, Sendable, Identifiable {
 
     var attemptIndex: Int { submissionIndex ?? 0 }
     var allowsAutomaticRetry: Bool { automaticRecoveryCancelled != true }
+    // The recovery reader and the caller may race, including across launches.
+    var canResubmitAutomatically: Bool { allowsAutomaticRetry && attemptIndex == 0 }
     let startedAt: Date
 
     var id: UUID { attemptID }
+
+    func confirmsRunningSeal(_ installed: InstalledIdentity, marker: String?) -> Bool {
+        guard let selfOTASubmitter, selfOTASubmitter != Self.processToken,
+              phase == .awaitingDeviceConfirmation,
+              let target = installed.mainTarget, target.isComplete,
+              !target.signerSerialNumber.isEmpty, !target.teamIdentifier.isEmpty,
+              target.bundleIdentifier.caseInsensitiveCompare(bundleIdentifier) == .orderedSame,
+              installed.version == expectedVersion, installed.buildNumber == expectedBuildNumber else { return false }
+        if let teamIdentifier, teamIdentifier.caseInsensitiveCompare(target.teamIdentifier) != .orderedSame {
+            return false
+        }
+        if let expected = pendingSnapshot?.certificateSerialNumber,
+           SigningCertificateSelectionPolicy.normalizedSerialNumber(expected)
+            != SigningCertificateSelectionPolicy.normalizedSerialNumber(target.signerSerialNumber) { return false }
+        if let uuid = pendingSnapshot?.provisioningProfileUUID,
+           uuid.caseInsensitiveCompare(target.profileUUID) != .orderedSame { return false }
+        if let artifactMarker {
+            return SealInstalledAppMarker.isArtifactIdentifier(artifactMarker) && marker == artifactMarker
+        }
+        // Older signed artifacts may lack the per-IPA marker. Never infer a same-version overwrite.
+        return canConfirmVersionFromInventory == true && pendingSnapshot?.provisioningProfileUUID != nil
+    }
 
     func matches(_ application: DeviceInstalledApplicationSummary) -> Bool {
         guard InstalledRecordRecoveryPolicy.normalizedBundleIdentifier(application.bundleIdentifier)
@@ -113,7 +141,7 @@ actor InstallRecoveryJournalStore {
               let index = current.firstIndex(where: { $0.attemptID == previous.attemptID }),
               current[index].phase == .awaitingDeviceConfirmation,
               current[index].attemptIndex == previous.attemptIndex,
-              current[index].allowsAutomaticRetry else { return false }
+              current[index].canResubmitAutomatically else { return false }
         current[index] = entry
         try save(current)
         return true

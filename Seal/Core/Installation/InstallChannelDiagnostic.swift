@@ -93,6 +93,7 @@ enum InstallFailureAction: Equatable, Sendable {
 enum InstallFailureActionPolicy {
     /// 立即终止、不重试（recovery 文案各自说明后续人工动作）。
     static let acknowledgeCodes: Set<String> = [
+        "SEAL-INSTALL-702a",   // 暂存读写异常，禁止自动重传
         "SEAL-INSTALL-702i",   // 已安装应用的 Bundle ID 冲突
         "SEAL-INSTALL-702c",   // 同一应用已有系统安装任务
         "SEAL-INSTALL-702l",   // 免费账号设备级应用上限

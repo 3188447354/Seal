@@ -50,7 +50,9 @@ BOX_KEYCHAIN_SUFFIXES = ["com.mjorb.seal.box.shared"] + [
 # main app (its own group first, then the 128 Box groups) and "box" for
 # BoxLiveProcess (exactly the 128 Box groups, never Seal's own group).
 SEED_EXPECTATIONS = {
-    "Seal": {"app_group": True, "keychain": "seal"},
+    # dns_settings: wd 蜂窝安装 DNS 种子（networkextension=dns-settings），
+    # 与 128 个 Box 钥匙串组同在主 App 种子里，缺一即红。
+    "Seal": {"app_group": True, "keychain": "seal", "dns_settings": True},
     "PlugIns/SealLiveActivity.appex/SealLiveActivity": {"app_group": True},
     "PlugIns/SealTunnel.appex/SealTunnel": {"networkextension": True},
     "PlugIns/BoxLiveProcess.appex/BoxLiveProcess": {
@@ -159,6 +161,10 @@ def seed_failures(relative, entitlements):
     if expected.get("increased_memory"):
         if entitlements.get("com.apple.developer.kernel.increased-memory-limit") is not True:
             failures.append(f"{relative}: seeded entitlements missing increased-memory-limit")
+    if expected.get("dns_settings"):
+        providers = entitlements.get("com.apple.developer.networking.networkextension")
+        if not isinstance(providers, list) or "dns-settings" not in providers:
+            failures.append(f"{relative}: seeded entitlements missing dns-settings")
     if expected.get("networkextension"):
         providers = entitlements.get("com.apple.developer.networking.networkextension")
         if not isinstance(providers, list) or "packet-tunnel-provider" not in providers:

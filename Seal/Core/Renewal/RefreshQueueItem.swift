@@ -29,6 +29,9 @@ struct RefreshQueueItem: Codable, Equatable, Identifiable, Sendable {
     var lastErrorCode: String?
     var shortcutStartedAt: Date? = nil
     var shortcutRoundID: UUID? = nil
+    // Manual batches have a result identity too, without becoming resumable shortcuts.
+    var resultRoundID: UUID? = nil
+    var settlementRoundID: UUID? { shortcutRoundID ?? resultRoundID }
     var installAttemptID: UUID? = nil
     /// `requiresAction` 的原因（面向用户，必须是可执行的引导，不能只说「跳过」）。
     var requiresActionReason: String?

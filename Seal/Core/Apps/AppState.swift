@@ -30,7 +30,7 @@ enum AppState: String, Codable, CaseIterable, Equatable, Sendable {
         case .preparingCertificate, .preparingProfiles, .signing:
             return "签名中"
         case .signed:
-            return "未安装"
+            return "待安装"
         case .waitingForInstallChannel:
             return "等待连接"
         case .installing, .verifying:

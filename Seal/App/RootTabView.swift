@@ -23,8 +23,9 @@ struct RootTabView: View {
     let sourcesViewModel: AppSourcesViewModel
     let certificateExportHandler: CertificateExportHandler
     let installChannel: (any InstallChannel)?
-    @Binding var incomingURLs: [SealIncomingURL]
+    @ObservedObject var incomingURLQueue: SealIncomingURLQueue
     @State private var isHandlingIncomingFile = false
+    @State private var receivedFileID: UUID?
     @State private var liveJITMessage: String?
     @State private var activeExternalJITRequest: ExternalJITRequest?
     @State private var liveJITBannerID = UUID()
@@ -42,9 +43,20 @@ struct RootTabView: View {
     @AppStorage("firstRun.appID") private var firstRunAppID = ""
     @AppStorage("firstRun.active") private var firstRunIsActive = false
     @State private var isFirstRunWelcomePresented = false
+    @State private var permissionInFlight = false
+    @State private var checkedLaunchVPN = false
+    @State private var resumedGuide = false
+    @State private var permissionsFinished = false
+    @AppStorage(SealUsageConsent.key) private var usageConsent = SealUsageConsent.undecided
+    @State private var usageAvailable = false
+    @State private var usageAlertPresented = false
+    @State private var usageDetailsRequested = false
     @State private var firstRunIgnoredImportID: UUID?
     @State private var firstRunCompletedNow = false
     @State private var selection: AppSection = .apps
+    #if DEBUG
+    @State private var containerLaunchRequest: ContainerLaunchRequest?
+    #endif
     @State private var isSelectingPendingApps = false
     @State private var opensPendingApps = false
     @State private var signingWidgetAppID: String?
@@ -57,7 +69,7 @@ struct RootTabView: View {
     /// 台面空出/转正时凭它补呈现，见 `claimRootSheet`。
     @State private var wantsAppearanceSheet = false
     /// 更新提示遇到签名、续签、导入或其他抽屉时只暂缓，不打断当前操作。
-    @State private var wantsUpdateSheet = false
+    @State private var updateSheetVisible = false
     @State private var launchCheckInProgress = false
     @State private var lastLaunchCheckAt: Date?
     @StateObject private var updateCoordinator = UpdatePresentationCoordinator()
@@ -71,7 +83,6 @@ struct RootTabView: View {
     /// 全局抽屉仲裁器：根层持有，注入应用页共用 —— 更新抽屉、外观抽屉与
     /// 应用页四张业务抽屉同一时刻只许一张在场（2026-10-23 统一仲裁域）。
     @State private var sheetArbiter = SheetArbiter()
-    @AppStorage("appearance.mode") private var appearanceRawValue = SealAppearance.system.rawValue
     @AppStorage("appearance.accent") private var accentRawValue = SealAccentTheme.system.rawValue
     @AppStorage(SealAccentTheme.customHexStorageKey) private var customAccentHex = SealAccentTheme.defaultCustomHex
     @AppStorage(PairingCodeNotification.pendingOpenKey) private var hasPendingPairingNotificationTap = false
@@ -104,7 +115,12 @@ struct RootTabView: View {
         let operationRouting = operationRouting(lifecycle)
         let urls = urlHandling(operationRouting)
         let appearance = appearancePresentation(urls)
-        return firstRunHandling(integrityPresentation(appearance))
+        return usageHandling(permissionHandling(firstRunHandling(integrityPresentation(appearance))))
+            .onChange(of: scenePhase, initial: true) { _, phase in
+                guard phase == .active else { return }
+                // A scene transition must not cancel receipt of a one-time result.
+                Task { await DeviceBindingController.shared.refresh() }
+            }
             .task { await sourcesViewModel.loadLocalCache() }
             .task { await sourcesViewModel.loadOfficialPublicCache() }
             .task { await sourcesViewModel.restoreSourceDownloadStatus() }
@@ -165,7 +181,7 @@ struct RootTabView: View {
     private func remoteNoticePresentation<Content: View>(_ content: Content) -> some View {
         content
         .tint(.sealAccent)
-        .preferredColorScheme(SealAppearance(rawValue: appearanceRawValue)?.colorScheme)
+        .modifier(SealAppearancePreference())
         .toolbar(sheetArbiter.current == .appUpdate || sheetArbiter.current == .announcement
                  || (selection == .sources && hidesSourceTabBar) ? .hidden : .automatic, for: .tabBar)
         .sealScreenBackground()
@@ -180,6 +196,8 @@ struct RootTabView: View {
                         onRenew: { pendingUpdateAction = .renew }
                     )
                     .onAppear {
+                        updateSheetVisible = true
+                        handleIncomingURL()
                         updateCoordinator.markNoticePresented(version: notice.version)
                     }
                 }
@@ -198,10 +216,15 @@ struct RootTabView: View {
             }
         }
         .task(id: scenePhase) {
+            usageAvailable = false
             guard scenePhase == .active else { return }
             appsViewModel.resumeCellularInstallationAfterLaunch()
+            if settingsViewModel.pairingRecord == nil {
+                await settingsViewModel.refreshStoredPairing()
+            }
             guard let config = await SealClientConfigurationStore.shared.configuration(force: true),
                   !Task.isCancelled else { return }
+            usageAvailable = config.usageStatistics == true
             if let shouldShow = config.showAppCollection, shouldShow != showsAppCollection {
                 showsAppCollection = shouldShow
             }
@@ -215,16 +238,6 @@ struct RootTabView: View {
         .task(id: scenePhase == .active && settingsViewModel.pairingRecord != nil) {
             guard scenePhase == .active, settingsViewModel.pairingRecord != nil else { return }
             await settingsViewModel.monitorForegroundTunnelRoute()
-        }
-        .task(id: wantsRemoteNoticePresentation) {
-            guard wantsRemoteNoticePresentation else { return }
-            // Page-local UIKit modal presentations release their presenter after dismissing.
-            while !Task.isCancelled && hasPresentedUIKitModal {
-                do { try await Task.sleep(for: .milliseconds(350)) }
-                catch { return }
-            }
-            guard !Task.isCancelled else { return }
-            presentDeferredUpdateIfPossible()
         }
     }
 
@@ -244,10 +257,10 @@ struct RootTabView: View {
             updateCoordinator.sceneDidChange(isActive: scenePhase == .active)
             schedulePendingPairingScreenRequest()
             routeToAppsForPendingBackgroundRenewalResult()
-            await LocalNetworkPermissionPrimer.requestIfNeeded()
             await performLaunchCheck(force: true)
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            handleIncomingURL()
             schedulePendingPairingScreenRequest()
             routeToAppsForPendingBackgroundRenewalResult()
         }
@@ -283,20 +296,18 @@ struct RootTabView: View {
             migrateKeychainAccessibility()
             Task {
                 await performLaunchCheck()
-                presentDeferredUpdateIfPossible()
             }
         }
         .onChange(of: hasPendingOfficialSourceNotificationTap) { _, pending in
             if pending { routeToSourcesForPendingOfficialSourceNotification() }
         }
         .onChange(of: updateCoordinator.presentedNotice?.id) { _, noticeID in
-            guard noticeID != nil else {
-                wantsUpdateSheet = false
+            if noticeID == nil {
                 sheetArbiter.cancelPending(.appUpdate)
-                return
+                if sheetArbiter.current == .appUpdate && !updateSheetVisible && pendingUpdateAction == nil {
+                    _ = sheetArbiter.sheetDidDismiss(.appUpdate)
+                }
             }
-            // 自动更新提示等待当前操作自然结束，不通过仲裁器关闭签名/续签抽屉。
-            presentDeferredUpdateIfPossible()
         }
         .onChange(of: sheetArbiter.current) { current in
             // 外观抽屉经交接转正：此刻才真正置呈现状态。
@@ -307,9 +318,7 @@ struct RootTabView: View {
             // 台面空出来时补认领：认领时被批量结果挡下（不替用户消费未看过的
             // 结果）的根层抽屉，在结果抽屉关闭后于此重新认领。
             guard current == nil else { return }
-            if updateCoordinator.presentedNotice != nil || !pendingAnnouncements.isEmpty || wantsUpdateSheet {
-                presentDeferredUpdateIfPossible()
-            } else if wantsAppearanceSheet {
+            if wantsAppearanceSheet {
                 claimRootSheet(.appearance)
             }
         }
@@ -328,9 +337,6 @@ struct RootTabView: View {
                 dismissRootArbitratedSheet()
             }
         }
-        .onChange(of: canPresentDeferredUpdate) { _, canPresent in
-            if canPresent { presentDeferredUpdateIfPossible() }
-        }
         .onChange(of: isCustomAccentColorPresented) { isPresented in
             // 自定义颜色浮层关闭且主题抽屉没有接续打开时，外观认领释放。
             guard isPresented == false,
@@ -342,59 +348,118 @@ struct RootTabView: View {
 
     private func urlHandling<Content: View>(_ content: Content) -> some View {
         content
-            .onChange(of: incomingURLs.map(\.id), initial: true) { _, _ in handleIncomingURL() }
+            .overlay(alignment: .top) {
+                if scenePhase == .active && selection == .apps && isHandlingIncomingFile && appsViewModel.phase == .idle
+                    && appsViewModel.sheetDraft == nil && appsViewModel.alertFailure == nil && receivedFileID == nil {
+                    HStack(spacing: 8) {
+                        ProgressView().controlSize(.small)
+                        Text("正在接收 IPA").font(.subheadline.weight(.medium))
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(.regularMaterial, in: Capsule())
+                    .allowsHitTesting(false)
+                } else if scenePhase == .active && selection == .apps && !isHandlingIncomingFile,
+                   let receivedFileID {
+                    Text("IPA 已导入")
+                        .font(.subheadline.weight(.medium))
+                        .padding(.horizontal, 16).padding(.vertical, 10)
+                        .background(.regularMaterial, in: Capsule())
+                        .allowsHitTesting(false)
+                        .task(id: receivedFileID) {
+                            try? await Task.sleep(for: .seconds(1.2))
+                            if !Task.isCancelled { self.receivedFileID = nil }
+                        }
+                        .onDisappear {
+                            if self.receivedFileID == receivedFileID { self.receivedFileID = nil }
+                        }
+                }
+            }
+            .onChange(of: appsViewModel.incomingCertificate?.id) { _, id in if id == nil { handleIncomingURL() } }
+            .onChange(of: startupDialogOpen) { _, open in if !open { handleIncomingURL() } }
+            .onChange(of: incomingURLQueue.requests.map(\.id), initial: true) { _, _ in handleIncomingURL() }
             .onChange(of: scenePhase) { _, _ in handleIncomingURL() }
             .onChange(of: appsViewModel.sheetDraft?.id) { _, _ in handleIncomingURL() }
             .onChange(of: appsViewModel.phase) { _, _ in handleIncomingURL() }
+            .onChange(of: isRunningUpdateAction) { _, _ in handleIncomingURL() }
             .onChange(of: appsViewModel.hasImportTransfer) { _, _ in handleIncomingURL() }
             .onChange(of: updateCoordinator.requiresUpdate) { _, _ in handleIncomingURL() }
             .onChange(of: sheetArbiter.current) { _, _ in handleIncomingURL() }
     }
 
+    private var startupDialogOpen: Bool {
+        permissionInFlight || isFirstRunWelcomePresented || isTamperWarningPresented || usageAlertPresented
+    }
+
     private func handleIncomingURL() {
-        let canImport = !isHandlingIncomingFile && scenePhase == .active
+        let canImport = !startupDialogOpen && !isHandlingIncomingFile && scenePhase == .active && appsViewModel.incomingCertificate == nil
             && sheetArbiter.current != .announcement
             && appsViewModel.sheetDraft == nil && appsViewModel.phase == .idle
             && !appsViewModel.hasImportTransfer
         let requiresUpdate = updateCoordinator.requiresUpdate
-        guard let index = incomingURLs.firstIndex(where: { request in
+        guard let index = incomingURLQueue.requests.firstIndex(where: { request in
+            #if DEBUG
+            if ContainerLaunchLink.matches(request.url) {
+                return !requiresUpdate && scenePhase == .active && sheetArbiter.isIdle
+            }
+            #endif
             if Self.isSourceSubscriptionURL(request.url) {
                 return !requiresUpdate && scenePhase == .active && sheetArbiter.isIdle
             }
-            if requiresUpdate {
-                if request.url.isFileURL {
-                    return canImport && pendingUpdateAction == nil && !isRunningUpdateAction
-                        && sheetArbiter.current == .appUpdate
-                }
-                // Box control URLs are not VPN callbacks even though
-                // LocalDevVPNLink matches any seal:// URL; they wait
-                // out the forced update in the queue.
-                return Self.isRenewalCallback(request.url)
-                    || (LocalDevVPNLink.isCallback(request.url)
-                        && !BoxLaunchURLRequest.isBoxLaunchURL(request.url))
+            if PairingDeepLink.matches(request.url) {
+                return !requiresUpdate && scenePhase == .active
             }
-            let jitRequest = Self.isExternalJITURL(request.url)
-            if jitRequest { return scenePhase == .active }
-            // Box control URLs wait out a forced update like other
-            // non-callback routes, but are never treated as VPN callbacks.
             if BoxLaunchURLRequest.isBoxLaunchURL(request.url) {
                 return scenePhase == .active
             }
+            if Self.isExternalJITURL(request.url) { return !requiresUpdate && scenePhase == .active }
+            if requiresUpdate {
+                if request.url.isFileURL {
+                    return canImport && pendingUpdateAction == nil && !isRunningUpdateAction
+                        && updateSheetVisible && sheetArbiter.current == .appUpdate
+                }
+                return Self.isRenewalCallback(request.url) || LocalDevVPNLink.isCallback(request.url)
+            }
             return !request.url.isFileURL || canImport
-        }) else { return }
-        let request = incomingURLs.remove(at: index)
+        }) else {
+            if scenePhase == .active && incomingURLQueue.requests.contains(where: { $0.url.isFileURL }) {
+                let waiting = [
+                    (isHandlingIncomingFile, "上一份分享"), (appsViewModel.sheetDraft != nil, "导入确认"),
+                    (appsViewModel.phase != .idle || appsViewModel.hasImportTransfer, "当前任务"),
+                    (sheetArbiter.current == .announcement, "公告"), (requiresUpdate, "更新")
+                ].compactMap { $0.0 ? $0.1 : nil }
+                incomingURLQueue.diagnostic?("外部分享等待处理，等待项=\(waiting.joined(separator: "、"))")
+            }
+            return
+        }
+        let request = incomingURLQueue.take(at: index)
         let url = request.url
+        #if DEBUG
+        if ContainerLaunchLink.matches(url) {
+            if let id = ContainerLaunchLink.appID(from: url) {
+                containerLaunchRequest = ContainerLaunchRequest(appID: id)
+                selection = .box
+            }
+            Task { handleIncomingURL() }
+            return
+        }
+        #endif
         if url.isFileURL {
             if requiresUpdate {
                 pendingUpdateAction = .importSharedPackage(request)
                 return
             }
+            opensPendingApps = true
             selection = .apps
+            receivedFileID = nil
             isHandlingIncomingFile = true
-            SealIncomingURLQueue.shared.begin(request)
             Task {
-                let accepted = await appsViewModel.importSharedFile(request)
-                SealIncomingURLQueue.shared.finish(request, accepted: accepted)
+                let completion = appsViewModel.importCompletionCount
+                let accepted = await incomingURLQueue.importOnce(request) { file in
+                    await appsViewModel.importSharedFile(request, from: file)
+                }
+                if accepted && scenePhase == .active && selection == .apps && appsViewModel.importCompletionCount != completion {
+                    receivedFileID = request.id
+                }
                 isHandlingIncomingFile = false
                 handleIncomingURL()
             }
@@ -411,13 +476,6 @@ struct RootTabView: View {
                 selection = .sources
             }
             Task { handleIncomingURL() }
-        } else if Self.isRenewalCallback(url) {
-            selection = .apps
-            appsViewModel.handleRenewalShortcutCallback(url)
-        } else if url.scheme == "seal", url.host == SealWidgetSnapshot.routeHost {
-            selection = .apps
-            opensPendingApps = false
-            signingWidgetAppID = url.lastPathComponent.isEmpty ? nil : url.lastPathComponent
         } else if BoxLaunchURLRequest.isBoxLaunchURL(url) {
             // seal://box-launch is a Box control URL (guest-to-guest jump
             // or return-to-host). It must be handled here, before the
@@ -448,10 +506,24 @@ struct RootTabView: View {
                 BoxLog.write("box-launch url parse failed, ignored")
             }
             Task { handleIncomingURL() }
+        } else if url.host == "device-binding", url.scheme == "seal" || url.scheme == SealShortcutCallback.current {
+            // A return link carries no identity and must never trigger the VPN callback.
+            Task { await DeviceBindingController.shared.refresh() }
+        } else if Self.isRenewalCallback(url) {
+            selection = .apps
+            appsViewModel.handleRenewalShortcutCallback(url)
+        } else if url.scheme == "seal", url.host == SealWidgetSnapshot.routeHost {
+            selection = .apps
+            opensPendingApps = false
+            signingWidgetAppID = url.lastPathComponent.isEmpty ? nil : url.lastPathComponent
         } else if Self.isRetiredRenewRequest(url) {
             // 旧版 seal://renew 入口已停用：旧快捷指令的这一回跳直接忽略，
             // 不再落到下面的 LocalDevVPN 回调分支。
             return
+        } else if PairingDeepLink.matches(url) {
+            openPairingSettings()
+        } else if Self.isExternalJITURL(url) {
+            handleExternalJITURL(url)
         } else if LocalDevVPNLink.isCallback(url) {
             if appsViewModel.hasPendingVPNRecovery {
                 selection = .apps
@@ -462,18 +534,14 @@ struct RootTabView: View {
                 appsViewModel.resumeCellularInstallationAfterLaunch()
                 await performLaunchCheck(force: true)
             }
-        } else if Self.isExternalJITURL(url) {
-            handleExternalJITURL(url)
         } else if certificateExportHandler.canHandle(url) {
             certificateExportHandler.handle(url)
-        } else if url.scheme == PairingDeepLink.scheme, url.host == PairingDeepLink.host {
-            openPairingSettings()
         }
     }
 
     private static func isExternalJITURL(_ url: URL) -> Bool {
         guard url.host?.lowercased() == "enable-jit" else { return false }
-        return ["sidestore", "stikjit", "stikdebug"].contains(url.scheme?.lowercased() ?? "")
+        return ["seal", "sidestore", "stikjit", "stikdebug"].contains(url.scheme?.lowercased() ?? "")
     }
 
     private static func isSourceSubscriptionURL(_ url: URL) -> Bool {
@@ -605,20 +673,6 @@ struct RootTabView: View {
             liveJITMessage = "正在为 \(request.appName) 启用 JIT"
         }
         Task { @MainActor in
-            // Starting the classic guest may foreground LiveContainer before the script returns.
-            var backgroundTask = UIBackgroundTaskIdentifier.invalid
-            @MainActor func endBackgroundTask() {
-                guard backgroundTask != .invalid else { return }
-                UIApplication.shared.endBackgroundTask(backgroundTask)
-                backgroundTask = .invalid
-            }
-            if isLiveContainer, request.processID == nil {
-                backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "Seal LiveContainer JIT") {
-                    MainActor.assumeIsolated { endBackgroundTask() }
-                }
-            }
-            defer { endBackgroundTask() }
-
             let failure = await appsViewModel.enableJIT(
                 bundleIdentifier: request.bundleIdentifier ?? "",
                 appName: request.appName,
@@ -661,7 +715,6 @@ struct RootTabView: View {
             }
         }) {
             AppearanceThemeSheet(
-                appearanceRawValue: $appearanceRawValue,
                 accentRawValue: $accentRawValue,
                 customAccentHex: $customAccentHex,
                 onCustomColorRequested: {
@@ -710,36 +763,16 @@ struct RootTabView: View {
                         AppIntegrityCheck.liveFindings()
                     }
                     tamperFindings = await scan.value
-                    if !isUITesting, shouldPresentIntegrityWarning {
-                        isTamperWarningPresented = true
-                    }
                     if !isUITesting, !tamperFindings.isEmpty {
                         await settingsViewModel.recordIntegrityFindingPaths(tamperFindings.map(\.imagePath))
                     }
                 }
             }
-            guard !isUITesting else { return }
-            if shouldPresentIntegrityWarning { isTamperWarningPresented = true }
         }
     }
 
 
-    @ViewBuilder
     private var mainTabs: some View {
-        // The phone tab item group is centered through UIKit's public appearance
-        // settings in SealApp. Keep the system glass, safe area and scroll behavior.
-        if #available(iOS 26.0, *) {
-            rootTabContent
-                .tabViewStyle(.tabBarOnly)
-                .tabBarMinimizeBehavior(.onScrollDown)
-        } else if #available(iOS 18.0, *) {
-            rootTabContent.tabViewStyle(.tabBarOnly)
-        } else {
-            rootTabContent
-        }
-    }
-
-    private var rootTabContent: some View {
         TabView(selection: $selection) {
             AppSourcesRootView(appsViewModel: appsViewModel, viewModel: sourcesViewModel, installChannel: installChannel,
                                showsAppCollection: showsAppCollection, hidesTabBar: $hidesSourceTabBar,
@@ -762,13 +795,14 @@ struct RootTabView: View {
                 settingsViewModel: settingsViewModel,
                 sheetArbiter: $sheetArbiter,
                 isActiveTab: selection == .apps,
-                onPageModalDismissed: { presentDeferredUpdateIfPossible() },
+                onPageModalDismissed: { handleIncomingURL() },
                 firstRunCard: AnyView(firstRunCard),
                 firstRunShowsInstalled: firstRunCompletedNow,
                 isSelectingPendingApps: $isSelectingPendingApps,
                 opensPendingApps: $opensPendingApps,
                 signingWidgetAppID: $signingWidgetAppID
             )
+            .environment(\.pairingTabActive, selection == .apps)
             .toolbar(isSelectingPendingApps ? .hidden : .automatic, for: .tabBar)
             .toolbarBackground(.hidden, for: .tabBar)
             .tabItem {
@@ -777,12 +811,19 @@ struct RootTabView: View {
             }
             .tag(AppSection.apps)
 
-            BoxLibraryHomeView()
-                .tabItem {
-                    Label(AppSection.box.title, systemImage: AppSection.box.systemImage)
-                        .accessibilityIdentifier("root-tab-box")
-                }
-                .tag(AppSection.box)
+            NavigationStack {
+                BoxLibraryView(isActive: selection == .box)
+                    #if DEBUG
+                    .navigationDestination(item: $containerLaunchRequest) { request in
+                        LegacyContainerRoute(request: request)
+                    }
+                    #endif
+            }
+            .tabItem {
+                Label(AppSection.box.title, systemImage: AppSection.box.systemImage)
+                    .accessibilityIdentifier("root-tab-box")
+            }
+            .tag(AppSection.box)
 
             SettingsRootView(
                 viewModel: settingsViewModel,
@@ -797,12 +838,168 @@ struct RootTabView: View {
                 onFirstRunGuideFinished: finishFirstRunGuide,
                 onFirstRunGuideSkipped: finishFirstRunGuide
             )
+            .environment(\.pairingTabActive, selection == .settings)
             .tabItem {
                 Label(AppSection.settings.title, image: "tab-mine")
                     .accessibilityIdentifier("root-tab-settings")
             }
             .tag(AppSection.settings)
         }
+        // Each column constrains its own content; the tab controller owns the whole window.
+    }
+
+    private static let notificationOfferKey = "seal.setup.offeredNotifications.v1"
+
+    private var usageAction: SealUsageConsent.Action {
+        guard usageAvailable, permissionsFinished, scenePhase == .active, appsViewModel.appListLoadState != .loading,
+              !ProcessInfo.processInfo.arguments.contains(uiTestingAgreementAcceptedArgument) else { return .none }
+        let idle = selection == .apps && firstRunStatus != SealFirstRunEntry.welcome && !firstRunIsActive
+            && !isFirstRunWelcomePresented && !permissionInFlight && !isTamperWarningPresented
+            && !shouldPresentIntegrityWarning && !updateCoordinator.isChecking && !launchCheckInProgress && !wantsAppearanceSheet
+            && sheetArbiter.isIdle && launchPrompt == nil && presentedAnnouncement == nil
+            && updateCoordinator.presentedNotice == nil && liveJITFailure == nil && activeExternalJITRequest == nil
+            && incomingURLQueue.requests.isEmpty && canPresentDeferredUpdate
+        return usageConsent.action(available: usageAvailable, foreground: scenePhase == .active,
+                                   idle: idle, details: usageDetailsRequested)
+    }
+
+    private func usageHandling<Content: View>(_ content: Content) -> some View {
+        let action = usageAction
+        return content
+            .alert(usageDetailsRequested ? SealUsageConsent.detailTitle : SealUsageConsent.title,
+                   isPresented: $usageAlertPresented) {
+                if !usageDetailsRequested {
+                    Button(SealUsageConsent.detailLink) { usageDetailsRequested = true }
+                }
+                Button("允许共享") { usageConsent = .allowed }
+                Button("不共享", role: .cancel) { usageConsent = .declined }
+            } message: {
+                Text(usageDetailsRequested ? SealUsageConsent.details : SealUsageConsent.invitation)
+            }
+            .task(id: action) {
+                switch action {
+                case .none: return
+                case .ask, .details:
+                    // Let previous UIKit alerts finish dismissing, including the first page of this alert.
+                    do {
+                        try await Task.sleep(for: .milliseconds(action == .details ? 350 : 1200))
+                        while hasPresentedUIKitModal {
+                            try await Task.sleep(for: .milliseconds(350))
+                        }
+                    } catch { return }
+                    guard !Task.isCancelled, !usageAlertPresented, usageAction == action,
+                          UIApplication.shared.applicationState == .active else { return }
+                    usageAlertPresented = true
+                case .report:
+                    guard let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
+                          !Task.isCancelled else { return }
+                    let current = Bundle.main.bundleIdentifier ?? ""
+                    let record = appsViewModel.installedApps.first {
+                        SelfAppRecordSelection.matchesSealBundleIdentifier(current, record: $0)
+                    }
+                    let kind: SealUsageStatistics.SigningKind = record?.usesImportedSigningCertificate == true
+                        ? .certificate : (record?.accountID != nil ? .account : .unknown)
+                    await SealUsageStatistics.shared.record(version: version,
+                        system: ProcessInfo.processInfo.operatingSystemVersion.majorVersion, signing: kind)
+                }
+            }
+    }
+
+    private var launchWindowAvailable: Bool {
+        scenePhase == .active && sheetArbiter.isIdle && canPresentDeferredUpdate
+            && !isFirstRunWelcomePresented && !isTamperWarningPresented && !usageAlertPresented
+            && liveJITFailure == nil && activeExternalJITRequest == nil && !wantsAppearanceSheet
+    }
+
+    private var launchPrompt: SealLaunchPrompt? {
+        let testing = ProcessInfo.processInfo.arguments.contains(uiTestingAgreementAcceptedArgument)
+        if testing && !permissionsFinished { return .finish }
+        guard launchWindowAvailable, !permissionInFlight else { return nil }
+        let defaults = UserDefaults.standard
+        return SealLaunchPrompt.next(
+            mandatory: updateCoordinator.requiresUpdate && updateCoordinator.presentedNotice != nil,
+            incoming: !incomingURLQueue.requests.isEmpty,
+            finished: permissionsFinished,
+            network: !permissionsFinished && LocalNetworkPermissionPrimer.needsRequest,
+            vpn: !permissionsFinished && !checkedLaunchVPN &&
+                defaults.object(forKey: SealVPNRoutePolicy.builtInVPNPreferenceKey) == nil &&
+                SealVPNRoutePolicy.canOfferBuiltInSetup,
+            notifications: !defaults.bool(forKey: Self.notificationOfferKey),
+            welcome: firstRunStatus == SealFirstRunEntry.welcome,
+            guiding: firstRunIsActive, resume: !resumedGuide,
+            integrity: !testing && shouldPresentIntegrityWarning,
+            update: updateCoordinator.presentedNotice != nil,
+            announcement: !updateCoordinator.isChecking && !pendingAnnouncements.isEmpty
+        )
+    }
+
+    private var presenterReady: Bool {
+        UIApplication.shared.applicationState == .active && !hasPresentedUIKitModal && launchWindowAvailable
+    }
+
+    private func permissionHandling<Content: View>(_ content: Content) -> some View {
+        let prompt = launchPrompt
+        return content
+            .task(id: scenePhase == .active && permissionsFinished) {
+                if scenePhase == .active && permissionsFinished {
+                    await SealPacketTunnelController.shared.refreshStatus(reload: true)
+                }
+            }
+            .task(id: prompt) {
+                guard let prompt else { return }
+                if prompt == .finish { permissionsFinished = true; return }
+                // A change of scene, queue or sheet cancels this wait, never an open system dialog.
+                do {
+                    repeat { try await Task.sleep(for: .milliseconds(350)) }
+                    while !presenterReady
+                } catch { return }
+                guard !Task.isCancelled, launchPrompt == prompt else { return }
+                switch prompt {
+                case .network, .vpn, .notifications:
+                    permissionInFlight = true
+                    let request = Task { @MainActor in
+                        defer { permissionInFlight = false }
+                        guard presenterReady, !updateCoordinator.requiresUpdate, incomingURLQueue.requests.isEmpty else { return }
+                        switch prompt {
+                        case .network:
+                            await LocalNetworkPermissionPrimer.requestIfNeeded()
+                        case .vpn:
+                            let controller = SealPacketTunnelController.shared
+                            do {
+                                try await HardTimeout.run(seconds: 5) {
+                                    await SealPacketTunnelController.shared.refreshStatus(reload: true)
+                                }
+                            } catch {
+                                // A late read may refresh the switch, but must never open an authorization dialog.
+                                checkedLaunchVPN = true
+                                return
+                            }
+                            guard presenterReady, !updateCoordinator.requiresUpdate, incomingURLQueue.requests.isEmpty else { return }
+                            checkedLaunchVPN = true
+                            await controller.configureForAutomaticUse()
+                        case .notifications:
+                            let handled = await settingsViewModel.requestWelcomeNotifications {
+                                presenterReady && !updateCoordinator.requiresUpdate && incomingURLQueue.requests.isEmpty
+                            }
+                            if handled { UserDefaults.standard.set(true, forKey: Self.notificationOfferKey) }
+                        default: break
+                        }
+                    }
+                    await request.value
+                case .welcome: isFirstRunWelcomePresented = true
+                case .guide:
+                    await settingsViewModel.load()
+                    while !presenterReady {
+                        do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+                    }
+                    guard !Task.isCancelled, launchPrompt == .guide else { return }
+                    resumedGuide = true
+                    resumeFirstRun()
+                case .integrity: isTamperWarningPresented = true
+                case .update, .announcement: presentDeferredUpdateIfPossible()
+                case .finish: break
+                }
+            }
     }
 
     private func firstRunHandling<Content: View>(_ content: Content) -> some View {
@@ -814,23 +1011,9 @@ struct RootTabView: View {
             } message: {
                 Text("首次使用？Seal 会带你添加 Apple ID、配对设备并安装第一个应用。")
             }
-            .onChange(of: canPresentFirstRunWelcome, initial: true) { _, canPresent in
-                if canPresent { isFirstRunWelcomePresented = true }
-            }
-            .onChange(of: firstRunStatus == SealFirstRunEntry.welcome || firstRunIsActive) { _, blocksUpdate in
-                guard !blocksUpdate else { return }
-                presentDeferredUpdateIfPossible()
-                if shouldPresentIntegrityWarning { isTamperWarningPresented = true }
-            }
-            .task {
-                guard firstRunIsActive else { return }
-                await settingsViewModel.load()
-                guard !Task.isCancelled, firstRunIsActive else { return }
-                resumeFirstRun()
-            }
             .task(id: scenePhase == .active ? settingsViewModel.phonePairingConnectionRevision : nil) {
                 guard scenePhase == .active, settingsViewModel.phonePairingState == .waitingForLocalDevVPN else { return }
-                _ = await Task { await settingsViewModel.automaticallyCheckSavedDeviceConnection() }.value
+                await settingsViewModel.automaticallyCheckSavedDeviceConnection()
             }
             .onChange(of: settingsViewModel.phoneTunnelStatus) { _, _ in advanceFirstRun() }
             .onChange(of: settingsViewModel.phonePairingState) { _, _ in advanceFirstRun() }
@@ -854,16 +1037,6 @@ struct RootTabView: View {
                 await settingsViewModel.refreshSelfManagementState()
                 advanceFirstRun()
             }
-    }
-
-    private var canPresentFirstRunWelcome: Bool {
-        firstRunStatus == SealFirstRunEntry.welcome
-            && scenePhase == .active
-            && sheetArbiter.isIdle
-            && !isTamperWarningPresented
-            && !isHandlingIncomingFile
-            && incomingURLs.isEmpty
-            && canPresentDeferredUpdate
     }
 
     private var firstRunStep: SealFirstRunStep? { SealFirstRunStep(rawValue: firstRunStatus) }
@@ -952,7 +1125,8 @@ struct RootTabView: View {
         firstRunIgnoredImportID = appsViewModel.lastImportedAppID
         firstRunCompletedNow = false
         firstRunStatus = SealFirstRunStep.account.rawValue
-        resumeFirstRun()
+        resumedGuide = false
+        firstRunIsActive = true
     }
 
     private func pauseFirstRunAndShowApps() {
@@ -974,6 +1148,7 @@ struct RootTabView: View {
     }
 
     private func resumeFirstRun() {
+        resumedGuide = true
         firstRunIsActive = true
         if firstRunStep == .account, hasFirstRunAccount {
             setFirstRunStep(settingsViewModel.pairingRecord?.isPaired == true ? stepAfterPairing : .pairing)
@@ -1031,7 +1206,7 @@ struct RootTabView: View {
     }
 
     private func advanceFirstRun() {
-        guard firstRunIsActive, scenePhase == .active else { return }
+        guard permissionsFinished, resumedGuide, firstRunIsActive, scenePhase == .active else { return }
         switch firstRunStep {
         case .pairing:
             guard selection == .settings, settingsViewModel.pairingRecord?.isPaired == true else { return }
@@ -1085,7 +1260,7 @@ struct RootTabView: View {
     }
 
     private var shouldPresentIntegrityWarning: Bool {
-        firstRunStatus != SealFirstRunEntry.welcome
+        permissionsFinished && firstRunStatus != SealFirstRunEntry.welcome
             && currentIntegrityWarningSignature.isEmpty == false
             && currentIntegrityWarningSignature != integrityWarningDismissedSignature
     }
@@ -1164,15 +1339,15 @@ struct RootTabView: View {
     }
 
     private static func isRenewalCallback(_ url: URL) -> Bool {
-        url.scheme?.lowercased() == "seal" && url.host?.lowercased() == AutomaticRenewalShortcut.callbackHost
+        SealShortcutCallback.accepts(url)
     }
 
     private var blocksRegularInteractionForUpdate: Bool {
-        updateCoordinator.requiresUpdate && sheetArbiter.current == .appUpdate
+        updateSheetVisible && updateCoordinator.requiresUpdate && sheetArbiter.current == .appUpdate
     }
 
     private func updateSheetDidDismiss() {
-        wantsUpdateSheet = false
+        updateSheetVisible = false
         let shouldPromoteResult = pendingUpdateAction == nil && sheetArbiter.pending == .batchResult
             && (updateCoordinator.requiresUpdate || BackgroundRenewalNotificationRoute.hasPendingTap)
         _ = sheetArbiter.sheetDidDismiss(.appUpdate, promotingPending: shouldPromoteResult)
@@ -1190,11 +1365,12 @@ struct RootTabView: View {
                 isRunningUpdateAction = false
             }
         case .importSharedPackage(let request):
-            SealIncomingURLQueue.shared.begin(request)
             Task {
-                let accepted = await appsViewModel.importSelfUpdateFile(request.url)
-                SealIncomingURLQueue.shared.finish(request, accepted: accepted)
+                _ = await incomingURLQueue.importOnce(request) { file in
+                    await appsViewModel.importSelfUpdateFile(file)
+                }
                 isRunningUpdateAction = false
+                handleIncomingURL()
             }
         }
     }
@@ -1246,17 +1422,6 @@ struct RootTabView: View {
             .contains { $0.keyWindow?.rootViewController?.presentedViewController != nil }
     }
 
-    private var wantsRemoteNoticePresentation: Bool {
-        (updateCoordinator.presentedNotice != nil || !pendingAnnouncements.isEmpty)
-            && sheetArbiter.isIdle
-            && scenePhase == .active
-            && firstRunStatus != SealFirstRunEntry.welcome
-            && !firstRunIsActive
-            && !isTamperWarningPresented
-            && liveJITFailure == nil
-            && canPresentDeferredUpdate
-    }
-
     /// 根层抽屉（更新 / 外观）向全局仲裁认领台面。
     ///
     /// 批量结果抽屉在场时一律排队：不登记待呈现、更不关它 —— 未被用户
@@ -1265,12 +1430,9 @@ struct RootTabView: View {
     /// `presentedNotice` 还在，外观的排队凭 `wantsAppearanceSheet`。
     private func claimRootSheet(_ sheet: ArbitratedSheet) {
         if sheet == .appUpdate {
-            wantsUpdateSheet = true
             // 当前有抽屉或应用页自己的系统呈现层时，只记住提示意图。
             // 尤其不能为了更新提示关闭正在进行的签名/续签操作。
-            guard firstRunStatus != SealFirstRunEntry.welcome, !firstRunIsActive,
-                  scenePhase == .active, !isTamperWarningPresented,
-                  sheetArbiter.current == nil, canPresentDeferredUpdate else { return }
+            guard launchPrompt == .update else { return }
         }
         if sheetArbiter.current == .batchResult {
             if sheet == .appearance { wantsAppearanceSheet = true }
@@ -1282,8 +1444,6 @@ struct RootTabView: View {
             if claimed == .appearance {
                 wantsAppearanceSheet = false
                 isAppearanceThemePresented = true
-            } else if claimed == .appUpdate {
-                wantsUpdateSheet = false
             }
         case .dismissCurrentThenPresentPending:
             dismissRootArbitratedSheet()
@@ -1296,10 +1456,12 @@ struct RootTabView: View {
         !isRunningUpdateAction
             && pendingUpdateAction == nil
             && !isHandlingIncomingFile
+            && appsViewModel.sheetDraft == nil
             && !appsViewModel.isUpdateProtectedWorkActive
             && !appsViewModel.isLaunchingRenewalShortcut
             && !appsViewModel.showsRenewalShortcutSetup
             && !appsViewModel.isImporterPresented
+            && appsViewModel.incomingCertificate == nil
             && !appsViewModel.hasImportTransfer
             && !appsViewModel.isImportSheetPresented
             && appsViewModel.accountSelectionApp == nil
@@ -1311,7 +1473,7 @@ struct RootTabView: View {
     }
 
     private func presentDeferredUpdateIfPossible() {
-        guard wantsRemoteNoticePresentation, !hasPresentedUIKitModal else { return }
+        guard presenterReady else { return }
         if updateCoordinator.presentedNotice != nil {
             claimRootSheet(.appUpdate)
         } else if sheetArbiter.request(.announcement) == .present(.announcement) {
@@ -1357,3 +1519,39 @@ extension SettingsRoute {
     }
 }
 
+#if DEBUG
+private struct LegacyContainerRoute: View {
+    @State private var pendingRequest: ContainerLaunchRequest?
+
+    init(request: ContainerLaunchRequest) {
+        _pendingRequest = State(initialValue: request)
+    }
+
+    var body: some View {
+        ContainerPrototypeView(launchRequest: $pendingRequest)
+    }
+}
+#endif
+
+/// A required update owns incoming files. Other startup UI yields to external work.
+enum SealLaunchPrompt: Equatable {
+    case network, vpn, notifications, finish, welcome, guide, integrity, update, announcement
+
+    static func next(mandatory: Bool, incoming: Bool, finished: Bool, network: Bool, vpn: Bool,
+                     notifications: Bool, welcome: Bool, guiding: Bool, resume: Bool,
+                     integrity: Bool, update: Bool, announcement: Bool) -> Self? {
+        if mandatory { return .update }
+        if incoming { return nil }
+        if !finished {
+            if network { return .network }
+            if vpn { return .vpn }
+            if notifications { return .notifications }
+            return .finish
+        }
+        if welcome { return .welcome }
+        if guiding { return resume ? .guide : nil }
+        if integrity { return .integrity }
+        if update { return .update }
+        return announcement ? .announcement : nil
+    }
+}

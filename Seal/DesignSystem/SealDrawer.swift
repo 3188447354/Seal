@@ -108,10 +108,13 @@ struct SealDrawer<Content: View, Footer: View>: View {
         }
     }
 
+    @Environment(\.verticalSizeClass) private var verticalSize
+    private var short: Bool { verticalSize == .compact }
+
     private var drawerBody: some View {
         VStack(spacing: 0) {
-            VStack(spacing: 12) {
-                if showsGrabber { SealSheetGrabber().padding(.top, 10) }
+            VStack(spacing: short ? 4 : 12) {
+                if showsGrabber { SealSheetGrabber().padding(.top, short ? 4 : 10) }
                 if let fixedHeader {
                     fixedHeader.padding(.horizontal, horizontalInset).sealReadableWidth()
                         .padding(.top, showsGrabber ? 0 : 16)
@@ -134,7 +137,7 @@ struct SealDrawer<Content: View, Footer: View>: View {
                     .sealReadableWidth()
                 }
             }
-            .padding(.bottom, title == nil ? 10 : 14)
+            .padding(.bottom, short ? 4 : (title == nil ? 10 : 14))
 
             Group {
                 if scrollsContent {
@@ -156,7 +159,7 @@ struct SealDrawer<Content: View, Footer: View>: View {
                     Divider().overlay(Color.sealHairline.opacity(0.65))
                     footer
                         .padding(.horizontal, horizontalInset)
-                        .padding(.vertical, SealLayout.drawerActionVerticalInset)
+                        .padding(.vertical, short ? 6 : SealLayout.drawerActionVerticalInset)
                         .sealReadableWidth()
                 }
                 .background(SealBackdrop(level: level))

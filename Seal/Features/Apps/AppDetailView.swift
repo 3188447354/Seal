@@ -10,7 +10,38 @@ struct AppDetailView: View {
     @State private var showExtensions = false
     @State private var showPlugins = false
 
+    let onImport: () -> Void
+    var inlineAction: (() -> Void)? = nil
+
     var body: some View {
+        if let inlineAction, let app = viewModel.apps.first(where: { $0.id == appID }) {
+            VStack(spacing: 0) {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        header(app)
+                        if isDistributionSignedSeal(app) {
+                            distributionInfoCard(app)
+                        } else if app.belongsInInstalledList {
+                            infoCard(app)
+                        } else {
+                            Text(app.originalBundleIdentifier).textSelection(.enabled)
+                        }
+                    }
+                    .padding(18)
+                }
+                Divider()
+                Button(app.belongsInInstalledList ? "应用操作" : "签名设置", action: inlineAction)
+                    .sealPrimaryAction(cornerRadius: 14)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 10)
+            }
+            .sealReadableWidth()
+        } else {
+            modalBody
+        }
+    }
+
+    private var modalBody: some View {
         Group {
             if let app = viewModel.apps.first(where: { $0.id == appID }) {
                 let distributionSignedSeal = isDistributionSignedSeal(app)
@@ -43,14 +74,8 @@ struct AppDetailView: View {
                                 .sealPrimaryAction(cornerRadius: 14)
                             }
                             if app.needsIPAImport {
-                                Button("导入 IPA") {
-                                    dismiss()
-                                    Task { @MainActor in
-                                        try? await Task.sleep(for: .milliseconds(250))
-                                        viewModel.presentImporter()
-                                    }
-                                }
-                                .sealOutlineAction(cornerRadius: 14)
+                                Button("导入 IPA", action: onImport)
+                                    .sealOutlineAction(cornerRadius: 14)
                             }
                         }
                     }
@@ -141,7 +166,9 @@ struct AppDetailView: View {
                 if app.usesImportedSigningCertificate {
                     detailRow("签名方式", "付费证书")
                     Divider()
-                    detailRow("证书名称", viewModel.importedCertificateName(for: app) ?? "原证书未保存在本机")
+                    ImportedCertificateNameRow(app: app) { name in
+                        detailRow("证书名称", name ?? "原证书未保存在本机")
+                    }
                     if let serial = app.certificateSerialNumber, !serial.isEmpty {
                         Divider()
                         serialDetailRow("证书序列号", serial)
@@ -157,7 +184,10 @@ struct AppDetailView: View {
                     Divider()
                     serialDetailRow("证书序列号", certificateName(app))
                     if let note = AppSigningPresentationHelpers.localCertificateNote(
-                        for: viewModel.localCertificateAvailability(for: app)
+                        for: viewModel.localCertificateAvailability(for: app),
+                        isRunningSeal: SelfAppRecordSelection.matchesSealBundleIdentifier(
+                            Bundle.main.bundleIdentifier ?? "", record: app
+                        )
                     ) {
                         Divider()
                         signingNoteRow(note)
@@ -463,12 +493,7 @@ struct AppDetailView: View {
     }
 
     private func profileColor(_ app: AppRecord) -> Color {
-        switch profileStatus(app).tone {
-        case .success: .sealSuccess
-        case .warning: .sealWarning
-        case .danger: .sealDanger
-        case .neutral: .sealTextSecondary
-        }
+        profileStatus(app).tone.color
     }
 
     private func expiryDateText(_ app: AppRecord) -> String {
@@ -487,4 +512,23 @@ struct AppDetailView: View {
         }
     }
 
+}
+
+/// 详情与操作抽屉只保留显示名，避免每次 SwiftUI 重绘都在主线程解码私钥和描述文件。
+struct ImportedCertificateNameRow<Content: View>: View {
+    let app: AppRecord
+    @ViewBuilder let content: (String?) -> Content
+    @State private var name: String? = "读取中…"
+
+    var body: some View {
+        content(name)
+            .task(id: app) {
+                name = "读取中…"
+                let resolved = await Task.detached(priority: .userInitiated) { [app] in
+                    AppsViewModel.importedCertificateName(for: app)
+                }.value
+                guard !Task.isCancelled else { return }
+                name = resolved
+            }
+    }
 }

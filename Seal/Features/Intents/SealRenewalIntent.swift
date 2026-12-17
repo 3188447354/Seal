@@ -1,5 +1,6 @@
 import ActivityKit
 import AppIntents
+import CryptoKit
 import Foundation
 import Network
 import os
@@ -43,7 +44,7 @@ struct RefreshAllAppsIntent: AppIntent {
         guard let model = await shortcutRenewalModel(action: "wifi-legacy") else {
             return .result(dialog: "Seal 还没准备好，请先打开 Seal 再试一次。")
         }
-        if (try? await RequiresCellularRenewalIntent.requiresCellularRenewal()) == true {
+        if try await RequiresCellularRenewalIntent.resolveNetwork() {
             let result = await model.renewUsingReachableCellularRouteForShortcut()
             return .result(dialog: IntentDialog(stringLiteral: result.userMessage))
         }
@@ -67,16 +68,104 @@ struct RefreshAllAppsIntent: AppIntent {
     }
 }
 
+/// The installed shortcut passes a request UUID to its initial inspection.
+/// Later network-specific actions have no input parameter, so keep the selected
+/// apps bound to that inspected request until one of those actions starts.
+struct RenewalShortcutHandoff: Codable, Equatable, Sendable {
+    let id: UUID
+    let appIDs: [UUID]?
+    let createdAt: Date
+    private(set) var inspected = false
+    private(set) var started = false
+
+    mutating func inspect(_ input: UUID?, now: Date) -> Bool {
+        guard !started, !inspected, (0..<60).contains(now.timeIntervalSince(createdAt)),
+              appIDs == nil ? input == nil : (input == id && appIDs?.isEmpty == false) else { return false }
+        inspected = true
+        return true
+    }
+
+    func isCurrent(at now: Date) -> Bool {
+        (0..<90).contains(now.timeIntervalSince(createdAt))
+    }
+
+    mutating func claim(now: Date) -> Bool {
+        guard isCurrent(at: now),
+              !started, appIDs == nil || (inspected && appIDs?.isEmpty == false) else { return false }
+        started = true
+        return true
+    }
+}
+
+/// Keep public deep links unchanged. A signed copy must never inherit the
+/// original app's private return scheme when both copies are installed.
+enum SealShortcutCallback {
+    private static let prefix = "seal-renew-"
+
+    static func scheme(for identifier: String) -> String {
+        let digest = SHA256.hash(data: Data(identifier.lowercased().utf8))
+        return prefix + digest.prefix(16).map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func rewrite(_ types: inout [[String: Any]], for identifier: String) {
+        guard let index = types.firstIndex(where: {
+            ($0["CFBundleURLSchemes"] as? [String])?.contains("seal") == true
+        }) else { return }
+        for offset in types.indices {
+            guard var list = types[offset]["CFBundleURLSchemes"] as? [String] else { continue }
+            list.removeAll { $0.lowercased().hasPrefix(prefix) }
+            if offset == index { list.append(scheme(for: identifier)) }
+            types[offset]["CFBundleURLSchemes"] = list
+        }
+    }
+
+    static var current: String {
+        let bundle = Bundle.main
+        let types = bundle.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]] ?? []
+        let registered = types.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }
+        return resolve(identifier: bundle.bundleIdentifier ?? "", registered: registered)
+    }
+
+    static func resolve(identifier: String, registered: [String]) -> String {
+        let expected = scheme(for: identifier)
+        if registered.contains(expected) { return expected }
+        // A pre-upgrade Seal signer appended this per-ID scheme but left
+        // the original template's private callback in the new copy.
+        let legacy = identifier.replacingOccurrences(of: ".", with: "-").lowercased()
+        if !legacy.isEmpty, registered.contains(where: { $0.lowercased() == legacy }) {
+            return legacy
+        }
+        // External signers sometimes change only CFBundleIdentifier.
+        return registered.first { $0.hasPrefix(prefix) } ?? "seal"
+    }
+
+    static func accepts(_ url: URL) -> Bool {
+        guard url.host?.lowercased() == AutomaticRenewalShortcut.callbackHost,
+              let scheme = url.scheme?.lowercased() else { return false }
+        return scheme == current || scheme == "seal"
+    }
+}
+
 enum AutomaticRenewalShortcut {
     static let name = "Seal 自动续签"
-    static let shareURL = URL(string: "https://www.icloud.com/shortcuts/28f86d405c454ab2a5774dc95c12866a")!
     static let callbackHost = "renew-shortcut-result"
+    static let setupHelp = "确认指令名为「Seal 自动续签」，末尾不带数字。编辑指令，在「连接」和「断开」两处选同一个回环 VPN，按提示允许访问「设置」。"
+
+    static var editorURL: URL? {
+        var url = URLComponents()
+        url.scheme = "shortcuts"
+        url.host = "open-shortcut"
+        url.queryItems = [URLQueryItem(name: "name", value: name)]
+        return url.url
+    }
 
     enum Outcome: String, CaseIterable {
         case success, error, cancel
     }
 
-    static func runURL(id: UUID, cellularInstallation: Bool = false) -> URL? {
+    static func runURL(
+        id: UUID, includesRequestID: Bool = false, callbackScheme: String = SealShortcutCallback.current
+    ) -> URL? {
         var request = URLComponents()
         request.scheme = "shortcuts"
         request.host = "x-callback-url"
@@ -85,10 +174,10 @@ enum AutomaticRenewalShortcut {
             + Outcome.allCases.map { outcome in
                 URLQueryItem(
                     name: "x-" + outcome.rawValue,
-                    value: "seal://\(callbackHost)?id=\(id.uuidString)&outcome=\(outcome.rawValue)"
+                    value: "\(callbackScheme)://\(callbackHost)?id=\(id.uuidString)&outcome=\(outcome.rawValue)"
                 )
             }
-        if cellularInstallation {
+        if includesRequestID {
             request.queryItems?.append(URLQueryItem(name: "input", value: "text"))
             request.queryItems?.append(URLQueryItem(name: "text", value: id.uuidString))
         }
@@ -107,6 +196,160 @@ struct ContinuePendingCellularInstallationIntent: AppIntent {
     }
 }
 
+/// One foreground installation. Only a verified result for the original app
+/// may release the selected external VPN. Never infer success from an exit URL.
+struct InstallationVPNRun {
+    enum Completion: Equatable { case answerExisting, stayInSeal, checkWiFiCleanup }
+
+    static func completion(hasRequest: Bool, isRenewal: Bool) -> Completion {
+        if hasRequest { return .answerExisting }
+        return isRenewal ? .stayInSeal : .checkWiFiCleanup
+    }
+
+    enum RestoreMode {
+        case compatibility, observe, trial
+
+        static var current: Self {
+            #if DEBUG && SEAL_SHARED_TUNNEL_TRIAL
+            return .trial
+            #elseif SEAL_LEGACY_CELLULAR_RESTORE
+            return .compatibility
+            #else
+            return .observe
+            #endif
+        }
+
+        func permits(_ kind: CellularTunnelEvidence.Kind, legacy: Bool) -> Bool {
+            // A different live tunnel cannot be controlled by the old request.
+            guard kind != .changed else { return false }
+            return legacy || (self == .trial && kind == .shared)
+        }
+    }
+
+    enum Path { case wifi, cellular, cleanup }
+    let id: UUID
+    let appID: UUID
+    let path: Path
+    let startedAt = ContinuousClock.now
+    private(set) var verified: Bool?
+    private(set) var decided = false
+    private(set) var returned = false
+    var receivedPlan = false
+    static let cellularRestoreDelay: Duration = .seconds(12)
+    var supportsResultCheck = false
+    private(set) var releasedCellularEarly = false
+    var beforePause: CellularTunnelEvidence?
+    var observedAttempt: UUID?
+    private(set) var restorationPending = false
+
+    mutating func requestedPause(request: UUID, evidence: CellularTunnelEvidence?) {
+        guard id == request, path == .cellular, !returned, !decided, !restorationPending else { return }
+        restorationPending = true
+        beforePause = evidence
+    }
+
+    mutating func confirmRestoration(request: UUID) {
+        guard request == id else { return }
+        restorationPending = false
+    }
+
+    /// Finish just the data-off step. This must never grant VPN disconnect
+    /// permission, confirm installation, or cause another submission.
+    mutating func releaseCellularIfStalled(
+        request: UUID, app: UUID, submittedAt: ContinuousClock.Instant,
+        sharedTunnel: Bool, now: ContinuousClock.Instant = .now
+    ) -> Bool {
+        guard request == id, app == appID, path == .cellular, receivedPlan, supportsResultCheck, restorationPending,
+              !returned, !decided, !expired, verified == nil, !releasedCellularEarly,
+              sharedTunnel, submittedAt >= startedAt, now - submittedAt >= Self.cellularRestoreDelay else { return false }
+        releasedCellularEarly = true
+        return true
+    }
+
+    var expired: Bool { startedAt.duration(to: .now) >= .seconds(900) }
+
+    mutating func finish(app: UUID, installed: Bool, cancelled: Bool) {
+        guard app == appID, verified == nil, !returned else { return }
+        verified = installed && !cancelled
+    }
+
+    // Keep the terminal state until the next signing operation. A late success
+    // must never launch a second shortcut after cancellation or an early exit.
+    mutating func markReturned() {
+        returned = true
+        if verified == nil { verified = false }
+    }
+
+    mutating func consume(request: UUID, mode: String, ticket: String) -> Bool {
+        guard id == request, !decided, !returned else { return false }
+        defer { decided = true }
+        return shouldDisconnect(request: request, mode: mode, ticket: ticket)
+    }
+
+    func shouldDisconnect(request: UUID, mode: String, ticket: String) -> Bool {
+        guard id == request, !decided, !returned, !restorationPending, verified == true, !expired, mode == "disconnect" else { return false }
+        if path == .cleanup { return ticket == "install-cleanup" }
+        return ticket == "install-connect" || ticket == "install-keep"
+    }
+}
+
+/// The remote pairing service can be offline until cellular data is paused.
+/// Check the tunnel route first. The installation channel still verifies device identity.
+enum InstallationVPN {
+    // An idle utun or stale host route alone must not skip the Connect action.
+    static func hasReachableService() async -> Bool {
+        guard let interfaces = await DeviceTunnelLink.shortcutTunnelSnapshot(),
+              !interfaces.isEmpty else { return false }
+        return await LocalDevVPNOnDemandActivator().probeTunnel()
+    }
+
+    @MainActor
+    static func prepare(retryExternal: Bool) async -> String {
+        let action: String
+        let message: String
+        if SealVPNRoutePolicy.usesBuiltInTunnel {
+            action = "install-internal"
+            message = "请求连接内置回环"
+            await SealPacketTunnelController.shared.prepareForDeviceWork()
+        } else if !retryExternal, await hasReachableService() {
+            action = "install-keep"
+            message = "设备服务可达，复用现有回环"
+        } else {
+            action = "install-connect"
+            message = "请求快捷指令连接指定 VPN"
+        }
+        try? await SealAppEnvironment.container?.logStore?.append(category: .installation,
+            message: "安装回环：\(message)")
+        return action
+    }
+
+    static func waitForReachableServiceAfterError() async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(3)
+        repeat {
+            guard !Task.isCancelled else { return false }
+            if await hasReachableService() { return true }
+            do { try await Task.sleep(for: .milliseconds(300)) } catch { return false }
+        } while ContinuousClock.now < deadline
+        return false
+    }
+
+    static func waitForRoute(cellular: Bool = false) async -> CellularTunnelEvidence? {
+        let deadline = ContinuousClock.now + .seconds(cellular ? 12 : 8)
+        var previous: CellularTunnelEvidence?
+        repeat {
+            guard !Task.isCancelled else { return nil }
+            let route = await DeviceTunnelLink.cellularTunnelEvidence()
+            let ready = route.hasStandardRoute ? true : await hasReachableService()
+            if ready, let previous, (!cellular || previous.link == route.link) {
+                return Task.isCancelled ? nil : route
+            }
+            previous = ready ? route : nil
+            do { try await Task.sleep(for: .milliseconds(250)) } catch { return nil }
+        } while ContinuousClock.now < deadline
+        return nil
+    }
+}
+
 struct CellularInstallationShortcutIntent: AppIntent {
     static let title: LocalizedStringResource = "继续 Seal 蜂窝安装"
     static let openAppWhenRun = false
@@ -115,13 +358,16 @@ struct CellularInstallationShortcutIntent: AppIntent {
     var token: String
     @Parameter(title: "安装步骤")
     var step: String
+    @Parameter(title: "支持安装结果核对", default: false)
+    var supportsInstallationResult: Bool
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String> {
         let input = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        if input.isEmpty, step == "inspect" { return .result(value: "renew") }
         let model = await shortcutRenewalModel()
-        let result = await model?.cellularInstallationShortcutStep(token: input, step: step)
+        let result = await model?.cellularInstallationShortcutStep(
+            token: input, step: step, supportsInstallationResult: supportsInstallationResult
+        )
         return .result(value: result ?? "finish")
     }
 }
@@ -131,19 +377,26 @@ struct RequiresCellularRenewalIntent: AppIntent {
     static let openAppWhenRun = false
 
     func perform() async throws -> some IntentResult & ReturnsValue<Bool> {
-        while true {
-            try Task.checkCancellation()
-            do {
-                return .result(value: try await Self.requiresCellularRenewal())
-            } catch let failure as ImportFailure where failure.code == "SEAL-RENEW-NETWORK" {
-                try await Task.sleep(for: .seconds(2))
-            } catch is HardTimeout.TimeoutError {
-                try await Task.sleep(for: .seconds(2))
-            }
-        }
+        .result(value: try await Self.resolveNetwork())
     }
 
-    static func requiresCellularRenewal() async throws -> Bool {
+    static func resolveNetwork() async throws -> Bool {
+        for attempt in 0..<2 {
+            try Task.checkCancellation()
+            do {
+                return try await requiresCellularRenewal()
+            } catch let failure as ImportFailure where failure.code == "SEAL-RENEW-NETWORK" {
+                // A path may disappear briefly when the tunnel starts.
+            } catch is HardTimeout.TimeoutError {
+                // A missing path callback is not evidence of a Wi-Fi connection.
+            }
+            if attempt == 0 { try await Task.sleep(for: .seconds(1)) }
+        }
+        try Task.checkCancellation()
+        throw unknownNetwork
+    }
+
+    static func requiresCellularRenewal(rechecking: Bool = false) async throws -> Bool {
         let wifi = NWPathMonitor(requiredInterfaceType: .wifi)
         let cellular = NWPathMonitor(requiredInterfaceType: .cellular)
         defer {
@@ -162,6 +415,8 @@ struct RequiresCellularRenewalIntent: AppIntent {
             guard w == .unavailable, c == .usable else {
                 throw Self.unknownNetwork
             }
+            // Inspection has already waited for both the initial network and VPN.
+            if rechecking { return true }
             // Confirm the constrained paths again after transient route changes.
             try await Task.sleep(for: .milliseconds(350))
             if Self.status(wifi.currentPath, interface: .wifi) == .usable { return false }
@@ -253,7 +508,7 @@ struct WriteCellularRenewalIntent: AppIntent {
         }
         do {
             let result = try await viewModel.applyCellularRenewalForShortcut(token: token)
-            return .result(value: "成功 \(result.succeeded) 个，失败 \(result.failed) 个，跳过 \(result.needsAction) 个。")
+            return .result(value: result.shortcutSummary)
         } catch {
             // Return failures as values so Shortcuts still runs its unconditional cellular On action.
             let reason = (error as? ImportFailure)?.reason ?? error.localizedDescription
@@ -262,14 +517,253 @@ struct WriteCellularRenewalIntent: AppIntent {
     }
 }
 
+// An active interface does not identify the VPN selected in Shortcuts.
+struct ShortcutVPNRun {
+    private var ticket: String?
+    private var connect = false
+    private var verified = false
+    private var managedDisconnect = false
+    private var connectionActionCompleted = false
+
+    mutating func prepare(hasWork: Bool, active: Set<String>?, firstUse: Bool, mode: String = "") -> String {
+        let id = UUID().uuidString
+        // An overlapping empty probe must not replace a run awaiting its result.
+        if !hasWork, ticket != nil { return id }
+        self = Self()
+        ticket = id
+        managedDisconnect = mode == "disconnect"
+        // Older workflows only supply the switch at the end of the run.
+        connect = hasWork && (managedDisconnect || active?.isEmpty == true || (mode.isEmpty && firstUse))
+        return id
+    }
+
+    func shouldConnect(_ id: String) -> Bool {
+        ticket == id && connect
+    }
+
+    mutating func observedConnectAction(_ id: String) {
+        if shouldConnect(id) { connectionActionCompleted = true }
+    }
+
+    enum Decision: String {
+        case expired = "本轮已失效，保留连接"
+        case disabled = "开关关闭，保留连接"
+        case incomplete = "本轮未确认全部成功，保留连接"
+        case noConnection = "未完成指定 VPN 连接动作，保留连接"
+        case disconnect = "全部续签成功，请求断开指定 VPN"
+    }
+
+    mutating func consumePlan(_ id: String) -> Decision {
+        guard ticket == id else { return .expired }
+        defer { self = Self() }
+        guard managedDisconnect else { return .disabled }
+        guard verified else { return .incomplete }
+        return connectionActionCompleted ? .disconnect : .noConnection
+    }
+
+    mutating func finish(_ id: String, verified: Bool) {
+        guard ticket == id else { return }
+        self.verified = verified
+    }
+
+    mutating func consume(_ id: String, disconnect: Bool) -> Bool {
+        guard ticket == id else { return false }
+        defer { self = Self() }
+        return disconnect && verified
+    }
+}
+
+@MainActor private var shortcutVPNRun = ShortcutVPNRun()
+
+// Records completion of the native action only. Only Shortcuts controls permission.
+private let renewalVPNConnectCompleted = "seal.shortcut.vpn.connectCompleted.v1"
+
+// The first visible action is a pure preference. It never opens a connection
+// or resets a pending run when the same shortcut is used for installation.
+struct RenewalVPNModeIntent: LiveActivityIntent {
+    static let title: LocalizedStringResource = "签名或续签成功后自动断开 VPN"
+    static let openAppWhenRun = false
+    @Parameter(title: "签名或续签成功后自动断开 VPN", default: true) var disconnect: Bool
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("签名或续签成功后自动断开 VPN \(\.$disconnect)")
+    }
+
+    func perform() async throws -> some IntentResult & ReturnsValue<String> {
+        .result(value: disconnect ? "disconnect" : "keep")
+    }
+}
+
+struct PrepareRenewalVPNIntent: LiveActivityIntent {
+    static let title: LocalizedStringResource = "检查是否需要连接 VPN"
+    static let openAppWhenRun = false
+    @Parameter(title: "续签后的 VPN 操作", default: "") var vpnMode: String
+
+    @Parameter(title: "操作类型", default: "renew") var route: String
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ReturnsValue<String> {
+        // An installation has an active signing lease. Never consume or reset a renewal ticket.
+        if route == "cleanup" { return .result(value: "install-cleanup") }
+        if route == "install" {
+            let retry = SealAppEnvironment.container?.appsViewModel.requiresWiFiVPNReconnect == true
+            let action = await InstallationVPN.prepare(retryExternal: retry)
+            try Task.checkCancellation()
+            return .result(value: action)
+        }
+        guard route == "renew" else { return .result(value: "skip") }
+        guard let model = await shortcutRenewalModel() else {
+            throw ImportFailure(title: "Seal 尚未就绪", reason: "无法检查续签队列。",
+                                recovery: "打开 Seal 后重新运行快捷指令。", code: "SEAL-RENEW-CELLULAR")
+        }
+        let work = try await model.hasShortcutVPNWork()
+        var active = vpnMode == "disconnect" ? nil : await DeviceTunnelLink.shortcutTunnelSnapshot()
+        if work, active?.isEmpty == false, !SealVPNRoutePolicy.usesBuiltInTunnel,
+           !(await InstallationVPN.hasReachableService()) {
+            // Reassert the configured connection without toggling an unrelated VPN.
+            active = []
+        }
+        try Task.checkCancellation()
+        let firstUse = !UserDefaults.standard.bool(forKey: renewalVPNConnectCompleted)
+        let id = shortcutVPNRun.prepare(hasWork: work, active: active, firstUse: firstUse, mode: vpnMode)
+        let plan = !work ? "预检跳过连接" : (shortcutVPNRun.shouldConnect(id) ? "请求连接指定 VPN" : "沿用当前连接")
+        let mode = vpnMode.isEmpty ? "旧版" : (vpnMode == "disconnect" ? "开启" : "关闭")
+        try? await SealAppEnvironment.container?.logStore?.append(category: .renewal,
+            message: "快捷指令 VPN（\(id.prefix(8))）自动断开\(mode)，\(plan)")
+        return .result(value: id)
+    }
+}
+
+struct RenewalVPNConnectionIntent: LiveActivityIntent {
+    static let title: LocalizedStringResource = "续签前的 VPN 操作"
+    static let openAppWhenRun = false
+    @Parameter(title: "本轮连接") var vpnTicket: String
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ReturnsValue<String> {
+        try Task.checkCancellation()
+        let connect = vpnTicket == "install-connect" || shortcutVPNRun.shouldConnect(vpnTicket)
+        return .result(value: connect ? "connect" : "keep")
+    }
+}
+
+struct ObserveRenewalVPNIntent: LiveActivityIntent {
+    static let title: LocalizedStringResource = "等待本轮 VPN 连接"
+    static let openAppWhenRun = false
+    @Parameter(title: "本轮连接") var vpnTicket: String
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        try Task.checkCancellation()
+        if vpnTicket == "install-connect" { return .result() } // inspect waits for the route.
+        shortcutVPNRun.observedConnectAction(vpnTicket)
+        let deadline = ContinuousClock.now + .seconds(6)
+        var previous: Set<String>?
+        repeat {
+            try Task.checkCancellation()
+            let active = await DeviceTunnelLink.shortcutTunnelSnapshot()
+            // The tunnel may still be acquiring its addresses when Connect returns.
+            guard let active else { break }
+            if !active.isEmpty, previous == active {
+                if shortcutVPNRun.shouldConnect(vpnTicket) {
+                    UserDefaults.standard.set(true, forKey: renewalVPNConnectCompleted)
+                }
+                break
+            }
+            previous = active
+            try await Task.sleep(for: .milliseconds(200))
+        } while ContinuousClock.now < deadline
+        // Device reachability and identity are checked by the renewal channel,
+        // including the offline write stage on cellular.
+        return .result()
+    }
+}
+
+struct FinishRenewalVPNIntent: LiveActivityIntent {
+    static let title: LocalizedStringResource = "核对操作结果与 VPN 设置"
+    static let openAppWhenRun = false
+    @Parameter(title: "本轮连接") var vpnTicket: String
+
+    @Parameter(title: "安装凭据", default: "") var installationID: String
+    @Parameter(title: "自动断开设置", default: "") var vpnMode: String
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ReturnsValue<String> {
+        try Task.checkCancellation()
+        if vpnTicket.hasPrefix("install-") {
+            guard let id = UUID(uuidString: installationID.trimmingCharacters(in: .whitespacesAndNewlines)),
+                  let model = SealAppEnvironment.container?.appsViewModel else { return .result(value: "keep") }
+            let close = await model.consumeInstallationVPN(id: id, mode: vpnMode, ticket: vpnTicket)
+            try Task.checkCancellation()
+            return .result(value: close ? "disconnect" : "keep")
+        }
+        let decision = shortcutVPNRun.consumePlan(vpnTicket)
+        let label = UUID(uuidString: vpnTicket)?.uuidString.prefix(8) ?? "无效"
+        try? await SealAppEnvironment.container?.logStore?.append(category: .renewal,
+            message: "快捷指令 VPN（\(label)）\(decision.rawValue)")
+        try Task.checkCancellation()
+        if decision == .disconnect { SealPacketTunnelController.shared.expectShortcutDisconnect() }
+        return .result(value: decision == .disconnect ? "disconnect" : "keep")
+    }
+}
+
+struct ShouldDisconnectRenewalVPNIntent: LiveActivityIntent {
+    static let title: LocalizedStringResource = "检查续签后是否断开 VPN"
+    static let openAppWhenRun = false
+    @Parameter(title: "本轮连接") var vpnTicket: String
+    @Parameter(title: "全部续签成功后自动断开 VPN", default: false) var disconnect: Bool
+
+    // Installed shortcuts expect the original Boolean output.
+    @MainActor
+    func perform() async throws -> some IntentResult & ReturnsValue<Bool> {
+        let allowed = try await RenewalVPNDecisionIntent.shouldDisconnect(vpnTicket, disconnect: disconnect)
+        return .result(value: allowed)
+    }
+}
+
+struct RenewalVPNDecisionIntent: LiveActivityIntent {
+    static let title: LocalizedStringResource = "续签后的 VPN 操作"
+    static let openAppWhenRun = false
+    @Parameter(title: "本轮连接") var vpnTicket: String
+    @Parameter(title: "全部续签成功后自动断开 VPN", default: true) var disconnect: Bool
+
+    static var parameterSummary: some ParameterSummary {
+        Summary("全部续签成功后自动断开 VPN \(\.$disconnect)") {
+            \.$vpnTicket
+        }
+    }
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ReturnsValue<String> {
+        let allowed = try await Self.shouldDisconnect(vpnTicket, disconnect: disconnect)
+        // A nonempty Boolean output can still be false. Require an exact text match in Shortcuts.
+        return .result(value: allowed ? "disconnect" : "keep")
+    }
+
+    @MainActor
+    fileprivate static func shouldDisconnect(_ vpnTicket: String, disconnect: Bool) async throws -> Bool {
+        try Task.checkCancellation()
+        let allowed = shortcutVPNRun.consume(vpnTicket, disconnect: disconnect)
+        let decision = !disconnect ? "开关关闭，保留连接" : (allowed ? "全部续签成功，请求断开指定 VPN" : "本轮未确认全部成功，保留连接")
+        let store = SealAppEnvironment.container?.logStore
+        try? await store?.append(category: .renewal, message: "快捷指令 VPN：\(decision)")
+        try Task.checkCancellation()
+        if allowed { SealPacketTunnelController.shared.expectShortcutDisconnect() }
+        return allowed
+    }
+}
+
 struct RenewWiFiAndWaitIntent: LiveActivityIntent {
     static let title: LocalizedStringResource = "Wi-Fi 续签并等待结果"
     static let openAppWhenRun = false
+
+    @Parameter(title: "本轮连接", default: "") var vpnTicket: String
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<Bool> {
         let model = await shortcutRenewalModel(action: "wifi")
         let succeeded = await model?.renewOnWiFiAndWaitForShortcut() ?? false
+        shortcutVPNRun.finish(vpnTicket, verified: succeeded && !Task.isCancelled)
         return .result(value: succeeded)
     }
 }
@@ -283,7 +777,7 @@ struct WriteCellularRenewalAndCheckIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<Bool> {
-        guard let viewModel = SealAppEnvironment.container?.appsViewModel,
+        guard let viewModel = await shortcutRenewalModel(),
               let result = try? await viewModel.applyCellularRenewalForShortcut(token: token) else {
             return .result(value: false)
         }
@@ -304,7 +798,7 @@ struct CheckedCellularRenewalStepIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<Bool> {
-        guard let viewModel = SealAppEnvironment.container?.appsViewModel else { return .result(value: false) }
+        guard let viewModel = await shortcutRenewalModel() else { return .result(value: false) }
         if preflightOnly {
             let ready = await viewModel.validatePreparedCellularRenewalForShortcut(token: token)
             return .result(value: ready)
@@ -364,7 +858,7 @@ struct AdvanceStagedCellularRenewalIntent: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<Bool> {
-        let advanced = await SealAppEnvironment.container?.appsViewModel.advanceStagedCellularRenewalForShortcut(token: token)
+        let advanced = await shortcutRenewalModel()?.advanceStagedCellularRenewalForShortcut(token: token)
         return .result(value: advanced == .advanced)
     }
 }
@@ -390,12 +884,17 @@ struct ContinueCellularRenewalWorkflowIntent: LiveActivityIntent {
             return .result(value: "finish")
         }
         let phase = await model.stagedCellularPhaseForShortcut(token: token)
+        guard phase != nil else { return .result(value: "finish") }
         if phase == "restore" {
             guard supportsOnlineRestoration else { return .result(value: "finish") }
             if step == "restore",
                await RequiresCellularRenewalIntent.waitForCellularPath(available: true, timeout: 6),
                await model.confirmStagedCellularRestorationForShortcut(token: token) {
+                model.cellularShortcutRetries.reset(token: token)
                 return .result(value: "online")
+            }
+            if step == "restore", !model.cellularShortcutRetries.allowRetry(token: token) {
+                return .result(value: "finish")
             }
             try await Task.sleep(for: .seconds(2))
             return .result(value: "restore")
@@ -405,11 +904,15 @@ struct ContinueCellularRenewalWorkflowIntent: LiveActivityIntent {
             return .result(value: "online")
         case ("inspect", "write"), ("online", "write"):
             let marked = await model.markStagedCellularOfflineForShortcut(token: token)
-            if !marked { try await Task.sleep(for: .seconds(2)) }
+            if !marked {
+                guard model.cellularShortcutRetries.allowRetry(token: token) else { return .result(value: "finish") }
+                try await Task.sleep(for: .seconds(2))
+            }
             return .result(value: marked ? "offline" : "online")
         case ("online", "prepare"):
             let outcome = await model.advanceStagedCellularRenewalForShortcut(token: token)
             if outcome == .retryOnline || outcome == .retryChannel {
+                guard model.cellularShortcutRetries.allowRetry(token: token) else { return .result(value: "finish") }
                 try await Task.sleep(for: .seconds(2))
                 return .result(value: "online")
             }
@@ -423,10 +926,12 @@ struct ContinueCellularRenewalWorkflowIntent: LiveActivityIntent {
             }
         case ("offline", "write"), ("write", "write"), ("retry", "write"):
             guard await RequiresCellularRenewalIntent.waitForCellularPath(available: false, timeout: 4) else {
+                guard model.cellularShortcutRetries.allowRetry(token: token) else { return .result(value: "finish") }
                 return .result(value: "offline")
             }
             let outcome = await model.advanceStagedCellularRenewalForShortcut(token: token)
             if outcome == .retryChannel {
+                guard model.cellularShortcutRetries.allowRetry(token: token) else { return .result(value: "finish") }
                 try await Task.sleep(for: .seconds(2))
                 return .result(value: "retry")
             }
@@ -449,6 +954,8 @@ struct FinishStagedCellularRenewalIntent: LiveActivityIntent {
     @Parameter(title: "续签凭据")
     var token: String
 
+    @Parameter(title: "本轮连接", default: "") var vpnTicket: String
+
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<String> {
         guard let model = await shortcutRenewalModel() else { return .result(value: "请先打开 Seal。") }
@@ -460,7 +967,9 @@ struct FinishStagedCellularRenewalIntent: LiveActivityIntent {
                 return .result(value: message)
             }
         }
-        return .result(value: await model.finishStagedCellularRenewalForShortcut(token: token))
+        let result = await model.finishStagedCellularRenewalForShortcut(token: token)
+        shortcutVPNRun.finish(vpnTicket, verified: result.verified && !Task.isCancelled)
+        return .result(value: result.message)
     }
 }
 
@@ -473,9 +982,17 @@ struct NeedsStagedCellularRestorationIntent: LiveActivityIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ReturnsValue<Bool> {
-        guard let model = await shortcutRenewalModel() else { return .result(value: false) }
-        guard let interruptedToken = await model.stagedCellularRestorationTokenForShortcut() else {
-            return .result(value: false)
+        guard let interruptedToken = SigningCoordinator.savedCellularRestorationToken() else {
+            guard token.isEmpty, let model = SealAppEnvironment.container?.appsViewModel,
+                  let id = model.interruptedInstallationRestorationID() else { return .result(value: false) }
+            if await DeviceTunnelLink.hasUsableCellular() {
+                model.confirmInstallationRestoration(id: id)
+                return .result(value: false)
+            }
+            guard await RequiresCellularRenewalIntent.waitForCellularPath(available: false, timeout: 2) else {
+                return .result(value: false)
+            }
+            return .result(value: !Task.isCancelled && model.interruptedInstallationRestorationID() == id)
         }
         return .result(value: token.isEmpty || token == interruptedToken)
     }
@@ -489,9 +1006,10 @@ struct ConfirmCellularRestorationIntent: LiveActivityIntent {
     func perform() async throws -> some IntentResult & ReturnsValue<Bool> {
         guard let model = await shortcutRenewalModel() else { return .result(value: false) }
         let interruptedToken = await model.stagedCellularRestorationTokenForShortcut()
-        guard await RequiresCellularRenewalIntent.waitForCellularPath(available: true, timeout: 6) else {
-            return .result(value: false)
-        }
+        let installation = model.interruptedInstallationRestorationID()
+        guard await RequiresCellularRenewalIntent.waitForCellularPath(available: true, timeout: 6),
+              !Task.isCancelled else { return .result(value: false) }
+        if let installation { model.confirmInstallationRestoration(id: installation) }
         if let interruptedToken {
             return .result(value: await model.confirmStagedCellularRestorationForShortcut(token: interruptedToken))
         }
@@ -543,6 +1061,16 @@ private func shortcutRenewalModel(action: String? = nil) async -> AppsViewModel?
 
 @MainActor
 enum ShortcutRenewalActivity {
+    nonisolated static func endSuperseded(_ roundID: String) async {
+        // Acquire and end the SDK handle on the same executor. Only the round ID
+        // crosses the MainActor boundary, never ActivityKit's non-Sendable handle.
+        guard let activity = Activity<RenewalActivityAttributes>.activities.first(where: {
+            $0.attributes.roundID == roundID && ($0.activityState == .active || $0.activityState == .stale)
+        }) else { return }
+        await activity.end(nil, dismissalPolicy: .immediate)
+        await log("旧续签轮已被新轮替代，旧实时活动已结束", level: .info)
+    }
+
     static func start(roundID: String, network: String) async {
         guard activity(roundID) == nil else { return }
         guard ActivityAuthorizationInfo().areActivitiesEnabled else {

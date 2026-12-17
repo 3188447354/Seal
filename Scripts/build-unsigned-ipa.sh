@@ -6,12 +6,6 @@ cd "$repo_root"
 source Scripts/lib/release-config.sh
 source Scripts/lib/xcode-build.sh
 
-# Preserve the delivery hold during the Box rewrite; only compilation is allowed.
-if [[ -f "$repo_root/docs/box/IPA_PACKAGING_HOLD" && "${SEAL_COMPILE_ONLY:-0}" != "1" ]]; then
-  echo "::error::IPA packaging remains on hold during the Box rewrite." >&2
-  exit 2
-fi
-
 # Every distributable package is built from the same optimized Release config.
 if [[ -n "${SEAL_IPA_CONFIGURATION:-}" && "$SEAL_IPA_CONFIGURATION" != "Release" ]]; then
   echo "IPA 分发包统一使用 Release 构建；Debug 仅用于 Xcode 本地调试运行。" >&2
@@ -83,10 +77,6 @@ if [[ "${SEAL_USE_EXISTING_RELEASE_PRODUCT:-0}" != "1" ]]; then
 fi
 
 test -d "$product"
-if [[ "${SEAL_COMPILE_ONLY:-0}" == "1" ]]; then
-  echo "Release compilation complete; no IPA generated."
-  exit 0
-fi
 mkdir -p "$work_dir/package/Payload"
 # Both paths are under build/ on the same filesystem. APFS clones avoid
 # duplicating the uncompressed app while the verified package is staged.
@@ -111,7 +101,7 @@ rm -f "$work_dir/package/Payload/Seal.app/TweakLoader.dylib"
 # Keep test bundles and unexpected components out of every distribution package.
 # Remove only known test artifacts from this staging copy, never from build products.
 python3 - "$work_dir/package/Payload/Seal.app" <<'PYTHON'
-import pathlib, shutil, sys
+import hashlib, pathlib, shutil, sys
 app = pathlib.Path(sys.argv[1])
 # Unsigned distribution must use canonical IDs; signing tools append their own team ID.
 import plistlib
@@ -122,6 +112,15 @@ old_id = main["CFBundleIdentifier"]
 base_id = main.get("SealOriginalBundleIdentifier", "com.mjorb.seal")
 if base_id != "com.mjorb.seal" or not (old_id == base_id or old_id.startswith(base_id + ".")):
     raise SystemExit("Unexpected Seal bundle identity")
+# The guide is offline-only. Check the signed original before replacing the last good IPA.
+key = hashlib.sha256(base_id.lower().encode()).hexdigest()
+shortcut = pathlib.Path("RenewalShortcuts") / key / "SealRenewal.shortcut"
+source = pathlib.Path("Seal/Resources") / shortcut
+if not source.is_file() or not (app / shortcut).is_file():
+    raise SystemExit("Missing bundled Seal renewal shortcut")
+workflow = source.read_bytes()
+if not workflow.startswith(b"AEA1") or (app / shortcut).read_bytes() != workflow:
+    raise SystemExit("Invalid or stale bundled Seal renewal shortcut")
 main["CFBundleIdentifier"] = base_id
 with main_info.open("wb") as f:
     plistlib.dump(main, f, fmt=plistlib.FMT_BINARY, sort_keys=False)
@@ -201,6 +200,9 @@ seeded.extend(
 if len(set(seeded)) != 129:
     raise SystemExit("Seeded Seal keychain groups must be unique")
 entitlements["keychain-access-groups"] = seeded
+# wd 蜂窝安装 DNS：主 App 种子同时带 dns-settings（合并前 wd 单独用
+# SealDNS.entitlements 种子；Box 种子不得把它挤掉）。
+entitlements["com.apple.developer.networking.networkextension"] = ["dns-settings"]
 
 with open(output_path, "wb") as output:
     plistlib.dump(entitlements, output, fmt=plistlib.FMT_XML, sort_keys=False)
@@ -295,6 +297,9 @@ if b"SEALTEAM00.com.mjorb.seal" in liveprocess.replace(
         b"SEALTEAM00.com.mjorb.seal.BoxLiveProcess", b"").replace(
         b"SEALTEAM00.com.mjorb.seal.box.shared", b""):
     raise SystemExit("BoxLiveProcess seed must not contain Seal's own credential group")
+main_binary = (app / "Seal").read_bytes()
+if b"dns-settings" not in main_binary:
+    raise SystemExit("Seal seed is missing dns-settings")
 tunnel = (app / "PlugIns/SealTunnel.appex/SealTunnel").read_bytes()
 for needle in (b"com.apple.developer.networking.networkextension",
                b"packet-tunnel-provider"):

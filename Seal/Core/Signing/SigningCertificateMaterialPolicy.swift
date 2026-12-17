@@ -28,12 +28,26 @@ struct SigningCertificateRotationCandidate: Equatable, Sendable {
     let serialNumber: String
     let reason: SigningCertificateRotationReason
     let isRunningSealCertificate: Bool
+
+    var permitsDirectRotation: Bool { isRunningSealCertificate && reason != .missingPrivateKey }
 }
 
 /// 清理只能判断是否有私钥；签名还必须检查该私钥对应证书的有效期。
 /// 有材料但暂时不可复用的证书不能被当成孤儿自动撤销。
 enum SigningCertificateMaterialPolicy {
     static let minimumRemainingLifetime: TimeInterval = 7 * 24 * 3600
+
+    static func permitsAutomaticCleanup(_ certificate: ApplePortalCertificateSnapshot, now: Date = Date()) -> Bool {
+        // Another installation can still have the key even when this device reports no references.
+        guard !certificate.hasLocalPrivateKey, let expiry = certificate.expirationDate else { return false }
+        return expiry <= now && CertificateCleanupPolicy.isIOSDevelopmentCertificate(name: certificate.certificateName)
+    }
+
+    static func canImport(_ certificate: ApplePortalCertificateSnapshot, now: Date = Date()) -> Bool {
+        guard !certificate.hasLocalPrivateKey else { return false }
+        // Missing expiry is checked against the signed certificate at import.
+        return certificate.expirationDate.map { $0.timeIntervalSince(now) > minimumRemainingLifetime } ?? true
+    }
 
     static func externalSealSerial(
         isSeal: Bool,
@@ -137,6 +151,73 @@ enum SigningCertificateMaterialPolicy {
         case .invalidValidity: return 0
         case .insufficientLifetime: return 1
         case .missingPrivateKey: return 2
+        }
+    }
+}
+
+/// 同轮共享明确的额度拒绝和创建结果未确认的错误，避免其他项继续申请。
+actor RenewalCertificateRound {
+    @TaskLocal static var current: RenewalCertificateRound?
+    private var limits: [UUID: ImportFailure] = [:]
+    private var creatingOrCreated: Set<String> = []
+
+    // 只要 Apple 可能已接受请求，就不允许同轮再次申请。明确拒绝时才允许释放名额后重试。
+    func beginCreation(team: String) -> Bool {
+        creatingOrCreated.insert(team).inserted
+    }
+
+    func rejectedCreation(team: String) {
+        creatingOrCreated.remove(team)
+    }
+
+    func limit(for account: UUID) -> ImportFailure? { limits[account] }
+
+    func record(_ error: Error, for account: UUID) {
+        guard let failure = error as? ImportFailure,
+              ["SEAL-CERT-204a", "SEAL-CERT-204b", "SEAL-CERT-204e",
+               "SEAL-CERT-209b", "SEAL-CERT-209d", "SEAL-CERT-215c"].contains(failure.code) else { return }
+        limits[account] = failure
+    }
+}
+
+/// actor 在网络 await 处可重入。按账号串行提交完整签名，描述文件快路径和安装不占用此锁。
+actor SigningMaterialQueue {
+    static let shared = SigningMaterialQueue()
+    private var waiting: [UUID: [CheckedContinuation<Void, Never>]] = [:]
+
+    private func acquire(_ id: UUID) async {
+        if waiting[id] == nil {
+            waiting[id] = []
+            return
+        }
+        await withCheckedContinuation { waiting[id, default: []].append($0) }
+    }
+
+    private func release(_ id: UUID) {
+        if waiting[id]?.isEmpty == false {
+            waiting[id]?.removeFirst().resume()
+        } else {
+            waiting.removeValue(forKey: id)
+        }
+    }
+
+    func withAccess<T: Sendable>(
+        _ id: UUID,
+        isolation: isolated (any Actor)? = #isolation,
+        operation: () async throws -> T
+    ) async throws -> T {
+        try Task.checkCancellation()
+        await acquire(id)
+        do {
+            try Task.checkCancellation()
+            if let limit = await RenewalCertificateRound.current?.limit(for: id) { throw limit }
+            let result = try await operation()
+            await release(id)
+            return result
+        } catch {
+            await RenewalCertificateRound.current?.record(error, for: id)
+            await release(id)
+            throw error
         }
     }
 }

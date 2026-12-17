@@ -13,6 +13,10 @@ enum FailureClassifier {
             return failure
         }
 
+        if case CredentialVaultFileStoreError.missingEncryptionKey = error {
+            return CredentialRecoveryPolicy.unavailableKeyFailure(operation: operation)
+        }
+
         if [.sign, .renew, .batchRenew].contains(operation),
            DeviceChannelTransientPolicy.isTransientChannelFailure(error) {
             return ImportFailure(

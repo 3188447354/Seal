@@ -40,6 +40,54 @@ final class InstalledAppScanner: Sendable {
         }
     }
 
+    /// 前台列表核验只读取标识，避免为整台设备的应用逐个加载 Bundle 和签名信息。
+    func installedIdentifiers() async -> Set<String>? {
+        await Task.detached(priority: .utility) { () -> Set<String>? in
+            guard let workspaceClass = NSClassFromString("LSApplicationWorkspace") as? NSObject.Type,
+                  let workspace = workspaceClass.perform(NSSelectorFromString("defaultWorkspace"))?
+                    .takeUnretainedValue() as? NSObject,
+                  let lists = Self.installedApplicationProxyLists(from: workspace) else { return nil }
+            var identifiers = Set<String>()
+            for list in lists {
+                for proxy in list {
+                    guard !Self.isUninstalled(proxy) else { continue }
+                    if let id = InstalledAppRefreshProbePolicy.normalizedBundleIdentifier(
+                        Self.stringValue("bundleIdentifier", on: proxy)
+                    ) { identifiers.insert(id) }
+                }
+            }
+            return identifiers.isEmpty ? nil : identifiers
+        }.value
+    }
+
+    /// 两个本机视图均能看到当前 Seal 时才核对缺失项。保留卸载保留数据的占位应用。
+    func confirmedMissingApplications(_ ids: [String], firstSnapshot: Set<String>) async -> Set<String> {
+        guard !ids.isEmpty, let control = Bundle.main.bundleIdentifier,
+              firstSnapshot.contains(control.lowercased()) else { return [] }
+        return await Task.detached(priority: .utility) { () -> Set<String> in
+            guard let type = NSClassFromString("LSApplicationWorkspace") as? NSObject.Type,
+                  let workspace = type.perform(NSSelectorFromString("defaultWorkspace"))?.takeUnretainedValue() as? NSObject,
+                  let lists = Self.installedApplicationProxyLists(from: workspace), lists.count == 2 else { return [] }
+            let snapshots = lists.map { list in
+                Set(list.compactMap { proxy -> String? in
+                    guard !Self.isUninstalled(proxy) else { return nil }
+                    return InstalledAppRefreshProbePolicy.normalizedBundleIdentifier(
+                        Self.stringValue("bundleIdentifier", on: proxy)
+                    )
+                })
+            }
+            guard snapshots.allSatisfy({ $0.count > 1 && $0.contains(control.lowercased()) }) else { return [] }
+            return Set(ids.filter { id in
+                guard !firstSnapshot.contains(id.lowercased()),
+                      snapshots.allSatisfy({ !$0.contains(id.lowercased()) }) else { return false }
+                if let proxy = Self.applicationProxy(for: id) {
+                    return Self.isUninstalled(proxy)
+                }
+                return !SealInstalledAppMarker.isDeclared(for: id)
+            })
+        }.value
+    }
+
     /// 只读取指定候选应用的系统图标，避免为整台设备上的应用解码图像。
     func scanIconData(for normalizedBundleIdentifiers: Set<String>) async -> [String: Data] {
         guard normalizedBundleIdentifiers.isEmpty == false else { return [:] }
@@ -53,14 +101,76 @@ final class InstalledAppScanner: Sendable {
     }
 
     func installedArtifactMarker(for bundleIdentifier: String) async -> String? {
+        await installedCopy(for: bundleIdentifier, requireInstalledCopy: false)?.marker
+    }
+
+    func installedCopy(
+        for bundleIdentifier: String, requireInstalledCopy: Bool = true
+    ) async -> SignedArtifactSnapshot.InstalledCopy? {
         #if targetEnvironment(simulator)
         return nil
         #else
-        return await Task.detached(priority: .utility) {
+        return await Task.detached(priority: .utility) { () -> SignedArtifactSnapshot.InstalledCopy? in
+            guard let proxy = Self.applicationProxy(for: bundleIdentifier) else { return nil }
+            let installed = Self.booleanValue("isInstalled", on: proxy)
+            let placeholder = Self.booleanValue("isPlaceholder", on: proxy)
+            guard installed != false, placeholder != true else { return nil }
+            if requireInstalledCopy, installed != true || placeholder != false { return nil }
+            // Read the installed plist directly. Bundle(url:) may still carry the
+            // previous Info.plist when the original path was reused.
+            var info: [String: Any]?
+            if let url = Self.readableBundleURL(from: proxy),
+               let data = try? Data(contentsOf: url.appending(path: "Info.plist"), options: .mappedIfSafe) {
+                info = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+            }
+            let proxyID = Self.stringValue("bundleIdentifier", on: proxy)
+            let complete = info?["CFBundleIdentifier"] as? String == bundleIdentifier
+                && (info?["UTExportedTypeDeclarations"] == nil || info?["UTExportedTypeDeclarations"] is [[String: Any]])
+            if info == nil { info = Self.infoDictionary(on: proxy) }
+            guard let id = (info?["CFBundleIdentifier"] as? String) ?? proxyID,
+                  id.caseInsensitiveCompare(bundleIdentifier) == .orderedSame,
+                  proxyID == nil || proxyID == id else { return nil }
+            let marker = info.flatMap { SealInstalledAppMarker.artifactIdentifier(in: $0) }
+            return .init(
+                bundleID: id,
+                version: info?["CFBundleShortVersionString"] as? String
+                    ?? Self.stringValue("bundleShortVersionString", on: proxy) ?? "",
+                build: info?["CFBundleVersion"] as? String ?? Self.stringValue("bundleVersion", on: proxy) ?? "",
+                team: Self.stringValue("teamID", on: proxy),
+                marker: marker, verifiedMarkerAbsence: complete && marker == nil
+            )
+        }.value
+        #endif
+    }
+
+    private static func debugPermission(on proxy: NSObject) -> Bool? {
+        let selector = NSSelectorFromString("entitlements")
+        guard proxy.responds(to: selector),
+              let values = proxy.perform(selector)?.takeUnretainedValue() as? [String: Any],
+              !values.isEmpty else { return nil }
+        return JITEligibility.permission(in: values)
+    }
+
+    /// Local evidence only. Never open a device session or inspect an IPA draft for the drawer.
+    func jitPermission(for bundleIdentifier: String) async -> Bool? {
+        #if targetEnvironment(simulator)
+        return nil
+        #else
+        return await Task.detached(priority: .utility) { () -> Bool? in
             guard let proxy = Self.applicationProxy(for: bundleIdentifier),
-                  let url = Self.readableBundleURL(from: proxy),
-                  let info = Bundle(url: url)?.infoDictionary else { return nil }
-            return SealInstalledAppMarker.artifactIdentifier(in: info)
+                  let id = Self.stringValue("bundleIdentifier", on: proxy),
+                  id.caseInsensitiveCompare(bundleIdentifier) == .orderedSame else { return nil }
+            if Self.isUninstalled(proxy) || Self.booleanValue("isPlaceholder", on: proxy) == true { return false }
+            if let permission = Self.debugPermission(on: proxy) { return permission }
+            guard let root = Self.readableBundleURL(from: proxy),
+                  let data = try? Data(contentsOf: root.appendingPathComponent("Info.plist"), options: .mappedIfSafe),
+                  let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+                  plist["CFBundleIdentifier"] as? String == id,
+                  let name = plist["CFBundleExecutable"] as? String, !name.isEmpty,
+                  name == (name as NSString).lastPathComponent, name != ".", name != ".." else { return nil }
+            let executable = root.appendingPathComponent(name).resolvingSymlinksInPath()
+            guard executable.deletingLastPathComponent().path == root.resolvingSymlinksInPath().path else { return nil }
+            return AppBundleSigningIdentityReader().allowsJITDebugging(executableURL: executable)
         }.value
         #endif
     }
@@ -132,7 +242,8 @@ final class InstalledAppScanner: Sendable {
         // the compatibility selector is not silently omitted.
         for applications in appLists {
             for application in applications {
-                guard let bundleIdentifier = application.value(forKey: "bundleIdentifier") as? String else {
+                guard !isUninstalled(application),
+                      let bundleIdentifier = application.value(forKey: "bundleIdentifier") as? String else {
                     continue
                 }
                 let normalized = bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -233,6 +344,11 @@ final class InstalledAppScanner: Sendable {
         return application.perform(selector)?.takeUnretainedValue() as? [String: Any]
     }
 
+    private static func isUninstalled(_ proxy: NSObject) -> Bool {
+        guard booleanValue("isInstalled", on: proxy) == false else { return false }
+        return booleanValue("isPlaceholder", on: proxy) == false
+    }
+
     private static func applicationProxy(for bundleIdentifier: String) -> NSObject? {
         guard let proxyType = NSClassFromString("LSApplicationProxy") as? NSObject.Type else { return nil }
         let selector = NSSelectorFromString("applicationProxyForIdentifier:")
@@ -296,6 +412,11 @@ final class InstalledAppScanner: Sendable {
         let selector = NSSelectorFromString(property)
         guard object.responds(to: selector) else { return nil }
         return object.perform(selector)?.takeUnretainedValue() as? String
+    }
+
+    private static func booleanValue(_ property: String, on object: NSObject) -> Bool? {
+        guard object.responds(to: NSSelectorFromString(property)) else { return nil }
+        return (object.value(forKey: property) as? NSNumber)?.boolValue
     }
 
     private static func iconPNGData(from application: NSObject) -> Data? {

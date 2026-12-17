@@ -2,10 +2,12 @@ import Foundation
 import Network
 import NetworkExtension
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 struct PairingSettingsView: View {
     @ObservedObject var viewModel: SettingsViewModel
+    @ObservedObject private var binding = DeviceBindingController.shared
     @ObservedObject private var tunnel = SealPacketTunnelController.shared
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
@@ -24,8 +26,16 @@ struct PairingSettingsView: View {
     @State private var cellularAvailable: Bool?
     @State private var networkRevision = 0
     @State private var observedTunnelInterface: Bool?
+    @AppStorage(SealVPNRoutePolicy.builtInVPNPreferenceKey) private var allowsAutomaticLoopback = false
     private var verifiedConnection: VerifiedDeviceConnection? {
         viewModel.pairingRecord?.isPaired == true ? viewModel.foregroundDeviceConnection : nil
+    }
+    @Environment(\.pairingTabActive) private var pairingTabActive
+    @Environment(\.dynamicTypeSize) private var pairingTypeSize
+    @State private var pairingPageVisible = false
+    private var canPresentHint: Bool {
+        PairingHintPolicy.shouldPresent(tabActive: pairingTabActive, pageVisible: pairingPageVisible,
+                                        foreground: scenePhase == .active)
     }
     @State private var lastAutomaticConnectionHint: String?
     @State private var presentedConnectionHint: (message: String, deadline: ContinuousClock.Instant)?
@@ -43,6 +53,10 @@ struct PairingSettingsView: View {
     var body: some View {
         pairingFilePresentation
             .sealScreenBackground()
+            .onAppear { pairingPageVisible = true }
+            .onChange(of: canPresentHint) { _, visible in
+                if !visible { presentedConnectionHint = nil }
+            }
             .task(id: automaticConnectionHint) { await presentAutomaticConnectionHint() }
             .task(id: scenePhase == .active && wifiAvailable == false && cellularAvailable == false) {
                 await monitorOfflineHintSuppression()
@@ -50,16 +64,23 @@ struct PairingSettingsView: View {
             .onChange(of: automaticConnectionHint) { _, message in
                 if presentedConnectionHint?.message == lastAutomaticConnectionHint,
                    presentedConnectionHint?.message != message { presentedConnectionHint = nil }
-                if message == nil { lastAutomaticConnectionHint = nil }
+                if canPresentHint && message == nil { lastAutomaticConnectionHint = nil }
             }
             .onDisappear {
-                lastAutomaticConnectionHint = nil
+                pairingPageVisible = false
                 presentedConnectionHint = nil
             }
-            .task { await tunnel.refreshStatus() }
-            .task { await observeNetworkInterface(.wifi) }
-            .task { await observeNetworkInterface(.cellular) }
-            .task(id: networkRevision) { await checkAfterNetworkChange() }
+            .task(id: scenePhase) {
+                if scenePhase == .active { await tunnel.refreshStatus(reload: true) }
+            }
+            .task(id: scenePhase) {
+                guard scenePhase == .active else { return }
+                await observeNetworkAvailability()
+            }
+            .task(id: networkRevision) {
+                await tunnel.refreshStatus()
+                await checkAfterNetworkChange()
+            }
             .task(id: manualCheckRequest) {
                 guard manualCheckRequest != nil else { return }
                 let result = await viewModel.testLocalDevVPN()
@@ -89,21 +110,6 @@ struct PairingSettingsView: View {
 
     private var pairingScreen: some View {
         ScrollView(showsIndicators: false) {
-            if firstRunFocus?.step == .pairing {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(presentationPolicy.usesPhonePairing
-                         ? "首次设置 · 点「开始设备配对」，按系统提示完成配对。"
-                         : "首次设置 · 先在电脑上用 iLoader 导出配对文件，再回到这里导入。")
-                        .font(.subheadline.weight(.medium))
-                        .foregroundStyle(Color.sealAccent)
-                    Text(SealPairingGuide.connectionRequirements)
-                        .font(.subheadline)
-                        .foregroundStyle(Color.sealTextSecondary)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 20)
-                .padding(.top, 12)
-            }
             pairingContent
         }
         .navigationTitle("设备")
@@ -126,7 +132,7 @@ struct PairingSettingsView: View {
     private var pairingFilePresentation: some View {
         pairingScreen
             .background {
-                SealLocalFilePicker(isPresented: isFileImporterPresented, contentTypes: [.item],
+                SealLocalFilePicker(isPresented: isFileImporterPresented, contentTypes: [.data],
                                     stagesPickedFiles: false) { result in
                     isFileImporterPresented = false
                     switch result {
@@ -196,7 +202,7 @@ struct PairingSettingsView: View {
 
     private func monitorTunnelInterface() async {
         while !Task.isCancelled {
-            readTunnelInterface()
+            await readTunnelInterface()
             do { try await Task.sleep(for: .seconds(3), tolerance: .seconds(1)) }
             catch { return }
         }
@@ -281,7 +287,6 @@ struct PairingSettingsView: View {
            [.fileUnreadable, .deviceMismatch, .credentialsRejected].contains(status) {
             return .repair
         }
-        if shouldSuggestPairingRecovery { return .repair }
         if case .failed(let failure) = viewModel.diagnosticState, failure.action == .repairPairing {
             return .repair
         }
@@ -320,57 +325,69 @@ struct PairingSettingsView: View {
             }
             .sealPrimaryAction(cornerRadius: 12)
         case .externalVPN:
-            VStack(spacing: 10) {
-                Text("连接可用的设备隧道后，切回 Seal 会自动检查。")
-                    .font(.footnote)
-                    .foregroundStyle(Color.sealTextSecondary)
-                    .multilineTextAlignment(.center)
-                Button("打开 LocalDevVPN（可选）") {
-                    openURL(LocalDevVPNLink.enableAndReturn) { opened in
-                        if !opened { openURL(LocalDevVPNLink.appStore) }
-                    }
-                }
-                .sealOutlineAction(cornerRadius: 12)
-            }
+            Text("开启回环 VPN 后，返回 Seal 会自动检查。")
+                .font(.footnote)
+                .foregroundStyle(Color.sealTextSecondary)
+                .multilineTextAlignment(.center)
         case .repair, nil:
             EmptyView()
         }
     }
 
-    @ViewBuilder
     private var builtInVPNSetting: some View {
-        if SealVPNRoutePolicy.supportsBuiltInTunnel {
-            Toggle(isOn: Binding(get: { tunnel.isEnabled }, set: { viewModel.setBuiltInVPNEnabled($0) })) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Seal 内置回环")
-                        .font(.body.weight(.medium))
-                    Text(tunnel.statusText)
-                        .font(.footnote)
-                        .foregroundStyle(Color.sealTextSecondary)
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("内置回环")
+                    .font(.body.weight(.medium))
+                Text(tunnel.statusText)
+                    .font(.footnote)
+                    .foregroundStyle(Color.sealTextSecondary)
+            }
+            Spacer(minLength: 0)
+            if tunnel.isConfigured && !tunnel.isEnabled && !tunnel.isBusy {
+                Menu {
+                    Button(allowsAutomaticLoopback ? "暂停按需连接" : "允许按需连接") {
+                        tunnel.setAutomaticUse(!allowsAutomaticLoopback)
+                    }
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(allowsAutomaticLoopback ? "按需连接" : "手动连接")
+                        Image(systemName: "chevron.down").imageScale(.small)
+                    }.font(.footnote).frame(minHeight: 44)
                 }
             }
-            .tint(Color.sealAccent)
-            .padding(16)
-            .sealContentCard(.standard)
-            .onChange(of: tunnel.connectionMessage) { _, message in
-                guard let message else { return }
+            Toggle("内置回环", isOn: Binding(get: { tunnel.isEnabled }, set: { viewModel.setBuiltInVPNEnabled($0) }))
+                .labelsHidden()
+                .accessibilityValue(tunnel.statusText)
+                .fixedSize()
+        }
+        .tint(Color.sealAccent)
+        .padding(.vertical, 12)
+        .disabled(tunnel.isBusy)
+        .alert("切换到内置回环？", isPresented: $tunnel.asksToSwitchVPN) {
+            Button("取消", role: .cancel) {}
+            Button("切换") { tunnel.setEnabled(true, confirmedSwitch: true) }
+        } message: {
+            Text("切换后，当前 VPN 可能会断开。")
+        }
+        .onChange(of: tunnel.connectionMessage) { _, message in
+            guard let message else { return }
+            Task {
+                await viewModel.recordNetworkStep("Seal 内置回环 · \(message)",
+                    wifi: wifiAvailable, cellular: cellularAvailable)
+            }
+        }
+        .onChange(of: tunnel.status) { _, status in
+            if let statusText = Self.builtInTunnelLogStatus(status) {
                 Task {
-                    await viewModel.recordNetworkStep("Seal 内置回环 · \(message)",
+                    await viewModel.recordNetworkStep("Seal 内置回环 · \(statusText)",
                         wifi: wifiAvailable, cellular: cellularAvailable)
                 }
             }
-            .onChange(of: tunnel.status) { _, status in
-                if let statusText = Self.builtInTunnelLogStatus(status) {
-                    Task {
-                        await viewModel.recordNetworkStep("Seal 内置回环 · \(statusText)",
-                            wifi: wifiAvailable, cellular: cellularAvailable)
-                    }
-                }
-                guard status == .connected, tunnel.isEnabled,
-                      viewModel.pairingRecord?.validationStatus == .unverified else { return }
-                Task {
-                    await viewModel.automaticallyCheckSavedDeviceConnection(prefersCellularLoopback: prefersCellularLoopback)
-                }
+            guard status == .connected, tunnel.isEnabled,
+                  viewModel.pairingRecord?.validationStatus == .unverified else { return }
+            Task {
+                await viewModel.automaticallyCheckSavedDeviceConnection(prefersCellularLoopback: prefersCellularLoopback)
             }
         }
     }
@@ -394,31 +411,99 @@ struct PairingSettingsView: View {
     }
 
     private var pairingContent: some View {
-        VStack(spacing: 20) {
+        VStack(spacing: 16) {
             pairingHero
-            pairingProgress
-            if runsConnectionDiagnosticOnAppear {
-                connectionDiagnostic
-            }
-            connectionDetails
-            builtInVPNSetting
-            if presentationPolicy.usesPhonePairing {
-                if case let .showingCode(code) = viewModel.phonePairingState {
-                    pairingCode(code)
+            if showsPhoneProgress { phonePairingProgress }
+            pairingWorkflow
+            if runsConnectionDiagnosticOnAppear { connectionDiagnostic }
+            if SealVPNRoutePolicy.supportsBuiltInTunnel {
+                SealAdaptivePair(minimum: 300) {
+                    connectionDetails
+                } secondary: {
+                    builtInVPNSetting
+                        .padding(.horizontal, 16)
+                        .sealContentCard(.standard)
                 }
-                phonePairingAction
             } else {
-                switch viewModel.pairingRecord?.validationStatus {
-                case nil, .fileUnreadable, .deviceMismatch, .credentialsRejected:
-                    acquisitionGuide
-                default:
-                    EmptyView()
-                }
-                pairingFileActions
+                connectionDetails
             }
+            if !showsPairingSetup { pairingManagement }
         }
         .padding(20)
-        .sealReadableWidth()
+        .sealReadableWidth(SealLayoutMetrics.workspaceWidth)
+    }
+
+    private var awaitingFirstVerification: Bool {
+        guard viewModel.pairingRecord != nil, viewModel.pairingRecord?.isPaired != true,
+              connectionRecovery != .repair else { return false }
+        switch viewModel.pairingRecord?.validationStatus {
+        case .unverified, .validating: return true
+        default: return false
+        }
+    }
+
+    private var phoneHostIsActive: Bool {
+        switch viewModel.phonePairingState {
+        case .preparing, .requestingLocalNetwork, .waitingForSystemConfirmation, .showingCode: return true
+        default: return false
+        }
+    }
+
+    private var showsPairingSetup: Bool {
+        phoneHostIsActive || viewModel.phonePairingState == .savingCredentials || viewModel.isImportingPairingFile
+            || viewModel.pairingRecord?.isPaired != true || connectionRecovery == .repair
+    }
+
+    @ViewBuilder
+    private var pairingWorkflow: some View {
+        if showsPairingSetup {
+            VStack(alignment: .leading, spacing: 16) {
+                Text(presentationPolicy.usesPhonePairing
+                     ? "在 iPhone 上配对" : "使用电脑配对")
+                    .font(.headline)
+                    .accessibilityAddTraits(.isHeader)
+                if !showsPhoneProgress { pairingProgress }
+                if presentationPolicy.usesPhonePairing && phoneHostIsActive {
+                    phonePairingAction
+                } else if viewModel.phonePairingState == .savingCredentials {
+                    busyStep("正在保存配对信息…")
+                } else if viewModel.isImportingPairingFile {
+                    busyStep("正在导入配对文件…")
+                } else if awaitingFirstVerification {
+                    verifySavedPairing
+                } else if presentationPolicy.usesPhonePairing {
+                    phoneSetup
+                } else {
+                    acquisitionGuide
+                    pairingFileImportButton(isPrimary: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(18)
+            .sealContentCard(.standard)
+            if presentationPolicy.showsPairingFileImport, awaitingFirstVerification,
+               !viewModel.isImportingPairingFile {
+                pairingManagement
+            }
+        } else {
+            if connectionRecovery != nil {
+                connectionRecoveryAction
+            } else if !canUseCurrentConnection, tunnelInterfacePresent == false,
+                      wifiAvailable == true || cellularAvailable == true {
+                setupTunnelAction
+            }
+        }
+    }
+
+    private var pairingManagement: some View {
+        VStack(spacing: 10) {
+            if presentationPolicy.usesPhonePairing {
+                phoneStartButton("重新配对", isPrimary: false)
+            } else {
+                pairingFileImportButton(isPrimary: false)
+                pairingFileExportButton
+            }
+        }
     }
 
     private var pairingHero: some View {
@@ -432,7 +517,9 @@ struct PairingSettingsView: View {
         }
         let isWaiting = usesPhonePairing ? isPhonePairingWaiting
             : viewModel.pairingRecord?.validationStatus == .validating
-        return VStack(spacing: 10) {
+        let compact = SealTabBackground.isDuo && !showsPairingSetup && !pairingTypeSize.isAccessibilitySize
+        let layout = compact ? AnyLayout(HStackLayout(spacing: 14)) : AnyLayout(VStackLayout(spacing: 10))
+        return layout {
             Group {
                 if presentation.icon == "custom.pairingCode" {
                     Image("PairingCodeIcon")
@@ -441,60 +528,77 @@ struct PairingSettingsView: View {
                         .frame(width: 42, height: 42)
                 } else {
                     Image(systemName: presentation.icon)
-                        .font(.system(size: 42, weight: .medium))
+                        .font(.system(size: compact ? 30 : 42, weight: .medium))
                         // 配对等待态（准备／系统确认／验证中）：图标轻呼吸。
                         .symbolEffect(.pulse, isActive: isWaiting)
                 }
             }
             .foregroundStyle(presentation.color)
-            Text(presentation.title)
-                .font(.title2.weight(.semibold))
-            Text(presentation.detail)
-                .font(.subheadline)
-                .foregroundStyle(Color.sealTextSecondary)
-                .multilineTextAlignment(.center)
-                .singleLine()
+            VStack(alignment: compact ? .leading : .center, spacing: 6) {
+                Text(presentation.title)
+                    .font(.title2.weight(.semibold))
+                    .multilineTextAlignment(compact ? .leading : .center)
+                    .accessibilityAddTraits(.isHeader)
+                Text(presentation.detail)
+                    .font(.subheadline)
+                    .foregroundStyle(Color.sealTextSecondary)
+                    .multilineTextAlignment(compact ? .leading : .center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.trailing, compact ? 40 : 0)
         }
-        .frame(maxWidth: .infinity)
-        .padding(24)
+        .frame(maxWidth: .infinity, alignment: compact ? .leading : .center)
+        .padding(compact ? 18 : 24)
         .sealContentCard(.prominent)
         .overlay(alignment: .topTrailing) {
-            SealConnectionHint(
-                guidance: automaticConnectionHint ?? connectionHintGuidance,
-                warning: connectionWarning ?? missingConnectionHint,
-                entryDeadline: presentedConnectionHint?.deadline,
-                entryMessage: presentedConnectionHint?.message,
-                onDismissEntry: { presentedConnectionHint = nil },
-                automaticallyShowsWarning: false
-            )
-            .disabled(automaticConnectionHint == nil && presentedConnectionHint == nil)
-            .padding(.top, 4)
-            .padding(.trailing, 14)
+            if canPresentHint {
+                SealConnectionHint(
+                    guidance: automaticConnectionHint ?? connectionHintGuidance,
+                    warning: connectionWarning ?? missingConnectionHint,
+                    entryDeadline: presentedConnectionHint?.deadline,
+                    entryMessage: presentedConnectionHint?.message,
+                    onDismissEntry: { presentedConnectionHint = nil },
+                    automaticallyShowsWarning: false
+                )
+                .padding(.top, 4)
+                .padding(.trailing, 14)
+            }
         }
     }
 
-    private var pairingProgress: some View {
-        let usesPhonePairing = presentationPolicy.usesPhonePairing
-        let current = usesPhonePairing ? phoneProgressIndex : pairingFileProgressIndex
-        return HStack(spacing: 8) {
-            pairingStep(usesPhonePairing ? "开发者模式" : "准备文件", index: 0, current: current)
-            pairingStep(usesPhonePairing ? "设备配对" : "导入文件", index: 1, current: current)
-            pairingStep(usesPhonePairing ? SealVPNRoutePolicy.activeTunnelName : "验证连接", index: 2, current: current)
-            pairingStep("完成", index: 3, current: current)
+    private var showsPhoneProgress: Bool {
+        presentationPolicy.usesPhonePairing && !SealTabBackground.isDuo
+    }
+
+    private var phoneProgressIndex: Int {
+        switch viewModel.phonePairingState {
+        case .preparing, .requestingLocalNetwork:
+            return 0
+        case .waitingForSystemConfirmation, .showingCode, .savingCredentials:
+            return 1
+        case .idle, .waitingForLocalDevVPN, .completed, .failed:
+            break
+        }
+        if connectionRecovery == .repair { return 1 }
+        // 保存配对信息不代表已通过设备验证。
+        if hasStablePairing { return 3 }
+        if awaitingFirstVerification || viewModel.phonePairingState == .waitingForLocalDevVPN { return 2 }
+        if case .failed = viewModel.phonePairingState { return 1 }
+        return 0
+    }
+
+    private var phonePairingProgress: some View {
+        HStack(spacing: 8) {
+            phoneStep("开发者模式", index: 0)
+            phoneStep("设备配对", index: 1)
+            phoneStep(SealVPNRoutePolicy.activeTunnelName, index: 2)
+            phoneStep("完成", index: 3)
         }
     }
 
-    private var pairingFileProgressIndex: Int {
-        guard let pairing = viewModel.pairingRecord else { return 0 }
-        switch pairing.validationStatus {
-        case .verified: return pairing.isPaired ? 4 : 2
-        case .unverified, .validating: return 2
-        case .deviceMismatch, .fileUnreadable, .credentialsRejected: return 1
-        }
-    }
-
-    private func pairingStep(_ title: String, index: Int, current: Int) -> some View {
-        VStack(spacing: 8) {
+    private func phoneStep(_ title: String, index: Int) -> some View {
+        let current = phoneProgressIndex
+        return VStack(spacing: 8) {
             Capsule()
                 .fill(index < current ? Color.sealSuccess : index == current ? Color.sealAccent : Color.sealHairline)
                 .frame(height: 6)
@@ -505,6 +609,50 @@ struct PairingSettingsView: View {
                 .minimumScaleFactor(0.78)
         }
         .frame(maxWidth: .infinity)
+    }
+
+    private var pairingProgress: some View {
+        let usesPhonePairing = presentationPolicy.usesPhonePairing
+        let current: Int
+        if usesPhonePairing && phoneHostIsActive {
+            switch viewModel.phonePairingState {
+            case .waitingForSystemConfirmation, .showingCode: current = 1
+            default: current = 0
+            }
+        } else if awaitingFirstVerification {
+            current = 2
+        } else if viewModel.phonePairingState == .savingCredentials || viewModel.isImportingPairingFile {
+            current = 1
+        } else {
+            current = 0
+        }
+        return HStack(spacing: 8) {
+            pairingStep(usesPhonePairing ? "准备" : "电脑导出", index: 0, current: current)
+            pairingStep(usesPhonePairing ? "系统确认" : "导入文件", index: 1, current: current)
+            pairingStep("验证连接", index: 2, current: current)
+        }
+        .accessibilityElement(children: .contain)
+    }
+
+    private func pairingStep(_ title: String, index: Int, current: Int) -> some View {
+        VStack(spacing: 8) {
+            Capsule()
+                .fill(index < current ? Color.sealSuccess : index == current ? Color.sealAccent : Color.sealHairline)
+                .frame(height: 4)
+                .accessibilityHidden(true)
+            Text("\(index + 1). \(title)")
+                .font(.caption.weight(index == current ? .semibold : .regular))
+                .foregroundStyle(index <= current ? Color.primary : Color.sealTextSecondary)
+                .multilineTextAlignment(.center)
+                .accessibilityValue(index == current ? "当前步骤" : (index < current ? "已完成" : "待完成"))
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func copyUDID(_ identifier: String) {
+        UIPasteboard.general.setItems([["public.utf8-plain-text": identifier]], options: [.localOnly: true])
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        UIAccessibility.post(notification: .announcement, argument: "已复制 UDID")
     }
 
     private func phoneDetailRow(_ title: String, _ value: String, isIdentifier: Bool = false, verified: Bool = false) -> some View {
@@ -528,74 +676,131 @@ struct PairingSettingsView: View {
             Text("配对码")
                 .font(.caption.weight(.medium))
                 .foregroundStyle(Color.sealTextSecondary)
-                .singleLine()
             Text(code)
-                .font(.system(size: 34, weight: .semibold, design: .rounded))
+                .font(.largeTitle.weight(.semibold))
                 .monospacedDigit()
-                .tracking(5)
-            Text("在系统设置中确认此配对码")
-                .font(.caption)
+                .accessibilityLabel("配对码 \(code.map(String.init).joined(separator: " "))")
+            Text("在系统配对窗口按提示输入此配对码，然后返回 Seal。")
+                .font(.footnote)
                 .foregroundStyle(Color.sealTextSecondary)
-                .singleLine()
+                .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 18)
-        .sealContentCard(.standard)
+        .padding(.vertical, 6)
     }
 
     @ViewBuilder
     private var phonePairingAction: some View {
-        if viewModel.phonePairingState == .preparing || viewModel.phonePairingState == .requestingLocalNetwork {
+        switch viewModel.phonePairingState {
+        case .waitingForSystemConfirmation, .showingCode:
+            Text(PhonePairingPresentationPolicy.deviceInstruction)
+                .font(.subheadline.weight(.semibold))
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityAddTraits(.isHeader)
+            if case let .showingCode(code) = viewModel.phonePairingState {
+                pairingCode(code)
+            } else {
+                Text("切换到系统设置完成确认。配对码出现后可在这里查看。")
+                    .font(.subheadline)
+                    .foregroundStyle(Color.sealTextSecondary)
+            }
             cancelPhonePairingButton
-        } else if showsRejectedPairing || (connectionRecovery == .repair && !isPhonePairingWaiting) {
-            Button("重新配对") {
-                Task { await startPhonePairingAfterCheckingConditions() }
+        case .requestingLocalNetwork:
+            busyStep("请在系统弹窗中允许 Seal 访问本地网络。")
+            cancelPhonePairingButton
+        case .preparing:
+            busyStep("正在开启配对，请稍候。")
+            cancelPhonePairingButton
+        default:
+            EmptyView()
+        }
+    }
+
+    private var phoneSetup: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(SealPairingGuide.connectionRequirements)
+                .font(.subheadline)
+                .foregroundStyle(Color.sealTextSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if tunnelInterfacePresent == false, !isCheckingPairingConditions {
+                setupTunnelAction
             }
-            .sealPrimaryAction(cornerRadius: 12)
-        } else if hasStablePairing {
-            connectionRecoveryAction
-            Button("重新配对") {
-                Task { await startPhonePairingAfterCheckingConditions() }
+            if case .failed(let failure) = viewModel.phonePairingState, failure.code == "SEAL-PAIR-217",
+               let appSettings = URL(string: UIApplication.openSettingsURLString) {
+                Button("打开 Seal 的系统设置") { openURL(appSettings) }
+                    .sealOutlineAction(cornerRadius: 12)
             }
-            .sealOutlineAction(cornerRadius: 12)
+            phoneStartButton(
+                viewModel.pairingRecord == nil && viewModel.phonePairingState == .idle ? "开始设备配对" : "重新配对",
+                isPrimary: true
+            )
+        }
+    }
+
+    @ViewBuilder
+    private func phoneStartButton(_ title: String, isPrimary: Bool) -> some View {
+        let button = Button(isCheckingPairingConditions ? "正在检查配对条件…" : title) {
+            Task { await startPhonePairingAfterCheckingConditions() }
+        }
+        .disabled(isCheckingPairingConditions || manualCheckRequest != nil || viewModel.isWaitingForManualConnectionCheck)
+        if isPrimary {
+            button.sealPrimaryAction(cornerRadius: 12)
+                .sealFirstRunHighlight(firstRunFocus?.step == .pairing, step: .pairing)
         } else {
-            switch viewModel.phonePairingState {
-            case .idle:
-                Button("开始设备配对") {
-                    Task { await startPhonePairingAfterCheckingConditions() }
-                }
+            button.sealOutlineAction(cornerRadius: 12)
+        }
+    }
+
+    @ViewBuilder
+    private var verifySavedPairing: some View {
+        Text("验证通过后，设备连接可用于安装和续签。")
+            .font(.subheadline)
+            .foregroundStyle(Color.sealTextSecondary)
+        if isCheckingConnection {
+            busyStep("正在检查设备连接…")
+        } else if let hint = SettingsViewModel.missingFirstPairingConditions(
+            wifi: wifiAvailable, loopback: tunnelInterfacePresent
+        ) {
+            Text(hint)
+                .font(.subheadline.weight(.semibold))
+                .fixedSize(horizontal: false, vertical: true)
+            if tunnelInterfacePresent == false { setupTunnelAction }
+        } else if wifiAvailable == true && tunnelInterfacePresent == true {
+            Button("检查设备连接") { manualCheckRequest = UUID() }
                 .sealPrimaryAction(cornerRadius: 12)
                 .sealFirstRunHighlight(firstRunFocus?.step == .pairing, step: .pairing)
-            case .waitingForLocalDevVPN:
-                if viewModel.diagnosticState == .running {
-                    Button("正在检查设备连接…") {}
-                        .sealPrimaryAction(cornerRadius: 12)
-                        .disabled(true)
-                } else {
-                    connectionRecoveryAction
-                }
-            case .completed:
-                Button("重新配对") {
-                    Task { await startPhonePairingAfterCheckingConditions() }
-                }
-                .sealOutlineAction(cornerRadius: 12)
-            case .failed:
-                if connectionRecovery != nil {
-                    connectionRecoveryAction
-                } else {
-                    Button("重新配对") {
-                        Task { await startPhonePairingAfterCheckingConditions() }
-                    }
-                    .sealPrimaryAction(cornerRadius: 12)
-                }
-            case .preparing, .requestingLocalNetwork, .waitingForSystemConfirmation, .showingCode:
-                cancelPhonePairingButton
-            case .validating:
-                Button(phonePresentation.actionTitle) {}
-                    .sealPrimaryAction(cornerRadius: 12)
-                    .disabled(true)
-            }
+        } else {
+            busyStep("正在读取 Wi‑Fi 和回环状态…")
         }
+    }
+
+    private var isCheckingConnection: Bool {
+        manualCheckRequest != nil || viewModel.isWaitingForManualConnectionCheck
+            || viewModel.diagnosticState == .running || viewModel.phoneTunnelStatus == .checking
+            || viewModel.pairingRecord?.validationStatus == .validating
+    }
+
+    @ViewBuilder
+    private var setupTunnelAction: some View {
+        if SealVPNRoutePolicy.promptsToEnableBuiltInVPN && !tunnel.isEnabled {
+            Button(SealVPNRoutePolicy.enableTunnelTitle) { viewModel.setBuiltInVPNEnabled(true) }
+                .sealOutlineAction(cornerRadius: 12)
+        } else if SealVPNRoutePolicy.usesBuiltInTunnel {
+            Text("内置回环：\(tunnel.statusText)")
+                .font(.footnote)
+                .foregroundStyle(Color.sealTextSecondary)
+        }
+    }
+
+    private func busyStep(_ title: String) -> some View {
+        HStack(spacing: 10) {
+            ProgressView()
+                .accessibilityHidden(true)
+            Text(title)
+                .font(.subheadline)
+                .foregroundStyle(Color.sealTextSecondary)
+        }
+        .accessibilityElement(children: .combine)
     }
 
     private var cancelPhonePairingButton: some View {
@@ -610,74 +815,62 @@ struct PairingSettingsView: View {
         guard !isCheckingPairingConditions else { return }
         isCheckingPairingConditions = true
         defer { isCheckingPairingConditions = false }
-        let hasWiFi = await DeviceTunnelLink.hasUsableWiFi()
-        let hasLoopback = DeviceTunnelLink.isInterfacePresent
+        // The view model checks both conditions after acquiring the pairing lease.
         guard !Task.isCancelled else { return }
-        if let hint = SettingsViewModel.missingFirstPairingConditions(wifi: hasWiFi, loopback: hasLoopback) {
-            await viewModel.recordNetworkStep("暂不能开始配对，\(hint)",
-                wifi: hasWiFi, cellular: cellularAvailable)
-            showPairingConditionHint(hint)
-            return
-        }
         await viewModel.startPhonePairing(onMissingConnection: showPairingConditionHint)
     }
 
     private func showPairingConditionHint(_ message: String) {
-        presentedConnectionHint = (message, .now.advanced(by: .seconds(5)))
+        presentConnectionHint(message)
         lastAutomaticConnectionHint = message
     }
 
-    private var phonePresentation: (title: String, detail: String, icon: String, color: Color, actionTitle: String) {
-        if showsRejectedPairing || (connectionRecovery == .repair && !isPhonePairingWaiting) {
+    private var phonePresentation: (title: String, detail: String, icon: String, color: Color) {
+        if case .failed(let failure) = viewModel.phonePairingState,
+           failure.code == "SEAL-PAIR-219", !hasStablePairing {
+            return (failure.title, failure.userReason, "exclamationmark.triangle.fill", .sealDanger)
+        }
+        let isSaving = viewModel.phonePairingState == .savingCredentials
+        if !phoneHostIsActive, !isSaving, connectionRecovery == .repair {
             let detail = connectionWarning ?? "请重新配对这台 iPhone"
-            if shouldSuggestPairingRecovery {
-                return ("设备连接未就绪", detail, "exclamationmark.triangle.fill", .sealWarning, "重新配对")
-            }
-            return ("需要重新配对", detail, "exclamationmark.triangle.fill", .sealDanger, "重新配对")
+            return ("需要重新配对", detail, "exclamationmark.triangle.fill", .sealDanger)
         }
         if hasStablePairing {
             return ("已配对", connectionHintGuidance,
                     canUseCurrentConnection ? "checkmark.circle.fill" : "network",
-                    canUseCurrentConnection ? .sealSuccess : .sealAccent, "重新配对")
+                    canUseCurrentConnection ? .sealSuccess : .sealAccent)
+        }
+        if awaitingFirstVerification && !phoneHostIsActive && !isSaving {
+            if isCheckingConnection {
+                return ("正在连接设备", "正在验证这台设备的配对信息。", "network", .sealAccent)
+            }
+            if case .failed(let failure) = viewModel.diagnosticState {
+                return ("设备连接未就绪", failure.userReason, "network", .sealWarning)
+            }
+            return ("等待连接", "配对信息已保存，连接恢复后自动验证。", "clock.badge.checkmark", .sealAccent)
         }
         switch viewModel.phonePairingState {
         case .idle:
-            return ("准备配对", connectionHintGuidance, "iphone.and.arrow.forward", .sealAccent, "开始设备配对")
+            return ("准备配对", "在这台 iPhone 上完成系统确认。", "iphone.and.arrow.forward", .sealAccent)
         case .preparing:
-            return ("正在准备配对", "请稍候", "iphone.and.arrow.forward", .sealAccent, "取消配对")
+            return ("正在准备配对", "请稍候", "iphone.and.arrow.forward", .sealAccent)
         case .requestingLocalNetwork:
-            return ("等待本地网络权限", "如有系统提示，请允许 Seal 访问本地网络", "network", .sealAccent, "取消配对")
+            return ("等待本地网络权限", "配对需要访问本地网络。", "network", .sealAccent)
         case .waitingForSystemConfirmation:
-            return ("在系统中配对", "请在系统设置中选择「Pair with Seal」", "gearshape.2", .sealAccent, "等待系统确认")
+            return ("等待系统确认", "按下方路径在系统设置中继续。", "gearshape.2", .sealAccent)
         case .showingCode:
-            return ("确认配对码", "请核对系统设置中的配对码并确认", "custom.pairingCode", .sealAccent, "等待系统确认")
-        case .validating:
-            return ("验证连接", "正在检查设备连接…", "arrow.triangle.2.circlepath", .sealAccent, "正在检查连接…")
+            return ("确认配对码", "在系统设置完成确认后返回 Seal。", "custom.pairingCode", .sealAccent)
+        case .savingCredentials:
+            return ("系统确认已完成", "Seal 正在保存配对信息。", "arrow.triangle.2.circlepath", .sealAccent)
         case .waitingForLocalDevVPN:
-            let detail = connectionResultHint ?? "配对信息已保存，正在检查设备连接"
-            return ("配对信息已保存", detail,
-                    "arrow.triangle.2.circlepath", .sealAccent, "重试连接")
+            return ("配对信息已保存", "等待验证这台设备的连接。", "clock.badge.checkmark", .sealAccent)
         case .completed:
-            return ("配对完成", connectionWarning ?? connectionHintGuidance, "checkmark.circle.fill", .sealSuccess, "重新配对")
+            return ("配对完成", connectionHintGuidance, "checkmark.circle.fill", .sealSuccess)
         case .failed(let failure):
             if connectionRecovery == .externalVPN || connectionRecovery == .retry || connectionRecovery == .openTunnel {
-                return ("设备连接未就绪", failure.title, "network", .sealWarning, "重试连接")
+                return ("设备连接未就绪", failure.userReason, "network", .sealWarning)
             }
-            return ("需要重新配对", failure.title, "exclamationmark.triangle.fill", .sealDanger, "重新配对")
-        }
-    }
-
-    private var phoneProgressIndex: Int {
-        // 配对一旦成功，后续 VPN 连接检查只反映在明细状态，不回退配对进度。
-        if hasStablePairing {
-            return 4
-        }
-        switch viewModel.phonePairingState {
-        case .idle, .preparing, .requestingLocalNetwork: return 0
-        case .waitingForSystemConfirmation, .showingCode: return 1
-        case .validating, .waitingForLocalDevVPN: return 2
-        case .completed: return 4
-        case .failed: return 1
+            return ("需要重新配对", failure.userReason, "exclamationmark.triangle.fill", .sealDanger)
         }
     }
 
@@ -696,42 +889,56 @@ struct PairingSettingsView: View {
         guard hasStablePairing == false else { return false }
         switch viewModel.phonePairingState {
         case .preparing, .requestingLocalNetwork, .waitingForSystemConfirmation, .showingCode,
-             .validating, .waitingForLocalDevVPN:
+             .savingCredentials, .waitingForLocalDevVPN:
             return true
         case .idle, .completed, .failed:
             return false
         }
     }
 
-    private var showsRejectedPairing: Bool {
-        viewModel.pairingRecord?.validationStatus == .credentialsRejected && !isPhonePairingWaiting
-    }
-
     /// 正在重新配对时显示配对流程；其余状态保留已配对横幅。
     private var hasStablePairing: Bool {
         guard viewModel.pairingRecord?.isPaired == true else { return false }
         switch viewModel.phonePairingState {
-        case .preparing, .requestingLocalNetwork, .waitingForSystemConfirmation, .showingCode:
+        case .preparing, .requestingLocalNetwork, .waitingForSystemConfirmation, .showingCode, .savingCredentials:
             return false
-        case .idle, .validating, .waitingForLocalDevVPN, .completed, .failed:
+        case .idle, .waitingForLocalDevVPN, .completed, .failed:
             return true
         }
     }
 
     private var connectionDetails: some View {
         VStack(spacing: 0) {
-            let paired = viewModel.pairingRecord?.isPaired == true
-            let pairingText = phonePairingStatusText
-            phoneDetailRow("设备配对", pairingText, verified: paired)
+            if showsPairingSetup {
+                phoneDetailRow("设备配对", phonePairingStatusText, verified: viewModel.pairingRecord?.isPaired == true)
+                Divider()
+            }
+            phoneDetailRow("回环隧道", tunnelStatusText, verified: tunnel.status == .connected || hasVerifiedLoopback)
             Divider()
-            phoneDetailRow("回环隧道", tunnelStatusText, verified: tunnelInterfacePresent == true || hasVerifiedLoopback)
+            phoneDetailRow("Wi‑Fi", accessNetworkStatusText(wifiAvailable), verified: wifiAvailable == true)
             Divider()
-            phoneDetailRow("Wi‑Fi", networkStatusText(wifiAvailable), verified: wifiAvailable == true)
+            phoneDetailRow("蜂窝数据", accessNetworkStatusText(cellularAvailable), verified: cellularAvailable == true)
             Divider()
-            phoneDetailRow("蜂窝", networkStatusText(cellularAvailable), verified: cellularAvailable == true)
-            Divider()
-            let identifier = viewModel.pairingRecord?.effectiveDeviceIdentifier ?? ""
-            phoneDetailRow("UDID", identifier.isEmpty ? "—" : identifier, isIdentifier: true)
+            if let identifier = SealDeviceIdentity.resolve(pairing: viewModel.pairingRecord, bound: binding.identifier) {
+                phoneDetailRow("UDID", identifier, isIdentifier: true)
+                    .contentShape(Rectangle())
+                    .onLongPressGesture { copyUDID(identifier) }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAction(named: "复制 UDID") { copyUDID(identifier) }
+            } else {
+                DeviceBindingButton { title in
+                    HStack {
+                        Text("UDID").foregroundStyle(.primary)
+                        Spacer()
+                        Text(title).foregroundStyle(Color.sealAccent)
+                        Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                    }
+                    .font(.subheadline)
+                    .frame(minHeight: 50)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
@@ -752,7 +959,8 @@ struct PairingSettingsView: View {
     }
 
     private var isWiFiVerified: Bool {
-        wifiAvailable == true && tunnelInterfacePresent == true && verifiedConnection?.usedCellularRoute == false
+        wifiAvailable == true && (tunnelInterfacePresent == true || verifiedConnection?.usesLocalLoopback == true)
+            && verifiedConnection?.usedCellularRoute == false
     }
 
     private var isCellularVerified: Bool {
@@ -774,22 +982,19 @@ struct PairingSettingsView: View {
         hasStablePairing && prefersCellularLoopback && (tunnelInterfacePresent == true || hasVerifiedLoopback)
     }
 
-    private var shouldSuggestPairingRecovery: Bool {
-        let isCheckingImportedFile = presentationPolicy.showsDesktopAssistant
-            && viewModel.pairingRecord?.validationStatus == .unverified
-        return (hasStablePairing || isCheckingImportedFile) && !canUseCurrentConnection
-            && wifiAvailable == true && tunnelInterfacePresent == true && viewModel.suggestsPairingRecovery
-    }
-
     private func networkStatusText(_ available: Bool?) -> String {
         guard let available else { return "检查中" }
         return available ? "已连接" : "未连接"
     }
 
+    private func accessNetworkStatusText(_ available: Bool?) -> String {
+        guard let available else { return "检查中" }
+        return available ? "可用" : "未连接"
+    }
+
     private var tunnelStatusText: String {
-        if verifiedConnection?.usesLocalLoopback == true, tunnelInterfacePresent != true {
-            return "已连接"
-        }
+        if tunnel.status == .connected || hasVerifiedLoopback { return "已连接" }
+        if tunnelInterfacePresent == true { return "已检测到" }
         return networkStatusText(tunnelInterfacePresent)
     }
 
@@ -801,7 +1006,9 @@ struct PairingSettingsView: View {
         if let warning = connectionWarning { return warning }
         guard let wifi = wifiAvailable, let loopback = tunnelInterfacePresent else { return nil }
         if viewModel.pairingRecord?.isPaired != true {
-            if let hint = SettingsViewModel.missingFirstPairingConditions(wifi: wifi, loopback: loopback) {
+            if let hint = SettingsViewModel.missingFirstPairingConditions(
+                wifi: wifi, loopback: loopback
+            ) {
                 return hint
             }
             if viewModel.pairingRecord != nil {
@@ -821,7 +1028,7 @@ struct PairingSettingsView: View {
            (wifi && loopback) || (runsConnectionDiagnosticOnAppear && canStartCellularWorkflow && !isCellularVerified) {
             return manualCheckFailureHint(failure)
         }
-        if canStartCellularWorkflow { return "可启动蜂窝签名与续签" }
+        if canStartCellularWorkflow { return "可使用蜂窝签名与续签" }
         if wifi && loopback {
             return "正在检查设备连接…"
         }
@@ -831,32 +1038,34 @@ struct PairingSettingsView: View {
     private var missingConnectionHint: String? {
         guard viewModel.pairingRecord?.isPaired == true,
               let wifi = wifiAvailable, let loopback = tunnelInterfacePresent else { return nil }
+        let readyOnDemand = tunnel.isConfigured && SealVPNRoutePolicy.usesBuiltInTunnel && tunnel.connectionMessage == nil
         if wifi {
-            return loopback ? nil : "Wi‑Fi 已连接，请开启回环工具"
+            return readyOnDemand || loopback || hasVerifiedLoopback
+                ? nil : "Wi‑Fi 已连接，请开启回环工具"
         }
         guard let cellular = cellularAvailable else { return nil }
         if cellular {
-            return loopback || hasVerifiedLoopback ? nil : "蜂窝已连接，请开启回环工具"
+            return readyOnDemand || loopback || hasVerifiedLoopback ? nil : "蜂窝已连接，请开启回环工具"
         }
         guard !isSuppressingOfflineHint else { return nil }
-        return loopback
+        return readyOnDemand || loopback
             ? "请连接 Wi‑Fi 或开启蜂窝数据"
             : "请连接 Wi‑Fi 或开启蜂窝数据，再开启回环工具"
     }
 
     private var automaticConnectionHint: String? {
-        guard scenePhase == .active, viewModel.alertFailure == nil,
+        guard canPresentHint, viewModel.alertFailure == nil,
               manualCheckRequest == nil, !isCheckingPairingConditions, !viewModel.isWaitingForManualConnectionCheck,
               !isFileImporterPresented, !viewModel.isImportingPairingFile, !isPairingExportWarningPresented,
               !isPairingFileExporterPresented else { return nil }
         if isPhonePairingWaiting {
             switch viewModel.phonePairingState {
-            case .waitingForSystemConfirmation, .showingCode: return phonePresentation.detail
-            case .preparing, .requestingLocalNetwork: return nil
+            case .waitingForSystemConfirmation, .showingCode, .preparing, .requestingLocalNetwork, .savingCredentials:
+                return nil
             default: break
             }
         }
-        return connectionResultHint
+        return connectionWarning ?? missingConnectionHint
     }
 
     private func monitorOfflineHintSuppression() async {
@@ -887,13 +1096,13 @@ struct PairingSettingsView: View {
     }
 
     private func presentConnectionHint(_ message: String) {
-        presentedConnectionHint = (message, .now.advanced(by: .seconds(5)))
+        guard canPresentHint else { return }
+        presentedConnectionHint = (message, .now.advanced(by: SealConnectionHint.displayDuration))
     }
 
     private var connectionWarning: String? {
         let pairingInstruction = presentationPolicy.usesPhonePairing
             ? "请重新配对这台 iPhone" : "请重新导入这台 iPhone 的配对文件"
-        if shouldSuggestPairingRecovery { return pairingInstruction }
         switch viewModel.pairingRecord?.validationStatus {
         case .credentialsRejected, .fileUnreadable, .deviceMismatch:
             return pairingInstruction
@@ -908,47 +1117,51 @@ struct PairingSettingsView: View {
     private func manualCheckFailureHint(_ failure: ImportFailure) -> String {
         if let connectionWarning { return connectionWarning }
         if let missingConnectionHint { return missingConnectionHint }
-        if tunnelInterfacePresent == true, presentationPolicy.showsDesktopAssistant,
-           DeviceChannelTransientPolicy.isTransientChannelFailure(failure) {
-            return "请解锁 iPhone，重连回环工具并检查隧道 IP 后重试"
+        if canStartCellularWorkflow, DeviceChannelTransientPolicy.isTransientChannelFailure(failure) {
+            return "当前未连通，签名或续签时将重新验证"
         }
-        if tunnelInterfacePresent == true, failure.condition == .tunnelUnavailable {
-            return "回环已连接，请解锁 iPhone 后重试"
+        if failure.condition == .tunnelUnavailable || DeviceChannelTransientPolicy.isTransientChannelFailure(failure) {
+            return "请检查回环连接后重新检测"
         }
         return failure.userReason
     }
 
-    private func readTunnelInterface() {
-        let present = DeviceTunnelLink.isInterfacePresent
+    private func readTunnelInterface() async {
+        let present = await DeviceTunnelLink.shortcutTunnelSnapshot().map { !$0.isEmpty }
+        guard !Task.isCancelled else { return }
         if present != observedTunnelInterface { observedTunnelInterface = present }
     }
 
-    private func observeNetworkInterface(_ interface: NWInterface.InterfaceType) async {
-        let monitor = NWPathMonitor(requiredInterfaceType: interface)
-        defer { monitor.cancel() }
-        let updates = AsyncStream<Bool>(bufferingPolicy: .bufferingNewest(1)) { continuation in
-            monitor.pathUpdateHandler = { path in
-                continuation.yield(path.status == .satisfied && path.usesInterfaceType(interface))
-            }
-            monitor.start(queue: DispatchQueue(label: "Seal.DeviceSettingsNetwork"))
-        }
-        for await available in updates {
+    private func observeNetworkAvailability() async {
+        wifiAvailable = nil
+        cellularAvailable = nil
+        var unrestricted: DeviceTunnelLink.PathUpdate?
+        var wifi: Bool?
+        var cellular: Bool?
+        for await update in DeviceTunnelLink.pathUpdates(for: [.wifi, .cellular]) {
             guard !Task.isCancelled else { break }
-            let changed: Bool
-            switch interface {
+            switch update.constrainedTo {
+            case nil:
+                unrestricted = update
             case .wifi:
-                changed = wifiAvailable != available
-                wifiAvailable = available
+                wifi = update.supports(.wifi)
             case .cellular:
-                changed = cellularAvailable != available
-                cellularAvailable = available
+                cellular = update.supports(.cellular)
             default: continue
             }
-            readTunnelInterface()
+            let nextWiFi = DeviceNetworkPathPolicy.availability(
+                unrestricted: unrestricted?.supports(.wifi), constrained: wifi
+            )
+            let nextCellular = DeviceNetworkPathPolicy.availability(
+                unrestricted: unrestricted?.supports(.cellular), constrained: cellular
+            )
+            let changed = wifiAvailable != nextWiFi || cellularAvailable != nextCellular
+            wifiAvailable = nextWiFi
+            cellularAvailable = nextCellular
+            await readTunnelInterface()
             if changed {
                 networkRevision += 1
-                let name = interface == .wifi ? "Wi‑Fi" : "蜂窝"
-                await viewModel.recordNetworkStep("设备页已读取\(name)状态",
+                await viewModel.recordNetworkStep("设备页已读取 Wi‑Fi 与蜂窝路径状态",
                     wifi: wifiAvailable, cellular: cellularAvailable)
             }
         }
@@ -956,66 +1169,43 @@ struct PairingSettingsView: View {
 
     private var acquisitionGuide: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("连接设备")
-                .font(.headline)
-                .singleLine()
-            if firstRunFocus?.step == .pairing {
-                ForEach(Array(SealPairingGuide.computerSteps.enumerated()), id: \.offset) { index, step in
-                    Text("\(index + 1). \(step)")
-                        .font(.subheadline)
-                        .foregroundStyle(Color.sealTextSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            } else {
-                Text("电脑端生成配对文件后，可在此导入或由助手自动写入。")
+            ForEach(Array(SealPairingGuide.computerSteps.enumerated()), id: \.offset) { index, step in
+                Text("\(index + 1). \(step)")
                     .font(.subheadline)
                     .foregroundStyle(Color.sealTextSecondary)
-                    .singleLine()
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Text("Seal 仅支持 iOS 17.4 及以上。")
                 .font(.caption)
                 .foregroundStyle(Color.sealTextSecondary)
-                .singleLine()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(18)
-        .sealContentCard(.standard)
     }
 
-    private var pairingFileActions: some View {
-        VStack(spacing: 12) {
-            connectionRecoveryAction
-            Button {
-                isFileImporterPresented = true
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "square.and.arrow.down")
-                    if viewModel.isImportingPairingFile {
-                        Text("正在导入配对文件…").singleLine()
-                    } else {
-                        Text(connectionRecovery == .repair ? "重新导入配对文件" : "导入配对文件").singleLine()
-                    }
-                }
-            }
-            .sealPrimaryAction(cornerRadius: 12)
-            .disabled(viewModel.isImportingPairingFile)
-            .sealFirstRunHighlight(
-                firstRunFocus?.step == .pairing && viewModel.pairingRecord?.isPaired != true,
-                step: .pairing
-            )
-
-            if viewModel.pairingRecord != nil {
-                Button {
-                    isPairingExportWarningPresented = true
-                } label: {
-                    HStack(spacing: 8) {
-                        Image(systemName: "square.and.arrow.up")
-                        Text("导出配对文件").singleLine()
-                    }
-                }
-                .sealOutlineAction(cornerRadius: 12)
-            }
+    @ViewBuilder
+    private func pairingFileImportButton(isPrimary: Bool) -> some View {
+        let title = viewModel.pairingRecord == nil ? "导入配对文件" : "重新导入配对文件"
+        let button = Button {
+            isFileImporterPresented = true
+        } label: {
+            Label(title, systemImage: "square.and.arrow.down")
         }
+        .disabled(viewModel.isImportingPairingFile || isCheckingConnection)
+        if isPrimary {
+            button.sealPrimaryAction(cornerRadius: 12)
+                .sealFirstRunHighlight(firstRunFocus?.step == .pairing, step: .pairing)
+        } else {
+            button.sealOutlineAction(cornerRadius: 12)
+        }
+    }
+
+    private var pairingFileExportButton: some View {
+        Button {
+            isPairingExportWarningPresented = true
+        } label: {
+            Label("导出配对文件", systemImage: "square.and.arrow.up")
+        }
+        .sealOutlineAction(cornerRadius: 12)
     }
 
     private func preparePairingFileExport() {
@@ -1027,7 +1217,6 @@ struct PairingSettingsView: View {
     }
 
     private var heroIcon: String {
-        if shouldSuggestPairingRecovery { return "exclamationmark.triangle.fill" }
         guard let status = viewModel.pairingRecord?.validationStatus else {
             return "iphone.badge.exclamationmark"
         }
@@ -1041,7 +1230,6 @@ struct PairingSettingsView: View {
     }
 
     private var heroColor: Color {
-        if shouldSuggestPairingRecovery { return .sealWarning }
         guard let status = viewModel.pairingRecord?.validationStatus else { return .sealWarning }
         switch status {
         case .verified:
@@ -1053,10 +1241,16 @@ struct PairingSettingsView: View {
     }
 
     private var heroTitle: String {
-        shouldSuggestPairingRecovery ? "设备连接未就绪" : phonePairingStatusText
+        if viewModel.isImportingPairingFile { return "正在导入" }
+        return phonePairingStatusText
     }
 
-    private var heroSubtitle: String { connectionHintGuidance }
+    private var heroSubtitle: String {
+        if viewModel.isImportingPairingFile { return "Seal 正在读取配对文件。" }
+        if viewModel.pairingRecord == nil { return "准备一份这台 iPhone 的配对文件。" }
+        if awaitingFirstVerification { return "等待验证这台设备的连接。" }
+        return connectionHintGuidance
+    }
 
 }
 

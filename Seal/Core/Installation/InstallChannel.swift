@@ -1,5 +1,11 @@
 import Foundation
 
+struct PendingCellularSubmission: Sendable, Equatable {
+    let attempt: UUID
+    let startedAt: ContinuousClock.Instant
+    let verifiedHost: String?
+}
+
 struct VerifiedDeviceConnection: Equatable, Sendable {
     let deviceIdentifier: String
     let usesTunnel: Bool
@@ -8,11 +14,20 @@ struct VerifiedDeviceConnection: Equatable, Sendable {
     let needsRecheck: Bool
 }
 
+enum DeviceConnectionLogContext {
+    @TaskLocal static var id: String?
+    @TaskLocal static var resetSource: String?
+    @TaskLocal static var batchesPairingLogs = false
+    @TaskLocal static var handlesExternalVPN = false
+}
+
 protocol InstallChannel: Actor {
     func start() async throws -> String
     func startForCellularInstallation(briefly: Bool) async throws -> String
     func startForLocalInstallation() async throws -> String
     func checkExistingConnection(prefersCellularLoopback: Bool) async throws -> String
+    func preparePhonePairingRoute() async
+    func verifyPhonePairing() async throws -> String
     func startForJIT(reconnect: Bool) async throws -> String
     func startForLocationSimulation() async throws -> String
     func startForLocationRestoration() async throws -> String
@@ -23,6 +38,8 @@ protocol InstallChannel: Actor {
     func requireReadyForSigning() async throws
     func verifiedDeviceIdentifier() async -> String?
     func verifiedConnectionSnapshot() async -> VerifiedDeviceConnection?
+    /// Native submission time only while an ordinary cellular install is awaiting its reply.
+    func pendingCellularSubmission(for bundleID: String) async -> PendingCellularSubmission?
     func storedDeviceIdentifier() async -> String?
     func reset() async
     /// 清除「失败熔断」，让下一次 `start()` 真正重跑完整隧道诊断。
@@ -72,11 +89,32 @@ protocol InstallChannel: Actor {
 }
 
 extension InstallChannel {
+    /// Records the caller without changing reset dispatch or connection behavior.
+    func resetWithDiagnosticContext(
+        caller: String = #function, file: String = #fileID, line: Int = #line
+    ) async {
+        await DeviceConnectionLogContext.$resetSource.withValue("\(file):\(line) \(caller)") {
+            await reset()
+        }
+    }
+
+    func invalidateProfileServiceWithDiagnosticContext(
+        caller: String = #function, file: String = #fileID, line: Int = #line
+    ) async {
+        await DeviceConnectionLogContext.$resetSource.withValue("\(file):\(line) \(caller)") {
+            await invalidateProfileServiceConnection()
+        }
+    }
+
     func installedAppPresence(bundleID: String) async -> ProfileReclaimPolicy.InstallProbe { .unavailable }
     func startForCellularInstallation(briefly: Bool) async throws -> String {
         try await startForLocalInstallation()
     }
     func startForLocalInstallation() async throws -> String { try await start() }
+    func preparePhonePairingRoute() async {}
+    func verifyPhonePairing() async throws -> String {
+        try await checkExistingConnection(prefersCellularLoopback: false)
+    }
     func checkExistingConnection(prefersCellularLoopback: Bool) async throws -> String {
         if prefersCellularLoopback { return try await startForCellularInstallation(briefly: false) }
         return try await startForLocalInstallation()
@@ -92,6 +130,7 @@ extension InstallChannel {
     func startForStagedCellularRenewal() async throws -> String { try await startForCellularRenewal() }
     func verifiedDeviceIdentifier() async -> String? { nil }
     func verifiedConnectionSnapshot() async -> VerifiedDeviceConnection? { nil }
+    func pendingCellularSubmission(for bundleID: String) async -> PendingCellularSubmission? { nil }
     func storedDeviceIdentifier() async -> String? { nil }
     func reset() async {}
 
@@ -100,7 +139,7 @@ extension InstallChannel {
             throw ImportFailure(
                 title: "设备连接失败",
                 reason: "设备通道尚未就绪，本次签名尚未开始，也未申请新的 Apple 签名资源。",
-                recovery: "确认 iPhone 已解锁并完成配对，检查网络连接后重试",
+                recovery: "请检查网络和回环连接后重试",
                 code: "SEAL-INSTALL-706b",
                 condition: .tunnelUnavailable,
                 action: .retry,

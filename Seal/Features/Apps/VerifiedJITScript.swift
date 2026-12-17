@@ -3,7 +3,7 @@ import StikJIT
 
 /// Wraps the vendor script without changing its allocation and breakpoint handling.
 enum VerifiedJITScript {
-    enum Selection: Equatable {
+    enum Selection: Equatable, Sendable {
         case automatic
         case bundled(String)
         case unsupported
@@ -18,6 +18,23 @@ enum VerifiedJITScript {
         }
         guard let name else { return .automatic }
         return officialResourceName(for: name).map(Selection.bundled) ?? .unsupported
+    }
+
+    // An explicit external request takes priority. Unknown payloads never fall through
+    // to a locally selected script, and external links cannot trigger custom code.
+    static func resolve(_ request: Selection?, assignment: JITScriptLibrary.Choice,
+                        appName: String, bundleID: String) -> JITScriptLibrary.Choice? {
+        switch request ?? .automatic {
+        case .unsupported: return nil
+        case .bundled(let name):
+            return officialResourceName(for: name).map(JITScriptLibrary.Choice.bundled)
+        case .automatic:
+            switch assignment {
+            case .local where request == nil: return assignment
+            case .bundled(let name) where JITScriptLibrary.builtins.contains(name): return assignment
+            default: return .bundled(defaultResource(for: appName, bundleIdentifier: bundleID))
+            }
+        }
     }
 
     static func defaultResource(for appName: String, bundleIdentifier: String) -> String {
@@ -72,7 +89,7 @@ enum VerifiedJITScript {
         let padding = normalized.utf8.count % 4
         if padding != 0 { normalized += String(repeating: "=", count: 4 - padding) }
         guard let incoming = Data(base64Encoded: normalized), !incoming.isEmpty else { return nil }
-        return ["universal", "legacy", "Geode", "maciOS"].first { name in
+        return JITScriptLibrary.builtins.first { name in
             guard let url = bundle.url(
                 forResource: name, withExtension: "js", subdirectory: "StikDebugScripts"
             ), let bundled = try? Data(contentsOf: url) else { return false }

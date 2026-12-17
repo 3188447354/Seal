@@ -69,11 +69,12 @@ actor PendingBatchResultStore {
         UserDefaults.standard.removeObject(forKey: userDefaultsKey)
     }
 
-    func settleSeal(to state: BatchRefreshSession.Item.State) throws -> [UUID: RefreshQueueItem.State] {
+    func settleSeal(to state: BatchRefreshSession.Item.State) throws
+        -> (roundID: UUID?, states: [UUID: RefreshQueueItem.State])? {
         guard let payload = load()?.payload,
-              let updated = PendingBatchResultPayload.settlingSeal(in: payload, to: state) else { return [:] }
+              let updated = PendingBatchResultPayload.settlingSeal(in: payload, to: state) else { return nil }
         try save(PendingBatchResultSnapshot(payload: updated))
-        return PendingBatchResultPayload.settledQueueStates(from: updated)
+        return (PendingBatchResultPayload.roundID(in: updated), PendingBatchResultPayload.settledQueueStates(from: updated))
     }
 
     func settleInstallation(appID: UUID, attemptID: UUID, to state: BatchRefreshSession.Item.State) throws {

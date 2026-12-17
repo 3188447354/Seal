@@ -71,8 +71,8 @@ extension View {
 
     /// Keep phone layouts unchanged while preventing cards and form rows from
     /// stretching across the entire iPad screen in landscape.
-    func sealReadableWidth() -> some View {
-        frame(maxWidth: 760)
+    func sealReadableWidth(_ maximum: CGFloat = SealLayoutMetrics.readingWidth) -> some View {
+        frame(maxWidth: maximum)
             .frame(maxWidth: .infinity)
     }
 }

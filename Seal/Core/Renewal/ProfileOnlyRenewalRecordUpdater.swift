@@ -171,12 +171,14 @@ enum ProfileOnlyRenewalRecordUpdater {
         // ⇒ 显式传 `signedBundleIdentifier`，profile 元数据仍取自共享的那一份。
         let newSigningTargets = resolvedBindings
             .map { bundleIdentifier, binding in
-                SigningTargetRecord(
+                let previous = app.signingTargets.first {
+                    $0.bundleIdentifier.caseInsensitiveCompare(bundleIdentifier) == .orderedSame
+                }
+                return SigningTargetRecord(
                     binding: binding,
                     signedBundleIdentifier: bundleIdentifier,
-                    applicationIdentifier: app.signingTargets.first(where: {
-                        $0.bundleIdentifier.caseInsensitiveCompare(bundleIdentifier) == .orderedSame
-                    })?.applicationIdentifier
+                    applicationIdentifier: previous?.applicationIdentifier,
+                    signedPermissions: previous?.signedPermissions
                 )
             }
             .sorted { $0.bundleIdentifier < $1.bundleIdentifier }

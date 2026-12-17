@@ -278,7 +278,18 @@ struct SealIPAShare: Identifiable {
     }
 }
 
+/// 将外观偏好的订阅限制在配色修饰器，避免根视图因偏好写入重建整个标签页结构。
+struct SealAppearancePreference: ViewModifier {
+    @AppStorage(SealAppearance.storageKey) private var appearance: SealAppearance = .system
+
+    func body(content: Content) -> some View {
+        content.preferredColorScheme(appearance.colorScheme)
+    }
+}
+
 enum SealAppearance: String, CaseIterable, Identifiable {
+    static let storageKey = "appearance.mode"
+
     case system
     case light
     case dark

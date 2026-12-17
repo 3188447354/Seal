@@ -11,13 +11,31 @@ struct BatchRefreshView: View {
     @State private var recoveryRoundID: UUID?
     @State private var verifiedRecoveryRoundID: UUID?
     @State private var isCheckingRecovery = false
+    @State private var showsAccountVerification = false
+
+    private var verificationRoundID: UUID? {
+        guard let session = viewModel.batchRefreshSession, session.needsCredentialVerification else { return nil }
+        return session.id
+    }
+
+    private func openAccounts() {
+        dismiss()
+        viewModel.openSettings(route: .account)
+    }
 
     var body: some View {
         // footer 常显：运行中要给出「取消续签」退出通道，不能因为「没有主操作」就整段隐藏。
         SealDrawer(title: drawerTitle, showsFooter: true, heightTier: .standard) {
             VStack(alignment: .leading, spacing: 16) {
-                headlineBlock
-                if showsQueue { queueBlock }
+                if showsQueue {
+                    SealAdaptivePair(minimum: 280) {
+                        headlineBlock
+                    } secondary: {
+                        queueBlock
+                    }
+                } else {
+                    headlineBlock
+                }
                 if let footerTip { tipText(footerTip) }
             }
             .padding(.bottom, 24)
@@ -46,8 +64,17 @@ struct BatchRefreshView: View {
                 CertificateSacrificePickerView(viewModel: viewModel, batchRecovery: recovery)
             }
         }
+        .onChange(of: verificationRoundID, initial: true) { _, roundID in
+            showsAccountVerification = roundID != nil
+        }
+        .alert("重新验证 Apple ID", isPresented: $showsAccountVerification) {
+            Button("去验证") { openAccounts() }
+            Button("稍后", role: .cancel) {}
+        } message: {
+            Text(CredentialRecoveryPolicy.unavailableKeyFailure(operation: .batchRenew).userMessage)
+        }
         .onChange(of: viewModel.batchRefreshSession?.status) { _, status in
-            if case .completed = status, viewModel.batchCertificateRecovery != nil {
+            if case .completed = status, verificationRoundID == nil, viewModel.batchCertificateRecovery != nil {
                 isCertificatePickerPresented = true
             }
         }
@@ -225,7 +252,10 @@ struct BatchRefreshView: View {
     /// 队列行：App 图标 + 名称 + 状态文字 + 右侧状态图标。
     /// 去掉之前的小环百分比设计（用户反馈看不懂），状态用文字直接说清楚。
     private func queueRow(_ item: BatchRefreshSession.Item) -> some View {
-        HStack(spacing: 12) {
+        // Seal 的描述文件与其他应用并行准备，最终写入仍排在最后。仅统一行内展示。
+        let displayState: BatchRefreshSession.Item.State =
+            item.isSeal && item.state == .waiting && item.failure == nil && isRunning ? .running : item.state
+        return HStack(spacing: 12) {
             AppIconThumbnail(primary: viewModel.iconData[item.id], size: 40) {
                 AppIconFallbackView(title: item.name)
             }
@@ -236,13 +266,15 @@ struct BatchRefreshView: View {
                 Text(item.name)
                     .font(.system(size: 16, weight: .medium))
                     .singleLine()
-                if let failure = item.failure {
+                if item.failure?.code == CredentialRecoveryPolicy.unavailableKeyCode {
+                    Text("重新验证 Apple ID").font(.subheadline).foregroundStyle(Color.sealTextSecondary)
+                } else if let failure = item.failure {
                     Text(SigningDeviceRecovery(failure).map(recoverySteps) ?? failure.userMessage)
                         .font(.system(size: 13))
                         .foregroundStyle(Color.sealTextSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 } else {
-                    Text(queueStatusText(item.state))
+                    Text(queueStatusText(displayState))
                         .font(.system(size: 13))
                         .foregroundStyle(Color.sealTextSecondary)
                         .singleLine()
@@ -256,7 +288,7 @@ struct BatchRefreshView: View {
                     .foregroundStyle(Color.sealTextSecondary)
                     .padding(.trailing, 4)
             } else {
-                queueStatusIcon(item.state)
+                queueStatusIcon(displayState)
                     .padding(.trailing, 4)
             }
         }
@@ -320,12 +352,15 @@ struct BatchRefreshView: View {
         case .completed(let result):
             VStack(spacing: 10) {
                 if viewModel.batchCertificateRecovery != nil {
-                    Button("选择证书并继续续签") {
+                    Button("恢复签名") {
                         isCertificatePickerPresented = true
                     }
                     .sealPrimaryAction(cornerRadius: 14)
                 }
-                if let recovery = connectionRecovery {
+                if verificationRoundID != nil {
+                    Button("去验证") { openAccounts() }
+                        .sealOutlineAction(cornerRadius: 14)
+                } else if let recovery = connectionRecovery {
                     connectionRecoveryButton(recovery)
                 } else if result.failed > 0 {
                     Button("重试失败项") { viewModel.refreshFailedItems() }
@@ -336,10 +371,13 @@ struct BatchRefreshView: View {
             }
         case .failed(let failure):
             VStack(spacing: 10) {
-                if let recovery = SigningDeviceRecovery(failure) {
+                if verificationRoundID != nil {
+                    Button("去验证") { openAccounts() }
+                        .sealPrimaryAction(cornerRadius: 14)
+                } else if let recovery = SigningDeviceRecovery(failure) {
                     connectionRecoveryButton(recovery)
                 } else {
-                    Button("重试全部") { viewModel.refreshAll() }
+                    Button("重试本轮") { viewModel.retryCurrentBatch() }
                         .sealPrimaryAction(cornerRadius: 14)
                 }
                 Button("完成") { dismiss() }
@@ -469,6 +507,15 @@ struct BatchRefreshView: View {
         case .completed, nil:
             return nil
         }
+    }
+
+    private var currentStageTitle: String {
+        guard let session = viewModel.batchRefreshSession,
+              let stage = session.currentStage else {
+            return "正在续签"
+        }
+        return session.currentRenewalExecutionPath?.stageTitle(for: stage)
+            ?? stage.stageTitle(isRenewal: true)
     }
 
     private var isRunning: Bool {

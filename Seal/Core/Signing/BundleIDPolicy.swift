@@ -23,6 +23,10 @@ enum BundleIDPolicy {
         currentSealBundleIdentifier: String? = Bundle.main.bundleIdentifier,
         allowsEmoji: Bool = false
     ) throws -> String {
+        if app.state == .installed, app.isSeal, let current = normalized(currentSealBundleIdentifier),
+           SelfAppRecordSelection.matchesSealBundleIdentifier(current, record: app) {
+            return try validated(current, allowsEmoji: allowsEmoji)
+        }
         if app.requiresLockedSigningIdentity || app.replacesInstalledAppID != nil || app.state == .installed || app.isSeal {
             if let mapped = normalized(app.mappedBundleIdentifier), mapped.isEmpty == false {
                 return try validated(mapped, allowsEmoji: allowsEmoji)

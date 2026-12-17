@@ -1,22 +1,14 @@
 import Foundation
 
-/// 一次导入要提交成什么。
-///
-/// 默认 `.newRecord`（新建一条待签名记录）—— 这也是「同一个 IPA 导入多个副本、
-/// 用不同 Bundle ID 分别签名同时安装」那条路径的形态。
-/// `.replaceInstalled` 是**覆盖更新**：用新导入的 IPA 替换一条**已安装**记录，
-/// 由用户在导入确认页显式选择（判据见 `ImportReplacementPolicy`）。
-enum ImportCommitTarget: Equatable, Sendable {
-    case newRecord
-    case newCopy
-    case replaceInstalled(appID: UUID)
+protocol IPAImportParsing: Sendable {
+    func parse(url: URL) throws -> ParsedIPA
 }
 
 actor ImportWorkflow {
     private(set) var state: ImportWorkflowState = .idle
 
-    private let parser: IPAParserService
-    private let fileStore: AppFileStore
+    private let parser: any IPAImportParsing
+    private let fileStore: any ImportFileStore
     private let appStore: any AppStore
     private let now: @Sendable () -> Date
     private let makeID: @Sendable () -> UUID
@@ -28,7 +20,8 @@ actor ImportWorkflow {
     /// IPA 源包里的规范 Seal Bundle ID。Release 安装后实际 Bundle ID 可能带 Team 后缀，
     /// 更新器下发的源包仍可能使用此规范 ID。
     private let runningSealCanonicalBundleIdentifier: String
-    private let importsSealAsNewApp: Bool
+    private let runningSealBuildNumber: String?
+    private let runningSealUsesDistributionCertificate: Bool
     private var retryDraft: ImportDraft?
     /// 重试时必须沿用**同一个**提交目标：用户已经确认过「覆盖更新」，
     /// 重试却悄悄变回「新建」会让两条记录争同一个签名身份。
@@ -36,12 +29,13 @@ actor ImportWorkflow {
     private(set) var lastCleanupFailure: ImportFailure?
 
     init(
-        parser: IPAParserService,
-        fileStore: AppFileStore,
+        parser: any IPAImportParsing,
+        fileStore: any ImportFileStore,
         appStore: any AppStore,
         runningSealBundleIdentifier: String? = nil,
         runningSealCanonicalBundleIdentifier: String = "com.mjorb.seal",
-        importsSealAsNewApp: Bool = false,
+        runningSealBuildNumber: String? = nil,
+        runningSealUsesDistributionCertificate: Bool = false,
         now: @escaping @Sendable () -> Date = Date.init,
         makeID: @escaping @Sendable () -> UUID = UUID.init
     ) {
@@ -50,12 +44,13 @@ actor ImportWorkflow {
         self.appStore = appStore
         self.runningSealBundleIdentifier = runningSealBundleIdentifier
         self.runningSealCanonicalBundleIdentifier = runningSealCanonicalBundleIdentifier
-        self.importsSealAsNewApp = importsSealAsNewApp
+        self.runningSealBuildNumber = runningSealBuildNumber
+        self.runningSealUsesDistributionCertificate = runningSealUsesDistributionCertificate
         self.now = now
         self.makeID = makeID
     }
 
-    func prepare(sourceURL: URL, isSelfUpdate: Bool = false) async {
+    func prepare(sourceURL: URL, isSelfUpdate: Bool = false, directlyToPending: Bool = false) async {
         guard canPrepare else { return }
         await discardRetryDraft()
         if let cleanupFailure = lastCleanupFailure {
@@ -70,35 +65,45 @@ actor ImportWorkflow {
             stagedIPA = staged
             try Task.checkCancellation()
             let parsed = try parser.parse(url: staged.url)
-            let selfUpdateTarget: AppRecord?
-            if isSelfUpdate {
-                let records: [AppRecord]
-                do {
-                    records = try await appStore.fetchAll()
-                } catch {
+            let matchesRunning = matchesRunningSealSource(parsed)
+            let certificateImport = runningSealUsesDistributionCertificate && matchesRunning
+            let requiresTarget = isSelfUpdate || certificateImport
+            let records: [AppRecord]
+            do {
+                records = try await appStore.fetchAll()
+            } catch {
+                if requiresTarget {
                     throw Self.selfUpdateIdentityFailure(
                         reason: "无法读取当前 Seal 的本机记录，已停止更新以保护 Apple ID 和本机数据。"
                     )
                 }
-                selfUpdateTarget = try requireSelfUpdateTarget(
-                    parsed: parsed,
-                    records: records
-                )
+                records = []
+            }
+            let selfUpdateTarget: AppRecord?
+            if requiresTarget {
+                selfUpdateTarget = try requireSelfUpdateTarget(parsed: parsed, records: records)
+            } else if !directlyToPending, matchesRunning {
+                // Apple ID 签名版手动导入也核对当前实例。保留旧安装记录的原有匹配回退。
+                selfUpdateTarget = try? requireSelfUpdateTarget(parsed: parsed, records: records)
             } else {
                 selfUpdateTarget = nil
             }
-            // 版本检查：找同 Bundle ID 的已存在记录，比较版本
-            let versionCheck = try await checkVersion(
-                parsed: parsed,
-                selfUpdateTarget: selfUpdateTarget
+            let versionCheck = await checkVersion(
+                parsed: parsed, selfUpdateTarget: selfUpdateTarget, records: records
+            )
+            let offersCopy = !directlyToPending && versionCheck.offersSealCopy(
+                explicitUpdate: isSelfUpdate, hasRunningTarget: selfUpdateTarget != nil
             )
             let draft = ImportDraft(
                 appID: makeID(),
                 parsedIPA: parsed,
                 stagedIPA: staged,
                 versionCheck: versionCheck,
-                isSelfUpdate: isSelfUpdate,
-                selfUpdateTargetRecordID: selfUpdateTarget?.id
+                isSelfUpdate: offersCopy || versionCheck.bindsSealUpdate(
+                    explicit: isSelfUpdate, certificateImport: certificateImport
+                ),
+                selfUpdateTargetRecordID: (requiresTarget || offersCopy) ? selfUpdateTarget?.id : nil,
+                offersSealCopy: offersCopy
             )
             state = .awaitingConfirmation(draft)
         } catch is CancellationError {
@@ -124,22 +129,9 @@ actor ImportWorkflow {
     /// - 低版本 → .downgrade（需二次确认）
     private func checkVersion(
         parsed: ParsedIPA,
-        selfUpdateTarget: AppRecord?
-    ) async throws -> VersionCheckResult {
-        let prefersStandaloneSeal = selfUpdateTarget == nil && shouldImportSealAsNewApp(parsed)
-
-        let records: [AppRecord]
-        do {
-            records = try await appStore.fetchAll()
-        } catch {
-            // 普通 IPA 可继续按新应用导入；明确的 Seal 自更新不能 fail-open。
-            if selfUpdateTarget != nil {
-                throw Self.selfUpdateIdentityFailure(
-                    reason: "无法读取 Seal 更新目标，已停止更新以保护 Apple ID 和本机数据。"
-                )
-            }
-            return .newApp
-        }
+        selfUpdateTarget: AppRecord?,
+        records: [AppRecord]
+    ) async -> VersionCheckResult {
         // 找同 Bundle ID 的已存在记录（包括 Seal 自更新）
         let existingSeal = selfUpdateTarget ?? Self.existingSealRecord(
                 for: parsed,
@@ -156,12 +148,6 @@ actor ImportWorkflow {
 
         let oldVersion = existing.version.trimmingCharacters(in: .whitespacesAndNewlines)
         let newVersion = (parsed.version ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if prefersStandaloneSeal,
-           Version.compareIfValid(newVersion, oldVersion) != .orderedSame
-            || Self.compareBuildNumbers(parsed.buildNumber ?? "", existing.buildNumber ?? "") != 0
-            || !existing.isSeal || !existing.belongsInInstalledList {
-            return .newApp
-        }
         guard Version.compareIfValid(newVersion, newVersion) != nil else {
             return .unreadableVersion
         }
@@ -310,7 +296,7 @@ actor ImportWorkflow {
             )
             let createsSealCopy = target == .newCopy && (draft.isSelfUpdate || existingSeal != nil)
             let importsStandaloneSeal = createsSealCopy
-                || (target == .newRecord && !draft.isSelfUpdate && shouldImportSealAsNewApp(draft.parsedIPA))
+                || (target == .newRecord && !draft.isSelfUpdate && draft.selfUpdateTargetRecordID != nil)
             let resolvedExistingSeal: AppRecord?
             if importsStandaloneSeal {
                 resolvedExistingSeal = nil
@@ -328,6 +314,9 @@ actor ImportWorkflow {
                 resolvedExistingSeal = target
             } else {
                 resolvedExistingSeal = existingSeal
+            }
+            if resolvedExistingSeal != nil {
+                try SealReplacementVersion.validate(draft.parsedIPA.version)
             }
             // 覆盖更新的目标**当场复核**：用户在导入确认页停留期间记录可能已被删除、
             // 或已不再是已安装状态。明确选择过“覆盖”的请求不能静默退化为新建，
@@ -405,13 +394,12 @@ actor ImportWorkflow {
             // 流式哈希，不整包进内存；失败不阻断导入（回落为纯版本比较）。
             let pendingUpdateSourceFingerprint: String?
             if let existing = resolvedExistingSeal ?? existing {
-                let currentBuild = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
                 if resolvedExistingSeal != nil, existing.installedFingerprint == nil,
-                   let currentBuild, draft.parsedIPA.buildNumber == currentBuild {
+                   let runningSealBuildNumber, draft.parsedIPA.buildNumber == runningSealBuildNumber {
                     // Legacy Seal records use the running build as a fallback.
                     pendingUpdateSourceFingerprint = nil
                 } else {
-                    let fingerprint = try? AppFileStore.streamingSHA256(url: draft.stagedIPA.url)
+                    let fingerprint = try? fileStore.fingerprint(of: draft.stagedIPA)
                     pendingUpdateSourceFingerprint = fingerprint == existing.installedFingerprint ? nil : fingerprint
                 }
             } else {
@@ -627,6 +615,7 @@ actor ImportWorkflow {
             ipaRelativePath: files.ipaRelativePath,
             signedIPARelativePath: nil,
             preferredBundleIdentifier: preferredBundleIdentifier,
+            certificateBundleIDDraft: existing?.certificateBundleIDDraft,
             preferredDisplayName: preferredDisplayName,
             preferredIconRelativePath: preferredIconRelativePath,
             isSeal: false,
@@ -677,21 +666,8 @@ actor ImportWorkflow {
         )
     }
 
-    /// 覆盖更新：用新导入的 IPA 替换一条**已安装**记录。
-    ///
-    /// 与「替换待签名记录」的关键差别是**保留签名身份**：`mappedBundleIdentifier` /
-    /// 账号 / 证书 / 描述文件字段全部沿用，这样 `BundleIDPolicy.targetBundleIdentifier`
-    /// 算出来的目标 ID 不变 ⇒ installd 覆盖设备上同一个 App，而不是并存第二个。
-    /// 同时它让 `belongsInInstalledList` 保持为真 ⇒ `AppsViewModel.runSigning` 里
-    /// `forceResign: forceResign || isRenewal` 为真 ⇒ 走完整重签并**免掉免费账号 3-app 预检**
-    ///（`SigningCoordinator.isInstalledRenewal`）。
-    ///
-    /// 🔴 必须清空 `signedIPARelativePath` / `signedIPASHA256` / `signedArtifactStatus`：
-    /// 它们描述的是**旧版本**的签名产物，留着会让「复用已签名包直接安装」那条路径
-    /// 把旧版本装回设备（用户会以为「更新没生效」）。
-    /// 覆盖更新：新 IPA 作为一条**待签名**记录（`.imported`）进入待签名列表，
-    /// 不再复用已安装记录。用户在待签名页签名，成功后替换旧记录。
-    /// 2026-10-09 重设计：与 Seal 自更新走同一套流程。
+    /// 升级、同版覆盖、降级共用独立待安装记录。锁定旧版实际安装的 Bundle ID，
+    /// 不继承旧签名包。系统确认新包后才替换已安装记录。
     private static func makeInstalledUpdateRecord(
         draft: ImportDraft,
         files: StoredAppFiles,
@@ -706,7 +682,8 @@ actor ImportWorkflow {
             originalBundleIdentifier: existing.needsIPAImport
                 ? parsed.bundleIdentifier
                 : existing.originalBundleIdentifier,
-            mappedBundleIdentifier: existing.mappedBundleIdentifier,
+            mappedBundleIdentifier: existing.mappedBundleIdentifier
+                ?? (existing.usesImportedSigningCertificate ? existing.originalBundleIdentifier : nil),
             name: parsed.name,
             version: parsed.version,
             buildNumber: parsed.buildNumber,
@@ -736,9 +713,9 @@ actor ImportWorkflow {
         )
     }
 
-    private func shouldImportSealAsNewApp(_ parsed: ParsedIPA) -> Bool {
-        guard importsSealAsNewApp else { return false }
+    private func matchesRunningSealSource(_ parsed: ParsedIPA) -> Bool {
         let importedID = ImportReplacementPolicy.normalizedBundleIdentifier(parsed.bundleIdentifier)
+        guard !importedID.isEmpty else { return false }
         return [runningSealBundleIdentifier, runningSealCanonicalBundleIdentifier]
             .compactMap { $0 }
             .contains { ImportReplacementPolicy.normalizedBundleIdentifier($0) == importedID }

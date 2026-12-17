@@ -2,7 +2,7 @@ import Foundation
 import UIKit
 import ZIPFoundation
 
-struct IPAParserService: Sendable {
+struct IPAParserService: IPAImportParsing {
     let limits: ArchiveLimits
     private let pathEncoding: IPAArchivePathEncoding
 
@@ -63,12 +63,7 @@ struct IPAParserService: Sendable {
         )
         let iconParser = IPAParserService(limits: limits, pathEncoding: selectedEncoding)
         guard let appInfoEntry = archive.first(where: { entry in
-            let components = iconParser.archivePath(for: entry).split(separator: "/")
-            return entry.type == .file
-                && components.count == 3
-                && components[0] == "Payload"
-                && components[1].hasSuffix(".app")
-                && components[2] == "Info.plist"
+            entry.type == .file && IPAArchivePathPolicy.isMainInfoPlist(iconParser.archivePath(for: entry))
         }) else {
             return nil
         }
@@ -110,10 +105,10 @@ struct IPAParserService: Sendable {
             if !hasPayload, entry.type == .file, path.lowercased().hasSuffix(".ipa") {
                 hasNestedIPA = true
             }
-            if path == "Payload" || path.hasPrefix("Payload/") { hasPayload = true }
-            guard entry.type == .file, IPAArchivePathPolicy.isMainInfoPlist(path) else { continue }
+            if !hasPayload && IPAArchivePathPolicy.containsPayload(path) { hasPayload = true }
+            guard entry.type == .file, IPAImportLayout(infoPath: path) != nil else { continue }
             appInfoCount += 1
-            if appInfoCount == 1 { appInfoEntry = entry }
+            if appInfoCount == 1, IPAArchivePathPolicy.isMainInfoPlist(path) { appInfoEntry = entry }
         }
 
         if !hasPayload, hasNestedIPA {
@@ -125,15 +120,7 @@ struct IPAParserService: Sendable {
             )
         }
 
-        guard appInfoCount > 0 else {
-            throw failure(
-                title: "无法读取 IPA",
-                reason: "未找到应用信息（Payload 目录缺少 .app 的 Info.plist）。",
-                recovery: "选择其他 IPA",
-                code: "SEAL-IPA-101"
-            )
-        }
-        guard appInfoCount == 1, let appInfoEntry else {
+        guard appInfoCount <= 1 else {
             throw failure(
                 title: "无法读取 IPA",
                 reason: "包含多个主应用（找到 \(appInfoCount) 个 .app/Info.plist）。",
@@ -142,6 +129,14 @@ struct IPAParserService: Sendable {
             )
         }
 
+        guard let appInfoEntry else {
+            throw failure(
+                title: "无法读取 IPA",
+                reason: "未找到可用的主应用信息。请检查 Payload 下的 .app 和 Info.plist。",
+                recovery: "选择其他 IPA",
+                code: "SEAL-IPA-101"
+            )
+        }
         var info = try propertyList(
             from: appInfoEntry,
             in: archive,

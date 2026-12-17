@@ -60,6 +60,10 @@ struct ImportConfirmationView: View {
         replacementCandidate?.isSeal == true
     }
 
+    private var offersSealCopy: Bool {
+        isSealUpdate && draft.offersSealCopy && draft.selfUpdateTargetRecordID == replacementCandidate?.id
+    }
+
     private var isVersionUnrecognized: Bool {
         if case .unreadableVersion = draft.versionCheck { return true }
         return false
@@ -74,8 +78,9 @@ struct ImportConfirmationView: View {
 
     var body: some View {
         SealDrawer(title: drawerTitle, heightTier: .standard) {
-            VStack(spacing: 14) {
+            SealAdaptivePair(spacing: 14, minimum: 278) {
                 header
+            } secondary: {
                 if let failure {
                     failureCard(failure)
                 } else {
@@ -121,8 +126,12 @@ struct ImportConfirmationView: View {
                     .disabled(showsProgress)
                     .accessibilityIdentifier("import-confirmation-primary")
 
-                    if isOverwriteUpdate, isSealUpdate == false, isVersionUnrecognized == false {
-                        Button("多开", action: onCreateCopy)
+                    if isOverwriteUpdate && (!isSealUpdate || offersSealCopy) {
+                        Button(offersSealCopy ? "作为新应用导入" : "多开") {
+                            guard !showsProgress else { return }
+                            didTapPrimaryAction = true
+                            onCreateCopy()
+                        }
                             .accessibilityHint("保留已安装的应用，使用不同的 Bundle ID 签名安装")
                             .frame(maxWidth: .infinity, minHeight: 44)
                             .foregroundColor(Color.sealAccent)
@@ -136,7 +145,7 @@ struct ImportConfirmationView: View {
                             .foregroundColor(Color.sealTextSecondary)
                             .accessibilityIdentifier("import-confirmation-dismiss-progress")
                     } else {
-                        Button(isSealUpdate || targetsSealUpdate ? "暂不更新" : "取消导入", action: onCancel)
+                        Button(targetsSealUpdate && !offersSealCopy ? "暂不更新" : "取消导入", action: onCancel)
                             .frame(maxWidth: .infinity, minHeight: 40)
                             .foregroundColor(Color.sealTextSecondary)
                     }
@@ -174,12 +183,14 @@ struct ImportConfirmationView: View {
     private var drawerTitle: String {
         if failure != nil { return targetsSealUpdate ? "更新未完成" : "导入失败" }
         if isVersionUnrecognized { return "无法确认版本" }
+        if offersSealCopy { return "导入 Seal" }
         if isSealUpdate { return isDowngrade ? "确认降级" : "确认更新" }
         return isOverwriteUpdate ? "覆盖更新" : "导入 IPA"
     }
 
     private var primaryActionTitle: String {
         if let recovery = failure?.recovery { return recovery }
+        if offersSealCopy { return isDowngrade ? "覆盖降级" : "覆盖更新" }
         if isSealUpdate { return isDowngrade ? "确认降级并继续" : "确认并继续" }
         if isOverwriteUpdate {
             switch draft.versionCheck {
@@ -247,7 +258,7 @@ struct ImportConfirmationView: View {
             summaryRow("版本变化", sealVersionChange)
                 .accessibilityIdentifier("import-summary-version-change")
             Divider().padding(.leading, 14)
-            Text("签名安装成功后替换当前 Seal。")
+            Text(offersSealCopy ? "作为新应用导入可保留当前 Seal。" : "签名安装成功后替换当前 Seal。")
                 .font(.system(size: 13))
                 .foregroundStyle(Color.sealTextSecondary)
                 .singleLine()

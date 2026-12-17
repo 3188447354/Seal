@@ -57,6 +57,20 @@ struct BatchRefreshSession: Identifiable, Equatable, Sendable {
     var requestedAppIDs: [UUID]? = nil
     var resumedShortcutRoundID: UUID? = nil
 
+    /// 运行中仍需处理其他账号。只在结果落定后显示一个入口，兼容快捷指令恢复的逐项结果。
+    var needsCredentialVerification: Bool {
+        switch status {
+        case .failed(let failure):
+            return failure.code == CredentialRecoveryPolicy.unavailableKeyCode
+        case .completed:
+            return items.contains {
+                $0.state == .failed && $0.failure?.code == CredentialRecoveryPolicy.unavailableKeyCode
+            }
+        default:
+            return false
+        }
+    }
+
     init(id: UUID = UUID()) {
         self.id = id
         status = .preparing

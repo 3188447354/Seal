@@ -78,8 +78,20 @@ enum DeviceChannelTransientPolicy {
         "SEAL-PROFILE-356"    // misagent 服务经一次会话重建后仍未就绪
     ]
 
+    /// Only connection failures after route recovery can request the configured
+    /// VPN. A trust or identity failure must keep its own recovery instructions.
+    static func needsExternalVPN(_ failure: ImportFailure) -> Bool {
+        failure.condition == .tunnelUnavailable
+            && ["SEAL-INSTALL-701", "SEAL-INSTALL-710", "SEAL-VPN-011"].contains(failure.code)
+            && !SealVPNRoutePolicy.isEnableTunnelPrompt(failure)
+    }
+
     static func isTransientChannelFailure(_ failure: ImportFailure) -> Bool {
-        isRetryableFailureCode(failure.code)
+        // A disabled built-in tunnel needs a user decision. Retrying cannot enable it.
+        if failure.code == "SEAL-INSTALL-701", SealVPNRoutePolicy.isEnableTunnelPrompt(failure) {
+            return false
+        }
+        return isRetryableFailureCode(failure.code)
     }
 
     static func isRetryableFailureCode(_ code: String) -> Bool {

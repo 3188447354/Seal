@@ -362,6 +362,10 @@ final class LocationSimulationCoordinator: ObservableObject {
         phase = .idle
     }
 
+    func recordGPXImportFailure(_ error: Error) async {
+        await logRestore("GPX 导入失败：" + error.localizedDescription, code: "SEAL-LOC-041", level: .warning)
+    }
+
     private func logRestore(_ message: String, code: String, level: SealLogEntry.Level = .info) async {
         try? await logStore?.append(category: .system, level: level, message: message, code: code)
     }
@@ -588,7 +592,7 @@ final class LocationSimulationCoordinator: ObservableObject {
         if let error = error as? LocationFailure { return error.description }
         if let error = error as? ImportFailure {
             if error.code == "SEAL-INSTALL-710" {
-                return "设备服务未响应。请保持 iPhone 解锁。仅使用蜂窝时，请重连设备回环隧道后再试。"
+                return "请检查回环连接后重试。仍无法连接时，请在设备页重新检测。"
             }
             return error.reason
         }

@@ -172,23 +172,89 @@ struct AccountSecret: Codable, Equatable, Sendable {
     func p12(for serialNumber: String) -> Data? {
         let key = Self.normalizedSerial(serialNumber)
         if let data = certificateP12BySerial[key] { return data }
-        guard let current = certificateSerialNumber,
-              Self.normalizedSerial(current) == key else { return nil }
-        return certificateP12
+        if let current = certificateSerialNumber, Self.normalizedSerial(current) == key,
+           let certificateP12 { return certificateP12 }
+        // 旧版归档可能使用带前导零或小写的序列号。仅在精确查找未命中时检查别名。
+        guard !certificateP12BySerial.isEmpty else { return nil }
+        return signingInventory?.keys[key]
     }
 
     func machineIdentifier(for serialNumber: String) -> String? {
         let key = Self.normalizedSerial(serialNumber)
         if let stored = certificateMachineIdentifierBySerial[key] { return stored }
-        guard let current = certificateSerialNumber,
-              Self.normalizedSerial(current) == key else { return nil }
-        return certificateMachineIdentifier
+        if let current = certificateSerialNumber, Self.normalizedSerial(current) == key,
+           let certificateMachineIdentifier { return certificateMachineIdentifier }
+        guard !certificateMachineIdentifierBySerial.isEmpty else { return nil }
+        return signingInventory?.machines[key]
+    }
+
+    /// 电脑签名模板可能落后多次签发。只核对固定组是否完整保留原材料，不要求当前选证一致。
+    func preservesSigningMaterial(from original: AccountSecret) -> Bool {
+        guard let old = original.signingInventory, let saved = signingInventory else { return false }
+        for (serial, bytes) in old.keys where saved.keys[serial] != bytes { return false }
+        for (serial, machine) in old.machines where saved.machines[serial] != machine { return false }
+
+        // 新密钥必须已经归档。旧版仅存于 current 的密钥在换证后同样必须能按序列号找回。
+        if certificateP12 != nil, let serial = certificateSerialNumber {
+            let key = Self.normalizedSerial(serial)
+            if old.keys[key] == nil && !saved.archived.contains(key) { return false }
+        }
+        return old.archived.isSubset(of: saved.archived)
+    }
+
+    private struct SigningInventory {
+        var keys: [String: Data] = [:]
+        var machines: [String: String] = [:]
+        var archived: Set<String> = []
+    }
+
+    /// 统一大小写和前导零，重复别名仅在材料相同的情况下合并。只生成核对快照，不回写钥匙串。
+    private var signingInventory: SigningInventory? {
+        func key(_ serial: String) -> String? {
+            let value = Self.normalizedSerial(serial)
+            guard !value.isEmpty, value.allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return nil }
+            return value
+        }
+        var result = SigningInventory()
+        for (serial, bytes) in certificateP12BySerial {
+            guard let id = key(serial), !bytes.isEmpty else { return nil }
+            if let previous = result.keys[id], previous != bytes { return nil }
+            result.keys[id] = bytes
+            result.archived.insert(id)
+        }
+        if let bytes = certificateP12 {
+            guard let serial = certificateSerialNumber, let id = key(serial), !bytes.isEmpty else { return nil }
+            if let previous = result.keys[id], previous != bytes { return nil }
+            result.keys[id] = bytes
+        }
+        // 外部工具安装的 Seal 可能只记录签名者序列号。没有 P12 就没有需要迁移的对应私钥。
+        if let serial = certificateSerialNumber, let id = key(serial), result.keys[id] != nil {
+            result.machines[id] = certificateMachineIdentifier
+        }
+        for (serial, machine) in certificateMachineIdentifierBySerial {
+            guard let id = key(serial), result.keys[id] != nil else { return nil }
+            if let previous = result.machines[id], previous != machine { return nil }
+            result.machines[id] = machine
+        }
+        return result
     }
 
     /// 把指定序列号的材料提升为当前签名身份，同时保留其它证书材料。
     func activated(for serialNumber: String, machineIdentifier: String?) -> AccountSecret? {
         guard let p12 = p12(for: serialNumber) else { return nil }
         var copy = self
+        // 旧版本可能只把正在用的私钥写在 current。选回历史证书前先补全归档，不能覆盖已有材料。
+        if let oldSerial = certificateSerialNumber, let oldP12 = certificateP12 {
+            let key = Self.normalizedSerial(oldSerial)
+            guard !key.isEmpty, self.p12(for: oldSerial) == oldP12 else { return nil }
+            if key != Self.normalizedSerial(serialNumber) {
+                if let oldMachine = certificateMachineIdentifier {
+                    guard self.machineIdentifier(for: oldSerial) == oldMachine else { return nil }
+                    copy.certificateMachineIdentifierBySerial[key] = oldMachine
+                }
+                copy.certificateP12BySerial[key] = oldP12
+            }
+        }
         copy.certificateP12 = p12
         copy.certificateSerialNumber = serialNumber
         copy.certificateMachineIdentifier = machineIdentifier ?? self.machineIdentifier(for: serialNumber)
@@ -234,8 +300,8 @@ struct AccountSecret: Codable, Equatable, Sendable {
     /// 撤销证书后删除本机保存的对应 P12 材料（只删指定序列号，不清全量）。
     mutating func removeStoredCertificateMaterial(serialNumber: String) {
         let key = Self.normalizedSerial(serialNumber)
-        certificateP12BySerial.removeValue(forKey: key)
-        certificateMachineIdentifierBySerial.removeValue(forKey: key)
+        certificateP12BySerial = certificateP12BySerial.filter { Self.normalizedSerial($0.key) != key }
+        certificateMachineIdentifierBySerial = certificateMachineIdentifierBySerial.filter { Self.normalizedSerial($0.key) != key }
         if let current = certificateSerialNumber, Self.normalizedSerial(current) == key {
             certificateP12 = nil
             certificateSerialNumber = nil

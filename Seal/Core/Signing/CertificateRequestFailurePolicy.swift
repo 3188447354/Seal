@@ -4,8 +4,7 @@ import Foundation
 /// Only AltSign's typed certificate quota error authorizes quota recovery.
 /// Invalid CSR errors and unrelated numeric/text matches must not trigger revocation.
 enum CertificateRequestFailurePolicy {
-    /// 这些失败都已经过远端证书清单复核；用户可打开「撤销并继续签名」页面，
-    /// 选择证书并点击主按钮后才会真的撤销。
+    /// 恢复签名优先导入开发证书。只有明确选择更换并确认才允许撤销。
     static let recoveryEligibleCodes: Set<String> = [
         "SEAL-CERT-204b",
         "SEAL-CERT-204e",
@@ -32,7 +31,7 @@ enum CertificateRequestFailurePolicy {
             return ImportFailure(
                 title: "签名证书数量已达上限",
                 reason: "Apple 已明确拒绝新增签名证书：该账号证书数量已达上限。",
-                recovery: "请先在原签名工具确认现有证书用途，完成签名身份迁移后再续签。",
+                recovery: "请在「我的 → 签名证书 → Apple ID」导入已有的开发证书后重试。",
                 code: limitCode
             )
         }

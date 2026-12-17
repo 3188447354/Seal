@@ -65,6 +65,7 @@ struct AddAccountView: View {
                 if requested {
                     focusedField = nil
                     verificationCode = ""
+                    selectedPhoneID = nil
                 }
             }
             .onDisappear {
@@ -124,7 +125,8 @@ struct AddAccountView: View {
         Group {
             VStack(spacing: 12) {
                 Image(systemName: "lock.shield").font(.system(size: 48)).foregroundStyle(Color.sealAccent)
-                Text("输入验证码").font(.title2.weight(.semibold)).singleLine()
+                Text(verificationBroker.isChoosingPhone ? "短信验证" : "输入验证码")
+                    .font(.title2.weight(.semibold)).singleLine()
                 Text(verificationInstruction)
                     .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
                 Text(email).font(.subheadline.weight(.medium)).foregroundStyle(.secondary).singleLine().sealBackgroundPrivacy(!email.isEmpty && scenePhase == .background)
@@ -153,8 +155,9 @@ struct AddAccountView: View {
             .padding(.vertical, 16)
             .background(Color.sealSurfaceElevated, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             if verificationBroker.offersSMS && !verificationBroker.hasSubmittedCode {
-                Button(verificationBroker.sentPhone == nil ? "没收到验证码？" : "换一个号码或重新发送") {
+                Button(verificationBroker.codePhone == nil ? "没收到验证码？" : "没收到短信？") {
                     focusedField = nil
+                    selectedPhoneID = verificationBroker.codePhone?.id
                     verificationBroker.showPhoneOptions()
                 }
             }
@@ -175,11 +178,19 @@ struct AddAccountView: View {
     }
 
     private var verificationInstruction: String {
-        if let phone = verificationBroker.sentPhone {
-            return "验证码已发送至尾号 \(phone.lastDigits) 的受信任号码。"
+        if verificationBroker.isChoosingPhone {
+            return verificationBroker.phoneOptions.isEmpty && verificationBroker.isRequestingSMS
+                ? "正在读取受信任号码…" : "请选择接收短信的受信任号码。"
         }
-        if verificationBroker.isChoosingPhone { return "选择接收短信的受信任号码。" }
+        if let phone = verificationBroker.codePhone {
+            return "请输入尾号 \(phone.lastDigits) 收到的最新验证码。"
+        }
         return "请先在受信任设备上允许登录，再输入验证码。"
+    }
+
+    private var currentPhoneID: Int? {
+        let phones = verificationBroker.phoneOptions
+        return phones.first { $0.id == selectedPhoneID }?.id ?? phones.first?.id
     }
 
     private var phoneSelection: some View {
@@ -194,7 +205,7 @@ struct AddAccountView: View {
                             HStack {
                                 Text("尾号 \(phone.lastDigits)").foregroundStyle(.primary)
                                 Spacer()
-                                if selectedPhoneID == phone.id || (selectedPhoneID == nil && phone.id == verificationBroker.phoneOptions.first?.id) {
+                                if currentPhoneID == phone.id {
                                     Image(systemName: "checkmark").foregroundStyle(Color.sealAccent)
                                 }
                             }
@@ -211,26 +222,41 @@ struct AddAccountView: View {
             if let error = verificationBroker.phoneError {
                 Text(error).font(.footnote).foregroundStyle(.red).multilineTextAlignment(.center)
             }
-            if !verificationBroker.needsPhone || verificationBroker.sentPhone != nil {
-                Button("返回输入验证码") { verificationBroker.hidePhoneOptions() }
-                    .disabled(verificationBroker.isRequestingSMS)
-            }
-            Button {
-                if let id = selectedPhoneID ?? verificationBroker.phoneOptions.first?.id {
-                    verificationCode = ""
-                    verificationBroker.sendSMS(to: id)
-                } else {
-                    verificationBroker.showPhoneOptions()
+            if let id = currentPhoneID {
+                TimelineView(.periodic(from: .now, by: 1)) { context in
+                    let remaining = verificationBroker.resendPolicy.secondsRemaining(for: id, at: context.date)
+                    Button {
+                        verificationCode = ""
+                        verificationBroker.sendSMS(to: id)
+                    } label: {
+                        if verificationBroker.isRequestingSMS {
+                            ProgressView().frame(maxWidth: .infinity)
+                        } else {
+                            Text(remaining > 0 ? "\(remaining) 秒后可重发" : (verificationBroker.codePhone?.id == id ? "重新发送" : "发送短信"))
+                                .monospacedDigit()
+                        }
+                    }
+                    .sealPrimaryAction()
+                    .disabled(verificationBroker.isRequestingSMS || remaining > 0)
                 }
-            } label: {
-                if verificationBroker.isRequestingSMS {
-                    ProgressView().frame(maxWidth: .infinity)
-                } else {
-                    Text(verificationBroker.phoneOptions.isEmpty ? "重新读取号码" : "发送短信")
+                Button("已收到短信，输入验证码") {
+                    if verificationBroker.codePhone?.id != id { verificationCode = "" }
+                    verificationBroker.useExistingSMS(to: id)
                 }
+                .disabled(verificationBroker.isRequestingSMS)
+            } else if verificationBroker.isRequestingSMS {
+                ProgressView()
+            } else {
+                Button("重新读取号码") { verificationBroker.showPhoneOptions() }
+                    .sealPrimaryAction()
             }
-            .sealPrimaryAction()
-            .disabled(verificationBroker.isRequestingSMS)
+            if verificationBroker.canUseDeviceCode {
+                Button("使用设备验证码") {
+                    if verificationBroker.codePhone != nil { verificationCode = "" }
+                    verificationBroker.useDeviceCode()
+                }
+                .disabled(verificationBroker.isRequestingSMS)
+            }
         }
     }
 

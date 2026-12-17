@@ -1,4 +1,3 @@
-import CryptoKit
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -36,7 +35,7 @@ struct AppsRootView: View {
     private var hasPendingBackgroundRenewalNotificationTap = false
     @AppStorage(BackgroundRenewalNotificationRoute.pendingTapRevisionKey)
     private var backgroundRenewalNotificationTapRevision = 0
-    @ScaledMetric(relativeTo: .largeTitle) private var sealTitleSize = SealLayout.rootPageTitleSize
+    @ScaledMetric(relativeTo: .largeTitle) private var sealTitleSize = 38
     /// 每次打开先落在设备已安装列表；空列表也留在此处，由状态卡解释，不自动切到待安装。
     @State private var mode: ListMode = .installed
     @State private var hasStartedInitialAppLoad = false
@@ -53,6 +52,10 @@ struct AppsRootView: View {
     @State private var isGlassOperationInFlight = false
     @State private var isGlassRefreshInFlight = false
     @State private var glassSuccessMessage: String?
+    #if DEBUG
+    @State private var boxImportInProgress = false
+    @State private var boxImportName: String?
+    #endif
     @Binding var isSelectingPendingApps: Bool
     @Binding var opensPendingApps: Bool
     @Binding var signingWidgetAppID: String?
@@ -68,6 +71,7 @@ struct AppsRootView: View {
     /// 删除成功震动触发器（计数递增即震一次，见删除确认按钮）。
     @State private var deleteSuccessTrigger = 0
     @State private var installedActionApp: AppRecord?
+    @State private var installedRowIntent: InstalledRowIntent?
     @State private var operationAppID: UUID?
     /// 系统通知点进来时，SwiftUI 的 sheet host 可能尚未挂载。先等根视图出现，
     /// 再在下一次主循环请求结果抽屉，避免状态已锁住列表而系统 sheet 没有呈现。
@@ -88,35 +92,30 @@ struct AppsRootView: View {
     @State private var deferredAddAccount = false
     @State private var deferredInstalledIPAImport = false
 
-    // 以下三段原为一条修饰符链（启动 task + 6 个 onChange），拆成多个
-    // computed property 让编译器分段类型检查，防同类 unable to type-check
-    // expression in reasonable time 超时；修饰符顺序与闭包不变。
-    private var pageWithLaunchTask: some View {
+    private var pageWithLifecycle: some View {
         pageWithSheets
         .task {
             // 先启动路由监听，避免冷启动建通道期间切换 Wi-Fi/VPN 时漏掉变化；监听和首屏读取互不等待。
             viewModel.startDeviceChannelPathMonitoring()
-            Task {
-                if await SealVPNOnDemandActivator().probeTunnel() {
-                    await viewModel.prewarmSigningChannelAtLaunch()
-                }
-            }
+            Task { await viewModel.prewarmSigningChannelAtLaunch() }
             // 后台续签已经得到终态时，通知进入必须先展示结果；不能被启动维护、
             // 设备核验或列表加载拖住，造成用户得点几次应用才看到抽屉。
             requestSettledBackgroundBatchResultPresentation()
 
             let isInitialLoad = !hasStartedInitialAppLoad
             hasStartedInitialAppLoad = true
+            // Cold loads reconcile inside load(), including callers that beat this task.
+            if !isInitialLoad { await viewModel.syncSelfRecordOnLaunch(postNotification: false) }
+            guard !Task.isCancelled else { return }
             await viewModel.load(force: !isInitialLoad)
             openSigningWidgetApp()
             guard !Task.isCancelled else { return }
             viewModel.scheduleAutomaticStorageCleanup()
 
             // The local list is already visible. Reconcile startup state once,
-            // then publish a fresh snapshot if recovery or self-registration changed it.
-            await viewModel.syncSelfRecordOnLaunch(postNotification: false)
+            // then publish a fresh snapshot only when recovery changed it.
             let restoredApps = await viewModel.runEssentialMaintenanceIfIdle()
-            if isInitialLoad || restoredApps {
+            if restoredApps {
                 await viewModel.reloadSelfRecordSnapshot()
             }
             openSigningWidgetApp()
@@ -124,15 +123,11 @@ struct AppsRootView: View {
             await settingsViewModel.load()
             // ── 非关键路径（后台，不阻塞首屏）──
             Task {
-                await viewModel.runDeferredMaintenanceIfIdle()
                 await viewModel.refreshInstalledApps(userInitiated: false)
                 viewModel.resumeInterruptedInstallations()
+                await viewModel.runDeferredMaintenanceIfIdle()
             }
         }
-    }
-
-    private var pageWithLifecycleStage1: some View {
-        pageWithLaunchTask
         .onChange(of: isActiveTab ? firstRunFocus?.step : nil, initial: true) { _, step in
             switch step {
             case .renewSeal: mode = .installed
@@ -144,27 +139,20 @@ struct AppsRootView: View {
             if show { mode = .installed }
         }
         .onChange(of: signingWidgetAppID, initial: true) { _, _ in openSigningWidgetApp() }
-    }
-
-    private var pageWithLifecycle: some View {
-        pageWithLifecycleStage1
         .onChange(of: isActiveTab) { _, _ in openSigningWidgetApp() }
         .onChange(of: sheetArbiter.isIdle) { _, _ in openSigningWidgetApp() }
         .onChange(of: scenePhase) { phase in
             guard phase == .active else { return }
+            _ = consumeDeferredInstalledIPAImport()
             requestSettledBackgroundBatchResultPresentation()
             refreshGlassTargets()
-            guard hasStartedInitialAppLoad else { return }
+            guard hasStartedInitialAppLoad, viewModel.appListLoadState != .loading else { return }
             viewModel.recheckLocalOTAInstallations()
             viewModel.scheduleAutomaticStorageCleanup()
             Task {
-                if await SealVPNOnDemandActivator().probeTunnel() {
-                    await viewModel.prewarmSigningChannelAtLaunch()
-                } else {
-                    viewModel.markSigningChannelUnavailableIfIdle()
-                }
-                await viewModel.syncSelfRecordOnLaunch()
+                await viewModel.syncSelfRecordOnLaunch(postNotification: false)
                 await viewModel.reloadSelfRecordSnapshot()
+                Task { await viewModel.prewarmSigningChannelAtLaunch() }
                 await viewModel.refreshInstalledApps(
                     userInitiated: false,
                     retryDeviceRecordRecovery: true
@@ -173,6 +161,7 @@ struct AppsRootView: View {
                 if mode == .unsigned {
                     await viewModel.refreshUnsignedApps()
                 }
+                await viewModel.retryConfirmedProfileCleanupIfReady()
             }
         }
     }
@@ -190,254 +179,264 @@ struct AppsRootView: View {
         }
     }
 
+    private var pageWithArbitration: some View {
+        pageWithLifecycle
+            .onChange(of: viewModel.isBatchRefreshSheetPresented) { isPresented in
+                guard isPresented else { return }
+                // 普通结果不打断更新提示；通知点击是明确的“打开这轮结果”请求，
+                // 由根层主动收起更新提示后再交接。
+                guard (sheetArbiter.current != .appUpdate && sheetArbiter.current != .announcement)
+                        || BackgroundRenewalNotificationRoute.hasPendingTap else { return }
+                // 批量抽屉（进行中或结果）请求呈现：先过仲裁。台上无人直接上台；
+                // 有别的抽屉在场时只关那一张、登记待呈现，等它的关闭完成事件
+                // 再上台 —— 不再无条件强清全部抽屉状态（旧补丁会把无关状态一起清掉，
+                // 且关与开同帧发生仍可能抢层）。
+                if sheetArbiter.request(.batchResult) == .dismissCurrentThenPresentPending {
+                    switch sheetArbiter.current {
+                    case .operation, .appUpdate, .announcement, .appearance:
+                        // 不取消正在运行的签名/续签；根层会处理更新和外观抽屉。
+                        break
+                    default:
+                        dismissCurrentArbitratedSheet()
+                    }
+                }
+            }
+            .onChange(of: viewModel.hasPendingBatchResultAwaitingPresentation) { isAwaiting in
+                // 持久化结果已被登记待呈现（冷/暖启动的 load、Seal 结算改写载荷
+                // 都会走到这里）：若宿主已就绪且 App 在前台，立即经呈现层 flush，
+                // 不必等下一次 scenePhase / 通知事件。
+                guard isAwaiting else { return }
+                requestSettledBackgroundBatchResultPresentation()
+            }
+            .onChange(of: viewModel.selectedOperationApp) { app in
+                // 操作抽屉的呈现请求来自 ViewModel 多个入口（列表点按、续签点火、
+                // 自动续跑）：统一在这里向仲裁登记。台上是批量结果时它只登记为
+                // 待呈现 —— 绑定层门禁挡住它抢层，等结果抽屉关闭完成后再上台；
+                // 刻意不去关结果抽屉：关它等于把未被用户看过的结果按「已关闭」
+                // 结算（清载荷），新操作不配替用户消费结果。
+                guard app != nil else {
+                    sheetArbiter.cancelPending(.operation)
+                    return
+                }
+                // 更新提示在前台时不在它后面排入操作抽屉；自动化结果仍由业务状态保存，
+                // 取消更新后不会出现第二张抽屉紧接着弹出的情况。
+                guard sheetArbiter.current != .appUpdate else { return }
+                if sheetArbiter.request(.operation) == .dismissCurrentThenPresentPending,
+                   sheetArbiter.current != .batchResult {
+                    dismissCurrentArbitratedSheet()
+                }
+            }
+            .onChange(of: sheetArbiter.pending) { pending in
+                // 根层抽屉（更新 / 外观）在仲裁里登记待呈现且台上是本页抽屉时，
+                // 由本页负责关掉自己那张，等关闭完成事件把台面让给根层。
+                // 只认根层两种待呈现：本页内部的交接（续签点火、批量结果）
+                // 各有自己的关抽屉路径，不在这里重复触发。批量结果在场时
+                // 根层请求在认领侧就已被拦下（不会登记为待呈现），这里再
+                // 兜一层：绝不替用户关掉还没看过的结果抽屉。
+                guard pending == .appUpdate || pending == .appearance,
+                      sheetArbiter.current != .batchResult else { return }
+                switch sheetArbiter.current {
+                case .operation, .installedAction, .detail:
+                    dismissCurrentArbitratedSheet()
+                default:
+                    break
+                }
+            }
+    }
+
+    private func handleSheetTransition(from previous: ArbitratedSheet?, to current: ArbitratedSheet?) {
+        if current == nil {
+            // 导入可能在另一张排队的抽屉退场后才能继续。
+            if consumeDeferredInstalledIPAImport() || viewModel.isImporterPresented { return }
+            presentInstalledRowIfReady()
+            // 恢复失败释放的空结果不能立即再次认领，等待下一次业务事件。
+            if previous != .batchResult && sheetArbiter.isIdle {
+                requestSettledBackgroundBatchResultPresentation()
+            }
+        } else if current == .batchResult {
+            if !isFlushingBackgroundResultPresentation && !viewModel.isBatchRefreshSheetPresented {
+                // 排队时结果有效，交接时可能已经被另一进程消费。
+                flushSettledBackgroundBatchResultPresentationIfPossible()
+                if !isFlushingBackgroundResultPresentation {
+                    _ = sheetArbiter.sheetDidDismiss(.batchResult)
+                }
+            }
+        }
+    }
+
+    private var pageWithRowNavigation: some View {
+        pageWithArbitration
+            .onChange(of: hasPendingBackgroundRenewalNotificationTap) { hasPendingTap in
+                // 通知 delegate 只写持久化标记、不触碰 UIKit/SwiftUI；由前台场景观察
+                // 标记，再在 scenePhase 稳定后呈现结果，避免通知回调重入场景恢复事务。
+                guard hasPendingTap else { return }
+                requestSettledBackgroundBatchResultPresentation()
+            }
+            .onChange(of: backgroundRenewalNotificationTapRevision) { _, _ in
+                requestSettledBackgroundBatchResultPresentation()
+            }
+            .onChange(of: sheetArbiter.current) { previous, current in
+                handleSheetTransition(from: previous, to: current)
+            }
+            .onChange(of: isActiveTab) { _, isActive in
+                // 根层从“我的”切回“应用”后重试；前一次若在后台或 tab 不可见时到达，
+                // 通知标记仍保留，直到结果抽屉实际出现才清除。
+                guard isActive else {
+                    deferredInstalledIPAImport = false
+                    installedRowIntent = nil
+                    cancelPendingIPAShare()
+                    if !isDeletingPendingApps { endPendingAppSelection() }
+                    return
+                }
+                requestSettledBackgroundBatchResultPresentation()
+            }
+            .onChange(of: mode) { _, newMode in
+                if newMode != .installed { installedRowIntent = nil }
+                cancelPendingIPAShare()
+                if newMode != .unsigned {
+                    if !isDeletingPendingApps { endPendingAppSelection() }
+                }
+            }
+    }
+
     var body: some View {
         NavigationStack {
-            pageWithObservers
+            pageWithRowNavigation
+            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+                Task { @MainActor in
+                    // The shortcut can finish in another process. Re-read its
+                    // persisted result after SwiftUI has resumed this scene.
+                    await Task.yield()
+                    requestSettledBackgroundBatchResultPresentation()
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .sealRenewalCompleted)) { _ in
+                requestSettledBackgroundBatchResultPresentation()
+            }
+            // 真正要导入时才切到待签名页：
+            // 2026-10-09 重设计：覆盖更新（含 Seal 自更新）也进待签名页，不再留在已安装页。
+            .onChange(of: viewModel.isImportSheetPresented) { isPresented in
+                if isPresented {
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) { mode = .unsigned }
+                } else {
+                    requestSettledBackgroundBatchResultPresentation()
+                }
+            }
+            .onChange(of: viewModel.isImporterPresented) { isPresented in
+                if isPresented == false { requestSettledBackgroundBatchResultPresentation() }
+            }
+            .onChange(of: viewModel.hasImportTransfer) { _, inProgress in
+                if !inProgress { requestSettledBackgroundBatchResultPresentation() }
+            }
+            .onChange(of: viewModel.accountSelectionApp) { app in
+                if app == nil { requestSettledBackgroundBatchResultPresentation() }
+            }
+            .onChange(of: viewModel.alertFailure) { failure in
+                if failure == nil { requestSettledBackgroundBatchResultPresentation() }
+            }
+            .onChange(of: isActiveTab && opensPendingApps, initial: true) { _, shouldOpen in
+                guard shouldOpen else { return }
+                mode = .unsigned
+                opensPendingApps = false
+            }
+            .onChange(of: viewModel.importCompletionCount) { _ in
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                    mode = viewModel.lastImportCompletedInstalledApp ? .installed : .unsigned
+                }
+            }
+            .onAppear {
+                isResultPresentationHostReady = true
+                requestSettledBackgroundBatchResultPresentation()
+                refreshGlassTargets()
+            }
+            .onChange(of: viewModel.installedApps.map(\.id)) { _, _ in
+                refreshGlassTargets()
+            }
+            .task(id: scenePhase == .active && isActiveTab) {
+                restoreLinkDownloadOnForeground()
+                await observeForegroundRenewalResult()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .sealSelfRecordUpdated)) { _ in
+                // 自安装重启后，记录与证书派生状态必须同一轮发布。
+                // 首屏对账期间的通知由启动流程统一处理，避免并发 load 抢先展示旧记录。
+                guard hasStartedInitialAppLoad else { return }
+                Task {
+                    await viewModel.reloadSelfRecordSnapshot()
+                    await viewModel.load(force: true)
+                }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .sealLocalOTADeliveryFinished)) { _ in
+                viewModel.recheckLocalOTAInstallations()
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .sealInstalledRecordRecoveryRequested)) { _ in
+                Task { await viewModel.requestInstalledRecordRecoveryAfterInstallSettlement() }
+            }
         }
         .sealScreenBackground()
     }
 
-    // 以下六段原为 body 里 pageWithLifecycle 后的 24 个 onChange/onReceive/
-    // onAppear/task 单表达式修饰符链，整链触发编译器类型检查超时
-    // （unable to type-check expression in reasonable time）。按原顺序每段
-    // 4 个拆成 computed property，顺序与闭包内容不变；新增观察者加到
-    // 最后一段，超过 4 个再拆新段，不要把链重新接长。
-    private var pageWithObserversStage1: some View {
-        pageWithLifecycle
-        .onChange(of: viewModel.isBatchRefreshSheetPresented) { isPresented in
-            guard isPresented else { return }
-            // 普通结果不打断更新提示；通知点击是明确的“打开这轮结果”请求，
-            // 由根层主动收起更新提示后再交接。
-            guard (sheetArbiter.current != .appUpdate && sheetArbiter.current != .announcement)
-                    || BackgroundRenewalNotificationRoute.hasPendingTap else { return }
-            // 批量抽屉（进行中或结果）请求呈现：先过仲裁。台上无人直接上台；
-            // 有别的抽屉在场时只关那一张、登记待呈现，等它的关闭完成事件
-            // 再上台 —— 不再无条件强清全部抽屉状态（旧补丁会把无关状态一起清掉，
-            // 且关与开同帧发生仍可能抢层）。
-            if sheetArbiter.request(.batchResult) == .dismissCurrentThenPresentPending {
-                switch sheetArbiter.current {
-                case .operation, .appUpdate, .announcement, .appearance:
-                    // 不取消正在运行的签名/续签；根层会处理更新和外观抽屉。
-                    break
-                default:
-                    dismissCurrentArbitratedSheet()
+    @State private var previewID: UUID?
+    @Environment(\.dynamicTypeSize) private var textSize
+
+    private var pageWithSheets: some View {
+        GeometryReader { proxy in
+            let panes = SealLayoutMetrics.panes(size: proxy.size, division: proxy.sealDivision,
+                                                largeText: textSize.isAccessibilitySize)
+            let apps = mode == .installed ? viewModel.installedApps : viewModel.unsignedApps
+            let selected = apps.first { $0.id == previewID } ?? apps.first
+            appListPane(preview: panes.secondary == nil ? nil : selected?.id, short: panes.primary.height < 470)
+                .sealPane(panes.primary)
+            if let secondary = panes.secondary {
+                Group {
+                    if isSelectingPendingApps {
+                        Text("已选择 \(selectedPendingAppIDs.count) 项")
+                    } else if let selected {
+                        AppDetailView(appID: selected.id, viewModel: viewModel,
+                                      onImport: requestInstalledIPAImport, inlineAction: {
+                            openApp(selected, in: mode)
+                        })
+                        .id(selected.id)
+                        .disabled(isPreparingPendingShare)
+                    } else {
+                        Text("暂无应用").foregroundStyle(.secondary)
+                    }
                 }
-            }
-        }
-        .onChange(of: viewModel.hasPendingBatchResultAwaitingPresentation) { isAwaiting in
-            // 持久化结果已被登记待呈现（冷/暖启动的 load、Seal 结算改写载荷
-            // 都会走到这里）：若宿主已就绪且 App 在前台，立即经呈现层 flush，
-            // 不必等下一次 scenePhase / 通知事件。
-            guard isAwaiting else { return }
-            requestSettledBackgroundBatchResultPresentation()
-        }
-        .onChange(of: viewModel.selectedOperationApp) { app in
-            // 操作抽屉的呈现请求来自 ViewModel 多个入口（列表点按、续签点火、
-            // 自动续跑）：统一在这里向仲裁登记。台上是批量结果时它只登记为
-            // 待呈现 —— 绑定层门禁挡住它抢层，等结果抽屉关闭完成后再上台；
-            // 刻意不去关结果抽屉：关它等于把未被用户看过的结果按「已关闭」
-            // 结算（清载荷），新操作不配替用户消费结果。
-            guard app != nil else {
-                sheetArbiter.cancelPending(.operation)
-                return
-            }
-            // 更新提示在前台时不在它后面排入操作抽屉；自动化结果仍由业务状态保存，
-            // 取消更新后不会出现第二张抽屉紧接着弹出的情况。
-            guard sheetArbiter.current != .appUpdate else { return }
-            if sheetArbiter.request(.operation) == .dismissCurrentThenPresentPending,
-               sheetArbiter.current != .batchResult {
-                dismissCurrentArbitratedSheet()
-            }
-        }
-        .onChange(of: sheetArbiter.pending) { pending in
-            // 根层抽屉（更新 / 外观）在仲裁里登记待呈现且台上是本页抽屉时，
-            // 由本页负责关掉自己那张，等关闭完成事件把台面让给根层。
-            // 只认根层两种待呈现：本页内部的交接（续签点火、批量结果）
-            // 各有自己的关抽屉路径，不在这里重复触发。批量结果在场时
-            // 根层请求在认领侧就已被拦下（不会登记为待呈现），这里再
-            // 兜一层：绝不替用户关掉还没看过的结果抽屉。
-            guard pending == .appUpdate || pending == .appearance,
-                  sheetArbiter.current != .batchResult else { return }
-            switch sheetArbiter.current {
-            case .operation, .installedAction, .detail:
-                dismissCurrentArbitratedSheet()
-            default:
-                break
-            }
-        }
-    }
-
-    private var pageWithObserversStage2: some View {
-        pageWithObserversStage1
-        .onChange(of: hasPendingBackgroundRenewalNotificationTap) { hasPendingTap in
-            // 通知 delegate 只写持久化标记、不触碰 UIKit/SwiftUI；由前台场景观察
-            // 标记，再在 scenePhase 稳定后呈现结果，避免通知回调重入场景恢复事务。
-            guard hasPendingTap else { return }
-            requestSettledBackgroundBatchResultPresentation()
-        }
-        .onChange(of: backgroundRenewalNotificationTapRevision) { _, _ in
-            requestSettledBackgroundBatchResultPresentation()
-        }
-        .onChange(of: sheetArbiter.current) { current in
-            if current == nil || current == .batchResult {
-                requestSettledBackgroundBatchResultPresentation()
-            }
-        }
-        .onChange(of: isActiveTab) { _, isActive in
-            // 根层从“我的”切回“应用”后重试；前一次若在后台或 tab 不可见时到达，
-            // 通知标记仍保留，直到结果抽屉实际出现才清除。
-            guard isActive else {
-                cancelPendingIPAShare()
-                if !isDeletingPendingApps { endPendingAppSelection() }
-                return
-            }
-            requestSettledBackgroundBatchResultPresentation()
-        }
-    }
-
-    private var pageWithObserversStage3: some View {
-        pageWithObserversStage2
-        .onChange(of: mode) { _, newMode in
-            if newMode != .unsigned {
-                cancelPendingIPAShare()
-                if !isDeletingPendingApps { endPendingAppSelection() }
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-            Task { @MainActor in
-                // The shortcut can finish in another process. Re-read its
-                // persisted result after SwiftUI has resumed this scene.
-                await Task.yield()
-                requestSettledBackgroundBatchResultPresentation()
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .sealRenewalCompleted)) { _ in
-            requestSettledBackgroundBatchResultPresentation()
-        }
-        // 真正要导入时才切到待签名页：
-        // 2026-10-09 重设计：覆盖更新（含 Seal 自更新）也进待签名页，不再留在已安装页。
-        .onChange(of: viewModel.isImportSheetPresented) { isPresented in
-            if isPresented {
-                withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) { mode = .unsigned }
-            } else {
-                requestSettledBackgroundBatchResultPresentation()
-            }
-        }
-    }
-
-    private var pageWithObserversStage4: some View {
-        pageWithObserversStage3
-        .onChange(of: viewModel.isImporterPresented) { isPresented in
-            if isPresented == false { requestSettledBackgroundBatchResultPresentation() }
-        }
-        .onChange(of: viewModel.hasImportTransfer) { _, inProgress in
-            if !inProgress { requestSettledBackgroundBatchResultPresentation() }
-        }
-        .onChange(of: viewModel.accountSelectionApp) { app in
-            if app == nil { requestSettledBackgroundBatchResultPresentation() }
-        }
-        .onChange(of: viewModel.alertFailure) { failure in
-            if failure == nil { requestSettledBackgroundBatchResultPresentation() }
-        }
-    }
-
-    private var pageWithObserversStage5: some View {
-        pageWithObserversStage4
-        .onChange(of: isActiveTab && opensPendingApps, initial: true) { _, shouldOpen in
-            guard shouldOpen else { return }
-            mode = .unsigned
-            opensPendingApps = false
-        }
-        .onChange(of: viewModel.importCompletionCount) { _ in
-            withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
-                mode = viewModel.lastImportCompletedInstalledApp ? .installed : .unsigned
-            }
-        }
-        .onAppear {
-            isResultPresentationHostReady = true
-            requestSettledBackgroundBatchResultPresentation()
-            refreshGlassTargets()
-        }
-        .onChange(of: viewModel.installedApps.map(\.id)) { _, _ in
-            refreshGlassTargets()
-        }
-    }
-
-    private var pageWithObservers: some View {
-        pageWithObserversStage5
-        .task(id: scenePhase == .active && isActiveTab) {
-            restoreLinkDownloadOnForeground()
-            await observeForegroundRenewalResult()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .sealSelfRecordUpdated)) { _ in
-            // 自安装重启后，记录与证书派生状态必须同一轮发布。
-            // 首屏对账期间的通知由启动流程统一处理，避免并发 load 抢先展示旧记录。
-            guard hasStartedInitialAppLoad else { return }
-            Task {
-                await viewModel.reloadSelfRecordSnapshot()
-                await viewModel.load(force: true)
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .sealLocalOTADeliveryFinished)) { _ in
-            viewModel.recheckLocalOTAInstallations()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .sealInstalledRecordRecoveryRequested)) { _ in
-            Task { await viewModel.requestInstalledRecordRecoveryAfterInstallSettlement() }
-        }
-    }
-
-    // 以下五段原为一条修饰符链（布局修饰符 + 9 个 sheet + 4 个 alert），整链
-    // 触发编译器类型检查超时（unable to type-check expression in
-    // reasonable time）。按原顺序拆成 computed property，顺序与闭包
-    // 内容不变；新增 sheet/alert 加到最后一段，每段保持不超过 4 个。
-    private var pageContent: some View {
-        VStack(alignment: .leading, spacing: SealLayout.rootPageSpacing) {
-            header
-            pendingShareBanner
-            firstRunCard
-            modeTabs
-                .allowsHitTesting(!isSelectingPendingApps)
-                .accessibilityHidden(isSelectingPendingApps)
-            appPager
-        }
-        .padding(.horizontal, SealLayout.screenHorizontalInset)
-        .padding(.top, SealLayout.rootPageTopInset)
-        .sealReadableWidth()
-        .overlay(alignment: .bottom) {
-            if isSelectingPendingApps {
-                pendingSelectionActions
-                    .padding(.bottom, 4)
+                .sealPane(secondary)
             }
         }
         .toolbar(.hidden, for: .navigationBar)
         .background { importerPresentation }
-    }
-
-    @ViewBuilder
-    private var pendingShareBanner: some View {
-        if isPreparingPendingShare {
-            HStack(spacing: 8) {
-                ProgressView().controlSize(.small)
-                Text(isCancellingPendingShare ? "正在取消" : pendingShareStatus)
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(Color.sealTextSecondary)
-                Spacer()
-                Button("取消", action: cancelPendingIPAShare)
-                    .font(.footnote.weight(.semibold))
-                    .disabled(isCancellingPendingShare)
+        .sheet(item: $viewModel.incomingCertificate, onDismiss: {
+            Task {
+                await viewModel.pickedImportSheetDidDismiss()
+                onPageModalDismissed()
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 10)
-            .sealListCard(cornerRadius: SealLayout.appListCardRadius)
+        }) { input in
+            ImportedSigningCertificateSheet(input: input) {
+                viewModel.refreshInstalledRecordsAfterSigningIdentityChange()
+            }
+            .id(input.id)
         }
-    }
-
-    private var pageWithSheetsStage1: some View {
-        pageContent
+        .confirmationDialog(
+            "请检查「Seal 自动续签」",
+            isPresented: Binding(
+                get: { isActiveTab && sheetArbiter.isIdle && viewModel.showsRenewalShortcutSetup },
+                set: { if !$0 { viewModel.showsRenewalShortcutSetup = false } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let url = AutomaticRenewalShortcut.editorURL {
+                Button("编辑「Seal 自动续签」") { UIApplication.shared.open(url) }
+            }
+            Button("添加或替换指令") {
+                isAddingRenewalShortcut = true
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text(AutomaticRenewalShortcut.setupHelp)
+        }
         .sheet(isPresented: $isAddingRenewalShortcut, onDismiss: onPageModalDismissed) {
             AutomaticRenewalShortcutImportView()
-                .ignoresSafeArea()
         }
         .sheet(isPresented: $isLinkImporterPresented, onDismiss: startPendingLinkImport) {
             linkImportDrawer
@@ -454,12 +453,30 @@ struct AppsRootView: View {
                 onPageModalDismissed()
             }
         }) {
-            importSheetContent
+            if let draft = viewModel.sheetDraft {
+                ImportConfirmationView(
+                    draft: draft,
+                    replacementCandidate: viewModel.importReplacementCandidate,
+                    inheritedIconData: viewModel.importReplacementCandidate.flatMap { candidate in
+                        candidate.preferredIconRelativePath == nil ? nil : viewModel.iconData[candidate.id]
+                    },
+                    isCommitting: viewModel.phase == .committing,
+                    failure: viewModel.sheetFailure,
+                    onCancel: { viewModel.isImportSheetPresented = false },
+                    onDismissProgress: { viewModel.dismissImportProgress() },
+                    onPrimaryAction: {
+                        Task {
+                            await viewModel.performImportPrimaryAction()
+                        }
+                    },
+                    onCreateCopy: { Task { await viewModel.confirmImportAsNewRecord() } },
+                    onIconSelected: { data in viewModel.selectImportIcon(data) },
+                    onNameSelected: { name in viewModel.pendingImportDisplayName = name }
+                )
+                .presentationDragIndicator(.hidden)
+                .onAppear { viewModel.pickedImportSheetDidAppear() }
+            }
         }
-    }
-
-    private var pageWithSheetsStage2: some View {
-        pageWithSheetsStage1
         .alert("该版本已安装", isPresented: Binding(
             get: { viewModel.alreadyInstalledDraft != nil },
             set: { if !$0 { viewModel.alreadyInstalledDraft = nil } }
@@ -477,10 +494,48 @@ struct AppsRootView: View {
             Text("\(draft.parsedIPA.name) v\(draft.parsedIPA.version) 已安装。请选择这次 IPA 的导入方式。")
         }
         .sheet(item: operationSheetItem, onDismiss: operationSheetDismissed) { app in
-            operationSheetContent(app)
+            AppSigningSheet(
+                app: app,
+                viewModel: viewModel,
+                settingsViewModel: settingsViewModel,
+                onFinish: { _ in
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) { mode = .installed }
+                },
+                onDelete: {
+                    if app.replacesInstalledAppID != nil {
+                        Task { _ = await viewModel.delete(app) }
+                    } else {
+                        pendingDeleteApp = app
+                    }
+                }
+            )
+            .presentationContentInteraction(.scrolls)
+            .presentationDragIndicator(.hidden)
         }
         .sheet(item: installedActionSheet, onDismiss: installedActionSheetDismissed) { app in
-            installedActionSheetContent(app)
+            InstalledAppActionSheet(
+                app: app,
+                viewModel: viewModel,
+                settingsViewModel: settingsViewModel,
+                onRenew: {
+                    // 交接走仲裁：登记「操作抽屉待呈现」后只关当前抽屉，
+                    // 等它的关闭完成事件（installedActionSheetDismissed）
+                    // 才点火续签。不再硬等 250ms 猜关闭动画是否结束 ——
+                    // 旧写法既可能等不够（旧 item 重呈现一帧），也白慢一截。
+                    deferredRenewalApp = app
+                    _ = sheetArbiter.request(.operation)
+                    installedActionApp = nil
+                    detailApp = nil
+                },
+                onAddAccount: {
+                    deferredAddAccount = true
+                    installedActionApp = nil
+                    detailApp = nil
+                },
+                onImport: requestInstalledIPAImport
+            )
+            .presentationContentInteraction(.scrolls)
+            .presentationDragIndicator(.hidden)
         }
         .sheet(item: $viewModel.accountSelectionApp, onDismiss: onPageModalDismissed) { app in
             AccountSelectionView(
@@ -490,10 +545,6 @@ struct AppsRootView: View {
                 onSelect: { viewModel.selectAccount($0, for: app) }
             )
         }
-    }
-
-    private var pageWithSheetsStage3: some View {
-        pageWithSheetsStage2
         .sheet(item: batchRefreshSheet, onDismiss: batchSheetDismissed) { _ in
             BatchRefreshView(viewModel: viewModel, settingsViewModel: settingsViewModel)
                 .onAppear {
@@ -513,10 +564,8 @@ struct AppsRootView: View {
                     )
                 }
         }
-        .sheet(item: $detailApp, onDismiss: {
-            _ = sheetArbiter.sheetDidDismiss(.detail)
-        }) { app in
-            AppDetailView(appID: app.id, viewModel: viewModel)
+        .sheet(item: $detailApp, onDismiss: detailSheetDismissed) { app in
+            AppDetailView(appID: app.id, viewModel: viewModel, onImport: requestInstalledIPAImport)
         }
         .alert(deleteAlertTitle, isPresented: Binding(
             get: { pendingDeleteApp != nil || isShowingPendingDeleteConfirmation },
@@ -538,10 +587,6 @@ struct AppsRootView: View {
             Text(deleteAlertMessage)
         }
         .sensoryFeedback(.success, trigger: deleteSuccessTrigger)
-    }
-
-    private var pageWithSheets: some View {
-        pageWithSheetsStage3
         .alert("液态玻璃", isPresented: Binding(
             get: { pendingGlassToggle != nil },
             set: { if !$0 { pendingGlassToggle = nil } }
@@ -567,86 +612,52 @@ struct AppsRootView: View {
         } message: {
             Text(glassSuccessMessage ?? "")
         }
+        #if DEBUG
+        .alert("已导入 Box", isPresented: Binding(
+            get: { boxImportName != nil },
+            set: { if !$0 { boxImportName = nil } }
+        )) {
+            Button("完成", role: .cancel) { boxImportName = nil }
+        } message: {
+            Text(boxImportName ?? "")
+        }
+        #endif
     }
 
-    @ViewBuilder
-    private var importSheetContent: some View {
-            if let draft = viewModel.sheetDraft {
-                ImportConfirmationView(
-                    draft: draft,
-                    replacementCandidate: viewModel.importReplacementCandidate,
-                    inheritedIconData: viewModel.importReplacementCandidate.flatMap { candidate in
-                        candidate.preferredIconRelativePath == nil ? nil : viewModel.iconData[candidate.id]
-                    },
-                    isCommitting: viewModel.phase == .committing,
-                    failure: viewModel.sheetFailure,
-                    onCancel: { viewModel.isImportSheetPresented = false },
-                    onDismissProgress: { viewModel.dismissImportProgress() },
-                    onPrimaryAction: {
-                        Task {
-                            await viewModel.performImportPrimaryAction()
-                        }
-                    },
-                    onCreateCopy: { Task { await viewModel.confirmImportAsNewRecord() } },
-                    onIconSelected: { data in viewModel.selectImportIcon(data) },
-                    onNameSelected: { name in viewModel.pendingImportDisplayName = name }
-                )
-                .presentationDragIndicator(.hidden)
-                .onAppear { viewModel.pickedImportSheetDidAppear() }
+    private func appListPane(preview: UUID?, short: Bool) -> some View {
+        VStack(alignment: .leading, spacing: short ? 8 : 18) {
+            header
+            if isPreparingPendingShare {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(isCancellingPendingShare ? "正在取消" : pendingShareStatus)
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(Color.sealTextSecondary)
+                    Spacer()
+                    Button("取消", action: cancelPendingIPAShare)
+                        .font(.footnote.weight(.semibold))
+                        .disabled(isCancellingPendingShare)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .sealListCard(cornerRadius: SealLayout.appListCardRadius)
             }
-    }
-
-    @ViewBuilder
-    private func operationSheetContent(_ app: AppRecord) -> some View {
-            AppSigningSheet(
-                app: app,
-                viewModel: viewModel,
-                settingsViewModel: settingsViewModel,
-                onFinish: { _ in
-                    withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) { mode = .installed }
-                },
-                onDelete: {
-                    if app.replacesInstalledAppID != nil {
-                        Task { _ = await viewModel.delete(app) }
-                    } else {
-                        pendingDeleteApp = app
-                    }
-                }
-            )
-            .presentationContentInteraction(.scrolls)
-            .presentationDragIndicator(.hidden)
-        
-    }
-
-    @ViewBuilder
-    private func installedActionSheetContent(_ app: AppRecord) -> some View {
-            InstalledAppActionSheet(
-                app: app,
-                viewModel: viewModel,
-                settingsViewModel: settingsViewModel,
-                onRenew: {
-                    // 交接走仲裁：登记「操作抽屉待呈现」后只关当前抽屉，
-                    // 等它的关闭完成事件（installedActionSheetDismissed）
-                    // 才点火续签。不再硬等 250ms 猜关闭动画是否结束 ——
-                    // 旧写法既可能等不够（旧 item 重呈现一帧），也白慢一截。
-                    deferredRenewalApp = app
-                    _ = sheetArbiter.request(.operation)
-                    installedActionApp = nil
-                    detailApp = nil
-                },
-                onAddAccount: {
-                    deferredAddAccount = true
-                    installedActionApp = nil
-                    detailApp = nil
-                },
-                onImport: {
-                    deferredInstalledIPAImport = true
-                    installedActionApp = nil
-                }
-            )
-            .presentationContentInteraction(.scrolls)
-            .presentationDragIndicator(.hidden)
-        
+            firstRunCard
+            modeTabs
+                .allowsHitTesting(!isSelectingPendingApps)
+                .accessibilityHidden(isSelectingPendingApps)
+            appPager(preview: preview)
+        }
+        .padding(.horizontal, SealLayout.screenHorizontalInset)
+        .padding(.top, short ? 6 : 18)
+        .sealReadableWidth()
+        .overlay(alignment: .bottom) {
+            if isSelectingPendingApps {
+                pendingSelectionActions
+                    .padding(.bottom, 4)
+            }
+        }
     }
 
     private var importerPresentation: some View {
@@ -888,14 +899,14 @@ struct AppsRootView: View {
         )
     }
 
-    private var appPager: some View {
+    private func appPager(preview: UUID?) -> some View {
         GeometryReader { proxy in
             NativeAppsPager(
                 selection: pagerSelectionBinding,
                 progress: pagerProgress,
                 pages: [
-                    appPage(.unsigned, apps: viewModel.unsignedApps),
-                    appPage(.installed, apps: viewModel.installedApps)
+                    appPage(.unsigned, apps: viewModel.unsignedApps, preview: preview),
+                    appPage(.installed, apps: viewModel.installedApps, preview: preview)
                 ]
             )
             .frame(width: proxy.size.width, height: proxy.size.height)
@@ -913,7 +924,7 @@ struct AppsRootView: View {
         )
     }
 
-    private func appPage(_ pageMode: ListMode, apps: [AppRecord]) -> some View {
+    private func appPage(_ pageMode: ListMode, apps: [AppRecord], preview: UUID?) -> some View {
         let targetID = apps.first(where: { isFirstRunTarget($0, in: pageMode) })?.id
         return ScrollViewReader { scroll in
             ScrollView(showsIndicators: false) {
@@ -921,7 +932,7 @@ struct AppsRootView: View {
                     pageHeader(pageMode)
                         .frame(height: SealLayout.appListHeaderHeight)
                     if pageMode == .unsigned { importTransferStatus(hasExistingApps: !apps.isEmpty) }
-                    appList(pageMode, apps: apps)
+                    appList(pageMode, apps: apps, preview: preview)
                 }
                 // Keep clearance after the last card, while rows can scroll behind the
                 // floating controls. Reserving a safe-area inset clips them at the capsule.
@@ -1028,9 +1039,9 @@ struct AppsRootView: View {
 
     private var pendingSelectionActions: some View {
         let selected = effectivePendingSelection
-        let exports = viewModel.unsignedApps.compactMap { app -> EditableIPAShare? in
-            guard selected.contains(app.id), let url = shareableOriginalIPAURL(for: app) else { return nil }
-            return EditableIPAShare(app: app, originalURL: url)
+        let exports = viewModel.unsignedApps.compactMap { app -> IPAExportService.Request? in
+            guard selected.contains(app.id) else { return nil }
+            return IPAExportService.Request(app: app)
         }
         return SealIPASelectionActions(
             canDelete: !selected.isEmpty && !isDeletingPendingApps && !isPreparingPendingShare,
@@ -1056,8 +1067,8 @@ struct AppsRootView: View {
         }
     }
 
-    private func startPendingIPAShare(_ items: [EditableIPAShare]) {
-        guard !items.isEmpty, !isPreparingPendingShare, !isDeletingPendingApps,
+    private func startPendingIPAShare(_ items: [IPAExportService.Request], from sourceMode: ListMode = .unsigned) {
+        guard mode == sourceMode, !items.isEmpty, !isPreparingPendingShare, !isDeletingPendingApps,
               pendingShareBatch == nil, sheetArbiter.isIdle else { return }
         pendingShareStatus = "正在准备分享"
         pendingShareTask = Task { @MainActor in
@@ -1072,24 +1083,26 @@ struct AppsRootView: View {
             do {
                 for (index, item) in items.enumerated() {
                     try Task.checkCancellation()
-                    guard let latest = viewModel.unsignedApps.first(where: { $0.id == item.app.id }),
-                          let original = shareableOriginalIPAURL(for: latest) else {
+                    let candidates = sourceMode == .installed ? viewModel.installedApps : viewModel.unsignedApps
+                    guard let latest = candidates.first(where: { $0.id == item.app.id }),
+                          latest.ipaRelativePath == item.app.ipaRelativePath,
+                          let request = IPAExportService.Request(app: latest) else {
                         throw CocoaError(.fileNoSuchFile)
                     }
                     preparingApp = latest.displayName
                     pendingShareStatus = items.count == 1
                         ? "正在准备分享"
                         : "正在准备分享（\(index + 1)/\(items.count)）"
-                    preparedURLs.append(try await EditableIPAShare(app: latest, originalURL: original).prepareForSharing())
+                    preparedURLs.append(try await IPAExportService.prepareIPA(request))
                 }
                 try Task.checkCancellation()
-                guard isActiveTab, mode == .unsigned, sheetArbiter.isIdle else {
+                guard isActiveTab, mode == sourceMode, sheetArbiter.isIdle else {
                     throw CancellationError()
                 }
                 pendingShareCleanupURLs = preparedURLs
                 pendingShareBatch = PendingIPAActivityShare(urls: preparedURLs)
             } catch {
-                removePreparedIPAShareFiles(preparedURLs)
+                IPAExportService.discardPreparedIPAs(preparedURLs)
                 guard !Task.isCancelled, !(error is CancellationError) else { return }
                 let failure = error as? ImportFailure
                 viewModel.alertFailure = ImportFailure(
@@ -1109,22 +1122,9 @@ struct AppsRootView: View {
     }
 
     private func finishPendingIPAShare() {
-        removePreparedIPAShareFiles(pendingShareCleanupURLs)
+        IPAExportService.discardPreparedIPAs(pendingShareCleanupURLs)
         pendingShareCleanupURLs.removeAll()
         requestSettledBackgroundBatchResultPresentation()
-    }
-
-    private func removePreparedIPAShareFiles(_ urls: [URL]) {
-        let fileManager = FileManager.default
-        let exportsRoot = fileManager.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appending(path: "Seal/Exports", directoryHint: .isDirectory)
-            .standardizedFileURL
-        for url in urls {
-            let file = url.standardizedFileURL
-            guard file.path.hasPrefix(exportsRoot.path + "/"),
-                  file.pathExtension.lowercased() == "ipa" else { continue }
-            try? fileManager.removeItem(at: file.deletingLastPathComponent())
-        }
     }
 
     private func endPendingAppSelection() {
@@ -1150,7 +1150,7 @@ struct AppsRootView: View {
     }
 
     @ViewBuilder
-    private func appList(_ pageMode: ListMode, apps: [AppRecord]) -> some View {
+    private func appList(_ pageMode: ListMode, apps: [AppRecord], preview: UUID?) -> some View {
         if apps.isEmpty, viewModel.appListLoadState == .loading {
             loadingAppListCard
         } else if apps.isEmpty, viewModel.appListLoadState == .failed {
@@ -1191,10 +1191,12 @@ struct AppsRootView: View {
                 ForEach(apps) { app in
                     VStack(spacing: 0) {
                         Button {
-                            guard pageMode != .unsigned || !isPreparingPendingShare else { return }
+                            guard !isPreparingPendingShare else { return }
                             if pageMode == .unsigned && isSelectingPendingApps {
                                 guard app.canBatchDeletePendingIPA, !isDeletingPendingApps else { return }
                                 if selectedPendingAppIDs.remove(app.id) == nil { selectedPendingAppIDs.insert(app.id) }
+                            } else if preview != nil && firstRunFocus == nil {
+                                previewID = app.id
                             } else {
                                 openApp(app, in: pageMode)
                             }
@@ -1215,6 +1217,7 @@ struct AppsRootView: View {
                             }
                         }
                         .buttonStyle(.plain)
+                        .background(preview == app.id && !isSelectingPendingApps ? Color.accentColor.opacity(0.1) : Color.clear)
                         .sealFirstRunHighlight(isFirstRunTarget(app, in: pageMode), step: firstRunFocus?.step)
                         .accessibilityHint(isFirstRunTarget(app, in: pageMode) ? "首次设置：打开此应用继续" : "")
                         .accessibilityAddTraits(
@@ -1229,8 +1232,13 @@ struct AppsRootView: View {
                             }
                             if pageMode == .installed {
                                 Button("查看详情") {
-                                    if sheetArbiter.request(.detail) == .present(.detail) {
-                                        detailApp = app
+                                    requestInstalledRow(app, destination: .detail)
+                                }
+                                if !isPreparingPendingShare, let request = IPAExportService.Request(app: app) {
+                                    Button {
+                                        startPendingIPAShare([request], from: .installed)
+                                    } label: {
+                                        Label("分享 IPA", systemImage: "square.and.arrow.up")
                                     }
                                 }
                             }
@@ -1243,12 +1251,16 @@ struct AppsRootView: View {
                                         Label("选择应用", systemImage: "checkmark.circle")
                                     }
                                 }
-                                if let ipaURL = shareableOriginalIPAURL(for: app) {
+                                if let request = IPAExportService.Request(app: app) {
                                     Button {
-                                        startPendingIPAShare([EditableIPAShare(app: app, originalURL: ipaURL)])
+                                        startPendingIPAShare([request])
                                     } label: {
                                         Label("分享 IPA", systemImage: "square.and.arrow.up")
                                     }
+                                    #if DEBUG
+                                    Button("导入 Box") { importPendingAppIntoBox(request.originalURL) }
+                                        .disabled(boxImportInProgress)
+                                    #endif
                                 }
                                 Button(role: .destructive) {
                                     pendingDeleteApp = app
@@ -1261,10 +1273,8 @@ struct AppsRootView: View {
                                         }
                                     }
                                 }
-                            } else if pageMode == .installed, !app.isSeal {
-                                if isExpired(app) {
-                                    Button("删除记录", role: .destructive) { pendingDeleteApp = app }
-                                }
+                            } else if pageMode == .installed, !app.isSeal, isExpired(app) {
+                                Button("删除记录", role: .destructive) { pendingDeleteApp = app }
                             }
                         }
 
@@ -1298,6 +1308,23 @@ struct AppsRootView: View {
         }
     }
 
+    #if DEBUG
+    private func importPendingAppIntoBox(_ url: URL) {
+        guard !boxImportInProgress else { return }
+        boxImportInProgress = true
+        Task { @MainActor in
+            defer { boxImportInProgress = false }
+            do {
+                boxImportName = try await BoxLibrary.shared.importIPA(url).name
+            } catch {
+                viewModel.alertFailure = (error as? ImportFailure) ?? ImportFailure(
+                    title: "无法导入 Box", reason: error.localizedDescription,
+                    recovery: "知道了", code: "SEAL-BOX-013"
+                )
+            }
+        }
+    }
+    #endif
 
     private var loadingAppListCard: some View {
         VStack(spacing: 12) {
@@ -1333,27 +1360,45 @@ struct AppsRootView: View {
             operationAppID = app.id
             viewModel.presentOperation(for: app)
         case .installed:
+            requestInstalledRow(app, destination: .actions)
+        }
+    }
+
+    private func requestInstalledRow(_ app: AppRecord, destination: InstalledRowIntent.Destination) {
+        guard installedActionApp == nil, detailApp == nil, !deferredInstalledIPAImport,
+              !viewModel.isImporterPresented else { return }
+        installedRowIntent = InstalledRowIntent(id: app.id, destination: destination)
+        guard sheetArbiter.isIdle else { return }
+        // 有真实、可恢复的批次结果时先交给它；失效的通知不能一直拦截点击。
+        if isActiveTab, scenePhase == .active, isResultPresentationHostReady,
+           hasNoBlockingModalForBackgroundResult,
+           viewModel.hasSettledBackgroundBatchResultReadyForPresentation(
+               roundID: BackgroundRenewalNotificationRoute.hasPendingTap
+                   ? BackgroundRenewalNotificationRoute.pendingRoundID : nil
+           ) {
+            hasPendingBackgroundResultPresentation = true
+            flushSettledBackgroundBatchResultPresentationIfPossible()
+            if !sheetArbiter.isIdle { return }
+        }
+        presentInstalledRowIfReady()
+    }
+
+    private func presentInstalledRowIfReady() {
+        guard let intent = installedRowIntent, isActiveTab, mode == .installed,
+              intent.canPresent(in: sheetArbiter, batchVisible: viewModel.isBatchRefreshSheetPresented)
+        else { return }
+        installedRowIntent = nil
+        guard let app = viewModel.installedApps.first(where: { $0.id == intent.id }) else { return }
+        switch intent.destination {
+        case .detail:
+            if sheetArbiter.request(.detail) == .present(.detail) { detailApp = app }
+        case .actions:
             if let pending = viewModel.unsignedReplacement(for: app) {
                 operationAppID = pending.id
                 viewModel.presentOperation(for: pending)
-                return
+            } else if sheetArbiter.request(.installedAction) == .present(.installedAction) {
+                installedActionApp = app
             }
-            // 通知进入时可能恰好还没有完成启动任务；先恢复已结算结果，不能让一次
-            // 列表点击把应用操作抽屉与结果抽屉并发打开。
-            if viewModel.hasSettledBackgroundBatchResultReadyForPresentation() {
-                requestSettledBackgroundBatchResultPresentation()
-                return
-            }
-            guard BatchResultPresentationPolicy.allowsInstalledAppAction(
-                hasBatchResultSheet: viewModel.isBatchRefreshSheetPresented
-            ) else {
-                return
-            }
-            // 先向仲裁登记，台上已有抽屉时不硬开第二张。
-            guard sheetArbiter.request(.installedAction) == .present(.installedAction) else {
-                return
-            }
-            installedActionApp = app
         }
     }
 
@@ -1429,7 +1474,13 @@ struct AppsRootView: View {
         }
         isFlushingBackgroundResultPresentation = true
         Task { @MainActor in
-            defer { isFlushingBackgroundResultPresentation = false }
+            defer {
+                isFlushingBackgroundResultPresentation = false
+                // 恢复途中载荷失效时没有真正的 sheet，也就不会收到 onDismiss。
+                if sheetArbiter.current == .batchResult && !viewModel.isBatchRefreshSheetPresented {
+                    _ = sheetArbiter.sheetDidDismiss(.batchResult)
+                }
+            }
             await Task.yield()
             guard BatchResultPresentationPolicy.shouldFlushPendingResultPresentation(
                 hasPendingRequest: hasPendingBackgroundResultPresentation,
@@ -1520,8 +1571,26 @@ struct AppsRootView: View {
         consumeDeferredRenewalIfArbitrationAllows()
     }
 
+    // 两个入口都由应用页关闭当前抽屉。文件选择器只能在 onDismiss 释放呈现层后打开。
+    private func requestInstalledIPAImport() {
+        guard !deferredInstalledIPAImport, !viewModel.isImporterPresented else { return }
+        switch sheetArbiter.current {
+        case .detail, .installedAction:
+            deferredInstalledIPAImport = true
+            installedRowIntent = nil
+            dismissCurrentArbitratedSheet()
+        default:
+            break
+        }
+    }
+
+    private func detailSheetDismissed() {
+        _ = sheetArbiter.sheetDidDismiss(.detail)
+        _ = consumeDeferredInstalledIPAImport()
+    }
+
     private func consumeDeferredInstalledIPAImport() -> Bool {
-        guard deferredInstalledIPAImport, sheetArbiter.isIdle else { return false }
+        guard deferredInstalledIPAImport, sheetArbiter.isIdle, isActiveTab, scenePhase == .active else { return false }
         deferredInstalledIPAImport = false
         viewModel.presentImporter(reportConflict: true)
         return true
@@ -1611,7 +1680,8 @@ struct AppsRootView: View {
             // 不能把每一次手势都升级成阻断式弹窗。
             await viewModel.refreshInstalledApps(
                 userInitiated: false,
-                retryDeviceRecordRecovery: true
+                retryDeviceRecordRecovery: true,
+                isPullToRefresh: true
             )
         }
     }
@@ -1819,18 +1889,6 @@ struct AppsRootView: View {
         }
         .accessibilityLabel(title)
         .disabled(viewModel.isLaunchingRenewalShortcut)
-        .confirmationDialog(
-            "未能启动 Seal 自动续签",
-            isPresented: $viewModel.showsRenewalShortcutSetup,
-            titleVisibility: .visible
-        ) {
-            Button("添加 Seal 自动续签") {
-                isAddingRenewalShortcut = true
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("请添加名为「Seal 自动续签」的快捷指令，再返回 Seal 重试。")
-        }
     }
 
     private func isExpired(_ app: AppRecord, now: Date = Date()) -> Bool {
@@ -1838,19 +1896,17 @@ struct AppsRootView: View {
         return expiryDate <= now
     }
 
-    /// 分享的输入只允许 Seal 保存的原始 IPA；实际输出由 EditableIPAShare 应用编辑。
-    /// 先解析符号链接并确认文件仍在 Apps 目录内，
-    /// 避免损坏的记录路径把分享入口指向应用容器之外。
-    private func shareableOriginalIPAURL(for app: AppRecord) -> URL? {
-        guard !app.needsIPAImport, !app.ipaRelativePath.isEmpty else { return nil }
-        let documents = URL.documentsDirectory
-        let url = documents.appending(path: app.ipaRelativePath).standardizedFileURL
-        guard url.path.hasPrefix(documents.appending(path: "Apps").path + "/"),
-              url.lastPathComponent == "Original.ipa" else { return nil }
-        return url
-    }
-
     private func standardAlert(_ failure: ImportFailure) -> Alert {
+        if failure.code == CredentialRecoveryPolicy.unavailableKeyCode {
+            return Alert(
+                title: Text(failure.title),
+                message: Text(failure.userMessage),
+                primaryButton: .default(Text(failure.recovery)) {
+                    viewModel.performAlertRecovery(for: failure)
+                },
+                secondaryButton: .cancel(Text("稍后"))
+            )
+        }
         return Alert(
             title: Text(failure.title),
             message: Text(failure.userMessage),
@@ -1952,6 +2008,7 @@ struct SealLocalFilePicker: UIViewControllerRepresentable {
                 coordinator.finish(nil)
                 return
             }
+            SealIncomingURLQueue.shared.beginPickingFiles(coordinator)
             host.present(picker, animated: true)
             picker.presentationController?.delegate = coordinator
         }
@@ -1967,28 +2024,47 @@ struct SealLocalFilePicker: UIViewControllerRepresentable {
         var isPresentationScheduled = false
         private let stagesPickedFiles: Bool
         private var isFinishing = false
+        private var stagingTask: Task<[URL], Error>?
         init(stagesPickedFiles: Bool, onFinish: @escaping @MainActor (Result<[URL], Error>?) -> Void) {
             self.stagesPickedFiles = stagesPickedFiles
             self.onFinish = onFinish
         }
 
         func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            guard picker === controller, !isFinishing else { return }
+            guard picker === controller, !isFinishing, stagingTask == nil else { return }
             guard !urls.isEmpty else { finish(nil); return }
-            finish(Result { stagesPickedFiles ? try SealPickedFileCopy.stage(urls) : urls })
+            guard stagesPickedFiles else { finish(.success(urls)); return }
+            let worker = Task.detached(priority: .userInitiated) {
+                try SealPickedFileCopy.stage(urls)
+            }
+            stagingTask = worker
+            Task {
+                let result = await worker.result
+                guard picker === controller, !isFinishing else {
+                    if case .success(let files) = result {
+                        files.forEach { SealPickedFileCopy.discard(at: $0) }
+                    }
+                    return
+                }
+                stagingTask = nil
+                finish(result)
+            }
         }
 
         func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-            if picker === controller { finish(nil) }
+            if picker === controller, stagingTask == nil { finish(nil) }
         }
 
         func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-            if picker === presentationController.presentedViewController { finish(nil) }
+            // A completed selection may dismiss UIKit before staging finishes.
+            if picker === presentationController.presentedViewController, stagingTask == nil { finish(nil) }
         }
 
         func finish(_ result: Result<[URL], Error>?) {
             guard let picker, !isFinishing else { return }
             isFinishing = true
+            stagingTask?.cancel()
+            stagingTask = nil
             if picker.presentingViewController != nil, !picker.isBeingDismissed {
                 picker.dismiss(animated: true) { self.complete(result) }
             } else if let transition = picker.transitionCoordinator,
@@ -2000,136 +2076,12 @@ struct SealLocalFilePicker: UIViewControllerRepresentable {
         }
 
         private func complete(_ result: Result<[URL], Error>?) {
+            SealIncomingURLQueue.shared.endPickingFiles(self)
             onFinish(result)
             picker = nil
             isFinishing = false
         }
     }
-}
-
-/// 为系统分享面板准备独立文件。原样分享复用 IPA 字节；有编辑时后台生成新包。
-private struct EditableIPAShare: Sendable {
-    let app: AppRecord
-    let originalURL: URL
-
-    func prepareForSharing() async throws -> URL {
-        let request = self
-        let extractionProgress = Progress(totalUnitCount: 0)
-        let task = Task.detached(priority: .userInitiated) {
-            try Self.prepareFile(for: request, extractionProgress: extractionProgress)
-        }
-        return try await withTaskCancellationHandler {
-            try await task.value
-        } onCancel: {
-            extractionProgress.cancel()
-            task.cancel()
-        }
-    }
-
-    private static func prepareFile(for item: EditableIPAShare, extractionProgress: Progress) throws -> URL {
-        try Task.checkCancellation()
-        let fileManager = FileManager.default
-        let documents = fileManager.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        let appsRoot = documents.appendingPathComponent("Apps").resolvingSymlinksInPath().standardizedFileURL
-        let source = item.originalURL.resolvingSymlinksInPath().standardizedFileURL
-        guard source.path.hasPrefix(appsRoot.path + "/"), source.lastPathComponent == "Original.ipa",
-              (try? source.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
-            throw CocoaError(.fileReadNoPermission)
-        }
-
-        // The common case has no edited metadata or plugin draft. Avoid unpacking and
-        // recompressing the entire IPA just to share an identical copy.
-        let exportBundleIdentifier = item.app.isSeal ? nil : item.app.preferredBundleIdentifier
-        let pluginPlan = try IPAPluginPlan.read(for: source)
-        let needsEditedExport = item.app.preferredDisplayName != nil
-            || exportBundleIdentifier != nil
-            || item.app.preferredIconRelativePath != nil
-            || !pluginPlan.isEmpty
-        let root = fileManager.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Seal/Exports/\(UUID().uuidString)", isDirectory: true)
-        try fileManager.createDirectory(at: root, withIntermediateDirectories: true)
-        let invalid = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/:\\?%*|\"<>"))
-        let name = item.app.displayName.components(separatedBy: invalid).joined(separator: "-")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let output = root.appendingPathComponent((name.isEmpty ? "应用" : String(name.prefix(50))) + ".ipa")
-        do {
-            if !needsEditedExport {
-                do { try fileManager.linkItem(at: source, to: output) }
-                catch { try fileManager.copyItem(at: source, to: output) }
-                return output
-            }
-            let icon: Data?
-            if let path = item.app.preferredIconRelativePath {
-                let url = documents.appendingPathComponent(path).resolvingSymlinksInPath().standardizedFileURL
-                guard url.path.hasPrefix(appsRoot.path + "/") else { throw CocoaError(.fileReadNoPermission) }
-                icon = try Data(contentsOf: url)
-            } else { icon = nil }
-            let cacheRoot = root.deletingLastPathComponent().deletingLastPathComponent()
-                .appendingPathComponent("EditedShareCache", isDirectory: true)
-            let key = try editedCacheKey(source: source, app: item.app, identifier: exportBundleIdentifier,
-                                         icon: icon, plan: pluginPlan)
-            let cached = cacheRoot.appendingPathComponent(key + ".ipa")
-            if ((try? cached.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) > 0,
-               (try? fileManager.linkItem(at: cached, to: output)) != nil {
-                return output
-            }
-            try SigningWorkspace().exportEditedIPA(
-                ipaURL: source,
-                workspaceRoot: root.appendingPathComponent("Workspace", isDirectory: true),
-                outputURL: output,
-                displayName: item.app.preferredDisplayName,
-                bundleIdentifier: exportBundleIdentifier,
-                iconData: icon,
-                extractionProgress: extractionProgress,
-                savedPluginPlan: pluginPlan
-            )
-            try Task.checkCancellation()
-            retainEditedExport(output, as: cached, in: cacheRoot)
-            return output
-        } catch {
-            try? fileManager.removeItem(at: root)
-            throw error
-        }
-    }
-
-    private static func editedCacheKey(
-        source: URL, app: AppRecord, identifier: String?, icon: Data?, plan: IPAPluginPlan
-    ) throws -> String {
-        let pluginDirectory = try IPAPluginPlan.directory(for: source)
-        let pluginInputs = try plan.additions.flatMap { addition in
-            guard ArchivePathValidator.isSafe(addition.name), !addition.name.contains("/") else {
-                throw IPAPluginEdit.failure("插件文件名无效。")
-            }
-            let file = pluginDirectory.appendingPathComponent(addition.id.uuidString).appendingPathComponent(addition.name)
-            return [addition.id.uuidString, addition.name, try AppFileStore.streamingSHA256(url: file)]
-        }
-        let fields: [[String]] = [
-            ["v2", pluginDirectory.path],
-            [app.preferredDisplayName ?? "", identifier ?? ""],
-            icon.map { [SHA256.hash(data: $0).description] } ?? [],
-            plan.removals.sorted(),
-            pluginInputs
-        ]
-        let data = try JSONEncoder().encode(fields)
-        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
-    }
-
-    private static func retainEditedExport(_ output: URL, as cached: URL, in cacheRoot: URL) {
-        let files = FileManager.default
-        do {
-            try files.createDirectory(at: cacheRoot, withIntermediateDirectories: true)
-            for item in try files.contentsOfDirectory(at: cacheRoot, includingPropertiesForKeys: nil)
-                where item != cached && item.pathExtension == "ipa" {
-                try? files.removeItem(at: item)
-            }
-            let attributes = try files.attributesOfFileSystem(forPath: cacheRoot.path)
-            guard ((attributes[.systemFreeSize] as? NSNumber)?.uint64Value ?? 0) > 1_073_741_824 else { return }
-            try files.linkItem(at: output, to: cached)
-        } catch {
-            // Sharing already owns the completed IPA. Caching is optional.
-        }
-    }
-
 }
 
 private struct PendingIPAActivityShare: Identifiable {

@@ -27,6 +27,9 @@ struct SigningTargetRecord: Codable, Equatable, Identifiable, Sendable {
     /// 直到下一次完整重签或 profile-only 续签把新值写回。
     let entitlements: [String: ProvisioningEntitlementValue]
 
+    /// Actual Mach-O values, separate from the profile allowance. Legacy records have no snapshot.
+    let signedPermissions: [String: ProvisioningEntitlementValue]?
+
     var entitlementKeys: [String] { entitlements.keys.sorted() }
 
     init(binding: ProvisioningProfileBinding) {
@@ -41,7 +44,8 @@ struct SigningTargetRecord: Codable, Equatable, Identifiable, Sendable {
         binding: ProvisioningProfileBinding,
         signedBundleIdentifier: String,
         provisionsAllDevices: Bool? = nil,
-        applicationIdentifier: String? = nil
+        applicationIdentifier: String? = nil,
+        signedPermissions: [String: ProvisioningEntitlementValue]? = nil
     ) {
         // 共享主描述文件时，profile 内的 application-identifier 属于主 App；
         // 记录的 target 则必须保留实际被重签的扩展 Bundle ID，供缓存和安装前校验逐项匹配。
@@ -55,6 +59,7 @@ struct SigningTargetRecord: Codable, Equatable, Identifiable, Sendable {
         deviceIdentifiers = binding.deviceIdentifiers
         entitlements = binding.entitlements
         self.applicationIdentifier = applicationIdentifier
+        self.signedPermissions = signedPermissions
         self.provisionsAllDevices = provisionsAllDevices
     }
 
@@ -69,7 +74,8 @@ struct SigningTargetRecord: Codable, Equatable, Identifiable, Sendable {
         deviceIdentifiers: [String],
         entitlements: [String: ProvisioningEntitlementValue] = [:],
         provisionsAllDevices: Bool? = nil,
-        applicationIdentifier: String? = nil
+        applicationIdentifier: String? = nil,
+        signedPermissions: [String: ProvisioningEntitlementValue]? = nil
     ) {
         self.bundleIdentifier = bundleIdentifier
         self.profileUUID = profileUUID
@@ -81,6 +87,7 @@ struct SigningTargetRecord: Codable, Equatable, Identifiable, Sendable {
         self.deviceIdentifiers = deviceIdentifiers
         self.entitlements = entitlements
         self.applicationIdentifier = applicationIdentifier
+        self.signedPermissions = signedPermissions
         self.provisionsAllDevices = provisionsAllDevices
     }
 
@@ -89,11 +96,12 @@ struct SigningTargetRecord: Codable, Equatable, Identifiable, Sendable {
              profileCreationDate: profileCreationDate, profileExpirationDate: profileExpirationDate,
              teamIdentifier: teamIdentifier, certificateSerialNumbers: certificateSerialNumbers,
              deviceIdentifiers: deviceIdentifiers, entitlements: entitlements, provisionsAllDevices: true,
-             applicationIdentifier: applicationIdentifier)
+             applicationIdentifier: applicationIdentifier, signedPermissions: signedPermissions)
     }
 
     private enum CodingKeys: String, CodingKey {
         case bundleIdentifier
+        case signedPermissions
         case profileUUID
         case profileName
         case profileCreationDate
@@ -121,6 +129,7 @@ struct SigningTargetRecord: Codable, Equatable, Identifiable, Sendable {
             forKey: .entitlements
         ) ?? [:]
         provisionsAllDevices = try container.decodeIfPresent(Bool.self, forKey: .provisionsAllDevices)
+        signedPermissions = try container.decodeIfPresent([String: ProvisioningEntitlementValue].self, forKey: .signedPermissions)
         applicationIdentifier = try container.decodeIfPresent(String.self, forKey: .applicationIdentifier)
     }
 
@@ -136,6 +145,7 @@ struct SigningTargetRecord: Codable, Equatable, Identifiable, Sendable {
         try container.encode(deviceIdentifiers, forKey: .deviceIdentifiers)
         try container.encodeIfPresent(provisionsAllDevices, forKey: .provisionsAllDevices)
         try container.encode(entitlements, forKey: .entitlements)
+        try container.encodeIfPresent(signedPermissions, forKey: .signedPermissions)
         try container.encodeIfPresent(applicationIdentifier, forKey: .applicationIdentifier)
     }
 }

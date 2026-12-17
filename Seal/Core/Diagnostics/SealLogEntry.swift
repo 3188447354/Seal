@@ -172,11 +172,8 @@ enum LogDedupPolicy {
 ///    配对/安装等低频但关键的诊断挤光；第一轮没用满的容量第二轮按新旧回填，
 ///    不浪费名额。
 enum LogRetentionPolicy {
-    /// 默认环形上限。3000 条在本次真机日志中已丢弃 1223 条诊断记录；提升到 10000 条，
-    /// 可留住约 3 倍以上的原始现场。按 log-46/47 实测导出文本约 171–206 B/条、JSON
-    /// 约 260 B/条估算，满额约占 JSON 2.6 MB、Documents 镜像 1.7–2.1 MB。
-    /// 操作结果优先保留、诊断按类别分配容量的策略不变；取值集中在此常量。
-    static let defaultMaximumEntries = 10_000
+    /// 版本履历独立存储。常规诊断只保留近期上下文。
+    static let defaultMaximumEntries = 1_000
     static let maximumCategoryShare = 0.6
 
     static func isOperationResult(_ entry: SealLogEntry) -> Bool {
@@ -313,7 +310,10 @@ enum SealLogTextFormatter {
             let time = SealSettingsDateFormatter.string(from: entry.timestamp)
             // 去重合并过的条目在导出时呈现重复次数（时间戳为首次出现时刻）。
             let repeats = entry.repeatCount > 1 ? "  ×\(entry.repeatCount)" : ""
-            return "\(time)  \(entry.level.displayName)  \(entry.category.displayName)\(code)  \(entry.message)\(repeats)"
+            let body = entry.message.replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\r", with: "\n")
+                .components(separatedBy: "\n").map { "    " + $0 }.joined(separator: "\n")
+            return "[\(time)]  \(entry.level.displayName) · \(entry.category.displayName)\(code)\(repeats)\n\(body)\n"
         })
         return lines.joined(separator: "\n")
     }

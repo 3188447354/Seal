@@ -15,8 +15,7 @@ struct RefreshPlanner: Sendable {
         predictiveWindow: TimeInterval? = nil
     ) -> [RefreshQueueItem] {
         apps
-            // 待补原始 IPA 的恢复记录仍显示在应用页，但不参加批量续签。
-            .filter { Self.isCandidate($0) && !$0.needsIPAImport && (includeSeal || !$0.isSeal) }
+            .filter { Self.isCandidate($0) && (includeSeal || !$0.isSeal) }
             .filter { app in
                 predictiveWindow.map {
                     PredictiveRenewalPolicy.needsBackgroundRenewal(app: app, now: now, window: $0)
@@ -55,8 +54,26 @@ struct RefreshPlanner: Sendable {
             }
     }
 
+    /// nil selects the full eligible queue. An empty or stale selection must never expand.
+    static func cellularCandidates(_ apps: [AppRecord], appIDs: [UUID]?) -> [AppRecord] {
+        let selected = appIDs.map { Set($0) }
+        return apps.filter { (selected?.contains($0.id) ?? true) && isCandidate($0) }
+            .sorted { !$0.isSeal && $1.isSeal }
+    }
+
+    /// Keep mixed batches intact. A single Seal can present certificate recovery in the app.
+    static func soleSealForCellularRenewal(_ apps: [AppRecord], appIDs: [UUID]?) -> AppRecord? {
+        let candidates = cellularCandidates(apps, appIDs: appIDs)
+        guard candidates.count == 1, let only = candidates.first, only.isSeal else { return nil }
+        return only
+    }
+
     static func isCandidate(_ app: AppRecord) -> Bool {
-        app.belongsInInstalledList && !app.usesImportedSigningCertificate && app.isSealManagedRenewalCandidate
+        guard app.belongsInInstalledList, !app.usesImportedSigningCertificate,
+              app.isSealManagedRenewalCandidate else { return false }
+        // 恢复记录可能已有预留路径和完整描述文件，但还没有原包。单项续签另行判断。
+        // Seal 自身由正在运行的应用注册，不要求用户导入自己的 IPA。
+        return app.isSeal || (!app.needsIPAImport && !app.ipaRelativePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
     }
 
     /// `requiresAction` 的原因文案 —— **一种原因一条文案**，都要能直接照着做。
@@ -70,9 +87,7 @@ struct RefreshPlanner: Sendable {
         case .recordedAccountNeedsVerification:
             return "前往「我的」重新验证原签名账号，然后再续签。"
         case .recordedAccountMissing:
-            return hasAddedAccounts
-                ? "前往「我的」添加原签名团队的 Apple ID，然后再续签。"
-                : "前往「我的」添加 Apple ID（必须属于原签名团队），然后再续签。"
+            return "前往「我的」添加原签名团队的 Apple ID，然后再续签。"
         case .noSelectableAccount:
             return hasAddedAccounts
                 ? "前往「我的」重新验证 Apple ID，然后再续签。"

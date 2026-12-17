@@ -13,6 +13,19 @@ struct BatchRefreshResult: Equatable, Sendable {
     /// 仍未成功（失败 + 待处理）。保留原有语义供既有 UI 使用。
     var remaining: Int { max(0, total - succeeded) }
 
+    var canAdvancePredictiveWindow: Bool {
+        isBalanced && failed == 0 && needsAction == 0 && awaitingConfirmation == 0
+    }
+
+    var allShortcutItemsVerified: Bool {
+        total > 0 && succeeded == total && canAdvancePredictiveWindow
+    }
+
+    var shortcutSummary: String {
+        let pending = awaitingConfirmation > 0 ? "，待确认 \(awaitingConfirmation) 个" : ""
+        return "成功 \(succeeded) 个，失败 \(failed) 个，跳过 \(needsAction) 个\(pending)。"
+    }
+
     /// 每一项都必须落进恰好一个桶里。等式不成立就说明有项被静默丢了 ——
     /// 这正是旧实现「批量续签完成，其实有应用没被处理」的病根。
     var isBalanced: Bool {
@@ -80,6 +93,8 @@ actor RenewalCoordinator {
     /// 旧的单变量 + 每项重置在并行下是竞态。
     private var renewalExecutionPaths: [UUID: RenewalExecutionPath] = [:]
     private var isRunningRound = false
+    // 只记本轮确认的本机加密钥匙不可用，不缓存瞬时钥匙串错误或任何凭据。
+    private var unavailableKeyAccounts: Set<UUID> = []
 
     /// 记录本项续签实际走的路径。由 `@Sendable` 回调调用，故单独开一个 actor 方法。
     private func rememberRenewalExecutionPath(_ path: RenewalExecutionPath, for appID: UUID) {
@@ -120,20 +135,23 @@ actor RenewalCoordinator {
     func refreshAll(
         triggerSource: RenewalTriggerSource = .manual,
         shortcutRoundID: UUID? = nil,
+        manualRoundID: UUID? = nil,
         progress: @escaping @Sendable (BatchRefreshEvent) async -> Void
     ) async throws -> BatchRefreshResult {
         let apps = try await appStore.fetchAll()
         var queue = try await makeQueue(apps: apps)
         guard triggerSource == .shortcut else {
+            let roundID = manualRoundID ?? UUID()
+            for index in queue.indices { queue[index].resultRoundID = roundID }
             return try await run(queue: queue, triggerSource: triggerSource, progress: progress)
         }
 
         let savedQueue = try await queueStore.load()
         let installedApps = Dictionary(uniqueKeysWithValues: apps.filter(RefreshPlanner.isCandidate).map { ($0.id, $0) })
-        // Resume the previous run before starting a full round, including completed items
-        // whose final result may not have been saved yet.
+        // Re-entry with the same round ID may resume. A newly invoked shortcut has
+        // a new ID and renews the full roster instead of inheriting old successes.
         if let interruptedRound = savedQueue.first(where: { item in
-            guard item.shortcutRoundID != nil else { return false }
+            guard let shortcutRoundID, item.shortcutRoundID == shortcutRoundID else { return false }
             return item.state == .completed || item.state == .pending || item.state == .unknown || item.state == .running
         })?.shortcutRoundID {
             let previousItems = savedQueue.filter { $0.shortcutRoundID == interruptedRound }
@@ -218,7 +236,9 @@ actor RenewalCoordinator {
         )
         let queue = try await makeQueue(apps: apps, predictiveWindow: window)
         let result = try await run(queue: queue, triggerSource: .background, progress: progress)
-        Self.lastPredictiveRun = now
+        if result.canAdvancePredictiveWindow {
+            Self.lastPredictiveRun = now
+        }
         try? await logStore?.append(
             category: .renewal,
             level: .info,
@@ -247,10 +267,13 @@ actor RenewalCoordinator {
     /// 续签轮次号（UserDefaults 持久化，进程重启不丢）。
     /// 日志轮次头"第 N 轮"用。只增不减。
     private static let roundNumberKey = "seal.renewal.roundNumber"
-    private static func nextRoundNumber() -> Int {
-        let n = UserDefaults.standard.integer(forKey: roundNumberKey) + 1
-        UserDefaults.standard.set(n, forKey: roundNumberKey)
-        return n
+    private static let roundNumberLock = NSLock()
+    static func nextRoundNumber() -> Int {
+        roundNumberLock.withLock {
+            let n = UserDefaults.standard.integer(forKey: roundNumberKey) + 1
+            UserDefaults.standard.set(n, forKey: roundNumberKey)
+            return n
+        }
     }
 
     /// 只重试上一轮失败的应用，避免对已成功应用重复签名/上传/安装。
@@ -267,11 +290,13 @@ actor RenewalCoordinator {
     func refresh(
         appIDs: [UUID],
         triggerSource: RenewalTriggerSource = .manual,
+        roundID: UUID = UUID(),
         progress: @escaping @Sendable (BatchRefreshEvent) async -> Void
     ) async throws -> BatchRefreshResult {
         let apps = try await appStore.fetchAll()
         let selectedIDs = Set(appIDs)
-        let queue = try await makeQueue(apps: apps).filter { selectedIDs.contains($0.appID) }
+        var queue = try await makeQueue(apps: apps).filter { selectedIDs.contains($0.appID) }
+        for index in queue.indices { queue[index].resultRoundID = roundID }
         return try await run(queue: queue, triggerSource: triggerSource, progress: progress)
     }
 
@@ -342,7 +367,10 @@ actor RenewalCoordinator {
             )
         }
         isRunningRound = true
-        defer { isRunningRound = false }
+        defer {
+            unavailableKeyAccounts.removeAll()
+            isRunningRound = false
+        }
         renewalExecutionPaths.removeAll()
         let apps = try await appStore.fetchAll()
         let appsByID = Dictionary(uniqueKeysWithValues: apps.map { ($0.id, $0) })
@@ -359,12 +387,14 @@ actor RenewalCoordinator {
             await progress(.resumedShortcut(roundID: resumedRoundID, completed: alreadyCompleted))
         }
         try await queueStore.replace(with: queue + retainedItems)
-        if triggerSource != .manual {
-            return try await BackgroundRenewalAnisette.$current.withValue(BackgroundRenewalAnisette()) {
-                try await process(queue: queue, retainedItems: retainedItems, triggerSource: triggerSource, progress: progress)
+        return try await RenewalCertificateRound.$current.withValue(RenewalCertificateRound()) {
+            if triggerSource != .manual {
+                return try await BackgroundRenewalAnisette.$current.withValue(BackgroundRenewalAnisette()) {
+                    try await process(queue: queue, retainedItems: retainedItems, triggerSource: triggerSource, progress: progress)
+                }
             }
+            return try await process(queue: queue, retainedItems: retainedItems, triggerSource: triggerSource, progress: progress)
         }
-        return try await process(queue: queue, retainedItems: retainedItems, triggerSource: triggerSource, progress: progress)
     }
 
     /// Retry only classified transient network errors. Authentication, certificate,
@@ -380,17 +410,14 @@ actor RenewalCoordinator {
     /// `Minimuxer.MinimuxerError`，`AppleServiceFailurePolicy.isNetworkError` 认不出来。
     nonisolated static func isRetryable(_ error: Error) -> Bool {
         if error is CancellationError { return false }
-        // The shared Anisette round has already exhausted its failover budget.
-        // Let the next round retry; do not restart the same terminal failure per app.
-        if AppleServiceFailurePolicy.isAnisetteAllServersNetworkFailure(error) { return false }
+        if AppleServiceFailurePolicy.isAnisetteAllServersNetworkFailure(error) { return true }
         // 🔴 通道瞬时失败必须**先于** `ImportFailure` 的网络判定。安装链路把通道错误
         // **归类成带码的 `ImportFailure`**（`SEAL-INSTALL-70x` / `SEAL-VPN-001`）才抛上来，
         // 而下面那条 `SEAL-NET-` 前缀分支只认网络码 ⇒ 排到它后面等于没加
         //（构建 53 那个「通道抖动被当成终态错误」会换一层包装复现）。
         if DeviceChannelTransientPolicy.isTransientChannelFailure(error) { return true }
         if let failure = error as? ImportFailure {
-            if failure.code == "SEAL-ANI-116" { return false }
-            return failure.code.hasPrefix("SEAL-NET-")
+            return failure.code == "SEAL-ANI-116" || failure.code.hasPrefix("SEAL-NET-")
         }
         return AppleServiceFailurePolicy.isNetworkError(error)
     }
@@ -446,6 +473,7 @@ actor RenewalCoordinator {
         // 优先复用已验证的配对身份，连接检查推迟到写描述文件或安装之前。
         let batchDeviceIdentifier: String?
         if queue.contains(where: \.isExecutable) {
+            let readinessStart = ContinuousClock.now
             var readinessAttempt = 0
             while true {
                 try Task.checkCancellation()
@@ -453,10 +481,11 @@ actor RenewalCoordinator {
                     batchDeviceIdentifier = try await signingCoordinator.ensureChannelReadyForBatch()
                     break
                 } catch {
+                    readinessAttempt += 1
                     guard DeviceChannelTransientPolicy.isTransientChannelFailure(error),
+                          RenewalExecutionPolicy.mayRetry(failures: readinessAttempt, elapsed: readinessStart.duration(to: .now)),
                           await SigningCoordinator.canContinueCurrentRound() else { throw error }
-                    readinessAttempt = min(readinessAttempt + 1, 5)
-                    try await Task.sleep(for: .seconds(readinessAttempt * 2))
+                    try await Task.sleep(for: .seconds(min(readinessAttempt, 5) * 2))
                     await signingCoordinator.clearRenewalChannelFailureCooldown()
                 }
             }
@@ -506,6 +535,17 @@ actor RenewalCoordinator {
             )))
         }
 
+        // Prepare Seal's profile alongside ordinary apps, but never run its device
+        // write/self replacement until the other items have settled.
+        var selfPreparations: [UUID: Task<SigningCoordinator.PreparedRenewalProfile?, Error>] = [:]
+        for item in serialLastItems {
+            guard item.isExecutable, let app = appsByID[item.appID], app.isSeal else { continue }
+            selfPreparations[item.appID] = Task { [signingCoordinator] in
+                try await signingCoordinator.prepareSealProfileForRenewal(app: app, expectedDeviceIdentifier: batchDeviceIdentifier)
+            }
+        }
+        defer { selfPreparations.values.forEach { $0.cancel() } }
+
         // 常规项并行：Portal 准备并发跑，注入在 actor 内排队。
         // 有一项抛关键错误（队列持久化失败 / 取消）时整组取消，与串行语义一致。
         //
@@ -546,7 +586,8 @@ actor RenewalCoordinator {
            let accountID = try await signingCoordinator.deferredSealCertificateRecoveryAccount(
                for: seal, accountIDs: queue.compactMap(\.accountID)
            ) {
-            let item = RefreshQueueItem(appID: seal.id, accountID: accountID)
+            var item = RefreshQueueItem(appID: seal.id, accountID: accountID)
+            item.resultRoundID = queue.first?.settlementRoundID
             try await queueStore.appendIfAbsent(item)
             serialLastItems.append(item)
             finalTotal += 1
@@ -563,6 +604,7 @@ actor RenewalCoordinator {
                 appsByID: appsByID,
                 batchDeviceIdentifier: batchDeviceIdentifier,
                 allowsFullReinstall: triggerSource == .manual && awaitingConfirmation == 0,
+                preparedProfileTask: selfPreparations[item.appID],
                 progress: progress
             )
             switch outcome {
@@ -640,6 +682,7 @@ actor RenewalCoordinator {
         appsByID: [UUID: AppRecord],
         batchDeviceIdentifier: String?,
         allowsFullReinstall: Bool,
+        preparedProfileTask: Task<SigningCoordinator.PreparedRenewalProfile?, Error>? = nil,
         progress: @escaping @Sendable (BatchRefreshEvent) async -> Void
     ) async throws -> (outcome: ProcessItemOutcome, roundItem: RenewalRoundItem) {
         guard item.isExecutable,
@@ -652,6 +695,7 @@ actor RenewalCoordinator {
                 appsByID: appsByID,
                 batchDeviceIdentifier: batchDeviceIdentifier,
                 allowsFullReinstall: allowsFullReinstall,
+                preparedProfileTask: preparedProfileTask,
                 progress: progress
             )
         }
@@ -678,6 +722,7 @@ actor RenewalCoordinator {
                 appsByID: appsByID,
                 batchDeviceIdentifier: batchDeviceIdentifier,
                 allowsFullReinstall: allowsFullReinstall,
+                preparedProfileTask: preparedProfileTask,
                 progress: progress
             )
             await operationCoordinator.end(lease)
@@ -695,6 +740,7 @@ actor RenewalCoordinator {
         appsByID: [UUID: AppRecord],
         batchDeviceIdentifier: String?,
         allowsFullReinstall: Bool,
+        preparedProfileTask: Task<SigningCoordinator.PreparedRenewalProfile?, Error>?,
         progress: @escaping @Sendable (BatchRefreshEvent) async -> Void
     ) async throws -> (outcome: ProcessItemOutcome, roundItem: RenewalRoundItem) {
         try Task.checkCancellation()
@@ -756,13 +802,18 @@ actor RenewalCoordinator {
             return (.failed, roundItem)
         }
 
-        // —— 自动重试循环：最多 maxAttempts 次 ——
+        let renewalRoundID = item.settlementRoundID ?? item.id
+        let retryWindow = ContinuousClock.now
         var lastError: Error?
         var updatedRecord: AppRecord?
 
         var attempt = 0
         while true {
             try Task.checkCancellation()
+            if unavailableKeyAccounts.contains(accountID) {
+                lastError = CredentialRecoveryPolicy.unavailableKeyFailure(operation: .batchRenew)
+                break
+            }
             attempt += 1
             // 每次尝试都重新读取最新记录：首轮用透传的字典，重试按需单条刷新。
             if attempt > 1 {
@@ -777,6 +828,9 @@ actor RenewalCoordinator {
                 try Task.checkCancellation()
                 try await queueStore.markRunning(appID: item.appID)
                 let latestApp = app
+                let preparedProfile = try await preparedProfileTask?.value
+                try Task.checkCancellation()
+                try Task.checkCancellation()
                 let updated = try await signingCoordinator.signAndInstall(
                     appID: item.appID,
                     accountID: accountID,
@@ -785,6 +839,7 @@ actor RenewalCoordinator {
                     forceResign: true,
                     allowsFullReinstall: allowsFullReinstall,
                     prevalidatedBatchDeviceIdentifier: batchDeviceIdentifier,
+                    prefetchedRenewalProfile: preparedProfile,
                     // ⚠️ 证书轮换子流程也会走这个回调，而它推进的是**另一个** App 的阶段。
                     // 批量链路**刻意仍用本项的 `latestApp` 当事件主体**：批量的
                     // 「Seal 自替换 ⇒ 回主屏」由队列自己的 Seal 项驱动（Seal 恒排最后），
@@ -850,7 +905,8 @@ actor RenewalCoordinator {
                             )
                         )
                     },
-                    allowsSealCertificateRecovery: false
+                    allowsSealCertificateRecovery: false,
+                    renewalRoundID: renewalRoundID
                 )
                 updatedRecord = updated
                 lastError = nil
@@ -871,7 +927,9 @@ actor RenewalCoordinator {
                 throw CancellationError()
             } catch {
                 lastError = error
-                if Self.isRetryable(error), await SigningCoordinator.canContinueCurrentRound() {
+                if Self.isRetryable(error),
+                   RenewalExecutionPolicy.mayRetry(failures: attempt, elapsed: retryWindow.duration(to: .now), limit: 2),
+                   await SigningCoordinator.canContinueCurrentRound() {
                     let isChannelFailure = DeviceChannelTransientPolicy.isTransientChannelFailure(error)
                     let retryStart = ContinuousClock.now
                     try? await logStore?.append(
@@ -994,6 +1052,19 @@ actor RenewalCoordinator {
                 } else {
                     let record = try? await appStore.fetchAll().first(where: { $0.id == app.id })
                     let attemptID = record?.pendingSignedSnapshot?.installAttemptID
+                    if attemptID != nil, record?.pendingSignedSnapshot?.renewalRoundID != renewalRoundID {
+                        // A late callback can settle the old install, never this new request.
+                        let reason = "上一次安装仍在等待设备确认，确认后请重新续签。"
+                        let blocked = Self.requiresActionFailure(reason: reason)
+                        try await queueStore.markRequiresAction(appID: item.appID, reason: reason)
+                        await emitFailure(progress: progress, offset: offset, total: total, item: item, failure: blocked)
+                        return (.needsAction, RenewalRoundItem(
+                            appName: app.displayName, outcome: .needsAction,
+                            duration: max(0, ProcessInfo.processInfo.systemUptime - itemStartUptime),
+                            profileExpirationDate: nil, failureCode: blocked.code,
+                            failureReason: blocked.reason, failureRecovery: blocked.recovery
+                        ))
+                    }
                     try await queueStore.markAwaitingInstallation(appID: item.appID, attemptID: attemptID)
                     await progress(.appAwaitingInstallationConfirmation(
                         index: offset + 1, total: total, app: app, attemptID: attemptID
@@ -1012,6 +1083,14 @@ actor RenewalCoordinator {
             }
             // 重试用尽，判失败
             let failure = normalize(lastError)
+            if failure.code == CredentialRecoveryPolicy.unavailableKeyCode,
+               unavailableKeyAccounts.insert(accountID).inserted {
+                try? await logStore?.append(
+                    category: .account, level: .warning,
+                    message: "账号主存未命中，加密备份的解密钥匙不可用。本轮暂停该账号续签，保留原备份。",
+                    code: failure.code
+                )
+            }
             if failure.condition == .unexpected {
                 try? await logStore?.append(
                     category: .renewal, level: .error,

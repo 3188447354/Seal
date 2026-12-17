@@ -1,19 +1,52 @@
 import SwiftUI
 import UIKit
 
-/// 只承接 SwiftUI 没有对应回调的系统事件：后台 URLSession 事件交付完毕的通知。
-/// 更新下载的后台会话（`UpdateIPADownloader`）在进程被杀后由系统重新拉起交付
-/// 事件，系统要求 App 在 `handleEventsForBackgroundURLSession` 里收下
-/// completionHandler、并在事件全部处理完后调用它，否则后续唤醒会被推迟。
-/// 下载器侧在 `urlSessionDidFinishEvents` 里取出并执行这个 handler（见
-/// `UpdateIPADownloader.setBackgroundSessionCompletionHandler`）。
+/// SwiftUI still owns the window and handles non-file deep links.
+@MainActor
+final class SealFileSceneDelegate: NSObject, UIWindowSceneDelegate {
+    func scene(_ scene: UIScene, willConnectTo session: UISceneSession,
+               options connectionOptions: UIScene.ConnectionOptions) {
+        receive(connectionOptions.urlContexts)
+    }
+
+    func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
+        receive(contexts)
+    }
+
+    private func receive(_ contexts: Set<UIOpenURLContext>) {
+        for context in contexts where context.url.isFileURL {
+            SealIncomingURLQueue.shared.enqueue(context.url, via: context.options.openInPlace ? "场景原位打开" : "场景副本")
+        }
+    }
+}
+
 final class SealAppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        if let url = launchOptions?[.url] as? URL, url.isFileURL {
+            SealIncomingURLQueue.shared.enqueue(url, via: "启动参数")
+        }
+        return true
+    }
+
+    func application(_ application: UIApplication, configurationForConnecting session: UISceneSession,
+                     options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+        let configuration = UISceneConfiguration(name: nil, sessionRole: session.role)
+        if session.role == .windowApplication {
+            configuration.delegateClass = SealFileSceneDelegate.self
+            for context in options.urlContexts where context.url.isFileURL {
+                SealIncomingURLQueue.shared.enqueue(context.url, via: "创建窗口")
+            }
+        }
+        return configuration
+    }
+
     func application(
         _ application: UIApplication, open url: URL,
         options: [UIApplication.OpenURLOptionsKey: Any] = [:]
     ) -> Bool {
         guard url.isFileURL else { return false }
-        SealIncomingURLQueue.shared.enqueue(url)
+        SealIncomingURLQueue.shared.enqueue(url, via: "应用回调")
         return true
     }
 
@@ -23,70 +56,6 @@ final class SealAppDelegate: NSObject, UIApplicationDelegate {
         completionHandler: @escaping () -> Void
     ) {
         UpdateIPADownloader.setBackgroundSessionCompletionHandler(for: identifier, completionHandler)
-    }
-}
-
-/// Retains access from the scene callback through foreground and onboarding transitions.
-final class SealIncomingURL: Identifiable {
-    let id = UUID()
-    let url: URL
-    private let hasSecurityScope: Bool
-
-    init(_ url: URL) {
-        self.url = url
-        hasSecurityScope = url.isFileURL && url.startAccessingSecurityScopedResource()
-    }
-
-    deinit {
-        if hasSecurityScope { url.stopAccessingSecurityScopedResource() }
-    }
-}
-
-@MainActor
-final class SealIncomingURLQueue: ObservableObject {
-    static let shared = SealIncomingURLQueue()
-    @Published var requests: [SealIncomingURL] = []
-    private var importing = Set<URL>()
-    private var recoveringInbox = false
-    var logStore: SealLogStore?
-
-    func enqueue(_ url: URL) {
-        let key = url.standardizedFileURL
-        guard !importing.contains(key),
-              !requests.contains(where: { $0.url.standardizedFileURL == key }) else { return }
-        requests.append(SealIncomingURL(url))
-        if url.isFileURL {
-            Task { try? await logStore?.append(category: .ipaImport, message: "系统收到外部分享文件：\(url.lastPathComponent)") }
-        }
-    }
-
-    func begin(_ request: SealIncomingURL) {
-        importing.insert(request.url.standardizedFileURL)
-    }
-
-    func finish(_ request: SealIncomingURL, accepted: Bool) {
-        importing.remove(request.url.standardizedFileURL)
-        let inbox = URL.documentsDirectory.appending(path: "Inbox", directoryHint: .isDirectory).resolvingSymlinksInPath()
-        let source = request.url.resolvingSymlinksInPath()
-        if accepted && source.deletingLastPathComponent() == inbox {
-            try? FileManager.default.removeItem(at: source)
-        }
-    }
-
-    func recoverInbox() {
-        guard !recoveringInbox else { return }
-        recoveringInbox = true
-        Task {
-            defer { recoveringInbox = false }
-            let files = await Task.detached(priority: .utility) {
-                let inbox = URL.documentsDirectory.appending(path: "Inbox", directoryHint: .isDirectory)
-                return ((try? FileManager.default.contentsOfDirectory(
-                    at: inbox, includingPropertiesForKeys: [.isRegularFileKey],
-                    options: [.skipsHiddenFiles]
-                )) ?? []).filter { ["ipa", "zip"].contains($0.pathExtension.lowercased()) }
-            }.value
-            for file in files { enqueue(file) }
-        }
     }
 }
 
@@ -103,16 +72,9 @@ struct SealApp: App {
     private static let pendingFirstLaunchKey = "firstRun.pendingAgreement"
 
     init() {
-        // Configure the native phone tab bar before SwiftUI creates it.
-        // Four 72pt items plus three 4pt gaps target a 300pt item group.
-        // UIKit remains responsible for the floating glass platter and safe area.
-        if #available(iOS 26.0, *), UIDevice.current.userInterfaceIdiom == .phone {
-            let tabBar = UITabBar.appearance()
-            tabBar.itemPositioning = .centered
-            tabBar.itemWidth = 72
-            tabBar.itemSpacing = 4
-        }
         let defaults = UserDefaults.standard
+        // The removed manual loopback override must not survive an upgrade.
+        defaults.removeObject(forKey: "seal.device.customEndpoint")
         let firstLaunch = defaults.bool(forKey: Self.pendingFirstLaunchKey)
             || (!AppContainer.hasExistingAppStore()
                 && defaults.integer(forKey: AgreementVersion.storageKey) == 0)
@@ -125,6 +87,16 @@ struct SealApp: App {
         self.notificationPresenter = notificationPresenter
         let container = AppContainer.live()
         self.container = container
+        // Install before the first view appears so a cold launch is observable too.
+        SealIncomingURLQueue.shared.diagnostic = { [log = container.logStore] message in
+            Task { try? await log?.append(category: .ipaImport, message: message) }
+        }
+        if let log = container.logStore {
+            Task.detached(priority: .utility) {
+                let summary = SealRuntimeCapabilities.summary()
+                try? await log.append(category: .system, message: summary)
+            }
+        }
         // App Intent / 后台回调不在 SwiftUI 的视图树里、拿不到 environment
         // ⇒ 把这份容器接出去给它们用（只读，见 `SealAppEnvironment`）。
         SealAppEnvironment.install(container)
@@ -161,7 +133,7 @@ struct SealApp: App {
                         sourcesViewModel: container.sourcesViewModel,
                         certificateExportHandler: container.certificateExportHandler,
                         installChannel: container.installChannel,
-                        incomingURLs: $incomingURLQueue.requests,
+                        incomingURLQueue: incomingURLQueue,
                         migrateKeychainAccessibility: {
                             container.migrateKeychainAccessibilityIfNeeded()
                         }
@@ -176,10 +148,12 @@ struct SealApp: App {
                 }
             }
             .onOpenURL { url in
-                incomingURLQueue.enqueue(url)
+                incomingURLQueue.enqueue(url, via: "SwiftUI")
             }
             .onAppear {
-                incomingURLQueue.logStore = container.logStore
+                incomingURLQueue.isPickingFile = { [weak apps = container.appsViewModel] in
+                    apps?.isImporterPresented == true || apps?.hasImportTransfer == true
+                }
                 Task.detached(priority: .utility) { UpdateIPADownloader.restoreBackgroundSessions() }
                 incomingURLQueue.recoverInbox()
                 let isForeground = scenePhase == .active
@@ -219,4 +193,47 @@ func SealSwiftMain(_ argc: Int32, _ argv: UnsafeMutablePointer<UnsafeMutablePoin
         SealApp.main()
     }
     return 0
+}
+
+/** Only report declarations and signed grants. A missing signature is unknown,
+    and a declared capability is not proof that an iOS operation succeeded. */
+enum SealRuntimeCapabilities {
+    static func summary() -> String {
+        let bundle = Bundle.main
+        let root = bundle.bundleURL
+        let info = bundle.infoDictionary ?? [:]
+        let widget = root.appending(path: "PlugIns").appending(path: SealWidgetSnapshot.extensionBundleName)
+        let host = SealSignedCapabilities.entitlements(in: root)
+        let companion = SealSignedCapabilities.entitlements(in: widget)
+        let packet = SealSignedCapabilities.packetTunnelAvailability(in: root)
+        let id = bundle.bundleIdentifier ?? ""
+        let marker = SealInstalledAppMarker.evidence(for: id, info: info)?.source.rawValue ?? "未标记"
+        let profile = ProvisioningProfileReader.runningSealDistribution?.title ?? "开发或未识别"
+        let types = (info["CFBundleDocumentTypes"] as? [[String: Any]] ?? [])
+            .flatMap { $0["LSItemContentTypes"] as? [String] ?? [] }
+        let appID = host?["application-identifier"] as? String
+        let match = appID.map { $0.hasSuffix("." + id) }
+        func flag(_ value: Bool?) -> String { value.map { $0 ? "是" : "否" } ?? "未知" }
+        let groupKey = "com.apple.security.application-groups"
+        let shared: String
+        if let host, let companion {
+            let groups = Set(host[groupKey] as? [String] ?? []).intersection(companion[groupKey] as? [String] ?? [])
+            let key = SealWidgetSnapshot.widgetKeychainEntitlementKey
+            let commonKeys = SealWidgetSnapshot.sharedKeychainAccessGroups(
+                hostApplicationID: appID, widgetApplicationID: companion["application-identifier"] as? String,
+                hostGroups: host[key] as? [String] ?? [], widgetGroups: companion[key] as? [String] ?? [],
+                appGroups: [], hostBundleID: id.lowercased()
+            )
+            shared = "共同应用组=\(flag(!groups.isEmpty))，共享钥匙串候选=\(flag(!commonKeys.isEmpty))"
+        } else {
+            shared = "共享授权未知"
+        }
+        return [
+            "Seal 运行包核对，来源标记=\(marker)，描述文件=\(profile)，应用标识匹配=\(flag(match))",
+            "IPA 声明=\(flag(types.contains("com.apple.itunes.ipa")))，原位打开=\(flag(info["LSSupportsOpeningDocumentsInPlace"] as? Bool))",
+            "文件共享=\(flag(info["UIFileSharingEnabled"] as? Bool))，隧道双端授权=\(flag(packet))",
+            "小组件扩展=\(flag(SealWidgetSnapshot.hasWidgetExtension))，\(shared)",
+            "续签指令资源=\(flag(AutomaticRenewalShortcut.bundledFile() != nil))"
+        ].joined(separator: "，")
+    }
 }

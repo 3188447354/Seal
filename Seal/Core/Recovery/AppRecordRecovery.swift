@@ -157,6 +157,7 @@ actor AppRecordRecovery {
         // LaunchServices 是本机系统清单，不依赖 Wi-Fi / LocalDevVPN。恢复只会新增已确认
         // 安装的记录，不会据此清理，因此可安全接收部分系统枚举源的结果。
         let scannedApplications: [DeviceInstalledApplicationSummary]?
+        var pairedIDs = Set<String>()
         let profileSummaries: [DeviceProvisioningProfileSummary]?
         if installationsOnly {
             scannedApplications = nil
@@ -171,6 +172,9 @@ actor AppRecordRecovery {
             async let localScan = deviceScanner.scanLocalApplications()
             async let pairedScan = deviceScanner.scanUserApplications()
             let (localApplications, pairedApplications) = await (localScan, pairedScan)
+            pairedIDs = Set((pairedApplications ?? []).map {
+                InstalledRecordRecoveryPolicy.normalizedBundleIdentifier($0.bundleIdentifier)
+            })
             scannedApplications = InstalledRecordRecoveryPolicy.mergeInstalledApplications(
                 local: localApplications,
                 paired: pairedApplications
@@ -213,21 +217,66 @@ actor AppRecordRecovery {
             awaitingConfirmationEntries[index].artifactMarker = marker
             awaitingConfirmationEntries[index].canReconcileFromInventory = true
         }
+        // Count attempts before any async lookups. A version/build shared by
+        // different pending packages cannot identify the package that iOS installed.
+        struct PendingBuild: Hashable {
+            let bundle: String
+            let version: String
+            let build: String
+
+            init(_ entry: InstallRecoveryJournalEntry) {
+                bundle = entry.bundleIdentifier.lowercased()
+                version = entry.expectedVersion
+                build = entry.expectedBuildNumber
+            }
+        }
+        let counts = awaitingConfirmationEntries.reduce(into: [PendingBuild: Int]()) {
+            $0[PendingBuild($1), default: 0] += 1
+        }
         func confirmation(for entry: InstallRecoveryJournalEntry) async -> DeviceInstalledApplicationSummary? {
             let bundleID = InstalledRecordRecoveryPolicy.normalizedBundleIdentifier(entry.bundleIdentifier)
             let application = applicationsByBundleIdentifier[bundleID]
-            if let marker = entry.artifactMarker,
-               SealInstalledAppMarker.isArtifactDeclared(marker) {
-                // The marker is randomly generated before signing and is only declared
-                // by this artifact. It also disambiguates same-version replacements.
+            if let submitter = entry.selfOTASubmitter {
+                // A globally declared UTI can be visible while the previous process is alive.
+                // Read our own signed bundle even when local inventory hasn't refreshed yet.
+                guard submitter != InstallRecoveryJournalEntry.processToken,
+                      Bundle.main.bundleIdentifier?.caseInsensitiveCompare(entry.bundleIdentifier) == .orderedSame,
+                      let identity = await SelfAppMetadata.installedIdentitySnapshot(),
+                      entry.confirmsRunningSeal(identity, marker: SealInstalledAppMarker.artifactIdentifier(
+                        in: Bundle.main.infoDictionary ?? [:]
+                      )) else { return nil }
                 return DeviceInstalledApplicationSummary(
-                    bundleIdentifier: entry.bundleIdentifier,
-                    displayName: application?.displayName ?? entry.bundleIdentifier,
-                    shortVersion: entry.expectedVersion, buildNumber: entry.expectedBuildNumber,
-                    profileValidated: nil, teamIdentifier: entry.teamIdentifier,
-                    sealManagedMarkerVersion: entry.markerVersion
+                    bundleIdentifier: entry.bundleIdentifier, displayName: application?.displayName ?? "Seal",
+                    shortVersion: identity.version, buildNumber: identity.buildNumber, profileValidated: true,
+                    teamIdentifier: identity.mainTarget?.teamIdentifier, sealManagedMarkerVersion: entry.markerVersion
                 )
             }
+            let certificateAttempt = entry.pendingSnapshot?.otaSubmittedAt != nil
+                || entry.pendingSnapshot?.pairedCertificateInstall == true
+            if let marker = entry.artifactMarker, SealInstalledAppMarker.isArtifactIdentifier(marker) {
+                // 系统类型注册可能滞后。快速核验只读取目标包，必须匹配本次签名生成的随机标记。
+                let replacement = entry.wasInstalledBeforeAttempt && certificateAttempt
+                var matchesArtifact = SealInstalledAppMarker.isArtifactDeclared(marker)
+                if replacement || (!matchesArtifact && installationsOnly) {
+                    if let current = await InstalledAppScanner().installedArtifactMarker(for: entry.bundleIdentifier) {
+                        // A previous package can have exactly the requested version and build.
+                        guard current == marker else { return nil }
+                        matchesArtifact = true
+                    }
+                }
+                if matchesArtifact {
+                    // The marker is randomly generated before signing and is only declared
+                    // by this artifact. It also disambiguates same-version replacements.
+                    return DeviceInstalledApplicationSummary(
+                        bundleIdentifier: entry.bundleIdentifier,
+                        displayName: application?.displayName ?? entry.bundleIdentifier,
+                        shortVersion: entry.expectedVersion, buildNumber: entry.expectedBuildNumber,
+                        profileValidated: nil, teamIdentifier: entry.teamIdentifier,
+                        sealManagedMarkerVersion: entry.markerVersion
+                    )
+                }
+            }
+            if certificateAttempt, counts[PendingBuild(entry)] != 1 { return nil }
             let canConfirmVersion = entry.canConfirmVersionFromInventory
                 ?? !entry.wasInstalledBeforeAttempt
             guard canConfirmVersion,
@@ -321,6 +370,7 @@ actor AppRecordRecovery {
                         )
                         try await installRecoveryJournal?.remove(attemptID: entry.attemptID)
                         summary.installAttemptsReconciled += 1
+                        await recordConfirmedSelfOTA(entry, record: record)
                     } catch {
                         summary.stage = "failed-install-journal-settlement"
                         summary.firstError = ErrorDiagnosticFormatter.diagnostic(for: error)
@@ -369,6 +419,7 @@ actor AppRecordRecovery {
                 try await installRecoveryJournal?.markAppRecordCommitted(attemptID: entry.attemptID)
                 try await installRecoveryJournal?.remove(attemptID: entry.attemptID)
                 summary.installAttemptsReconciled += 1
+                await recordConfirmedSelfOTA(entry, record: record)
                 await SealLocalOTAInstaller.shared.confirmInstalled(bundleID: entry.bundleIdentifier)
             } catch {
                 summary.stage = "failed-install-journal-settlement"
@@ -381,6 +432,9 @@ actor AppRecordRecovery {
                 )
             }
         }
+        // The fast OTA check deliberately skipped the inventory. No marker yet
+        // is a completed check with no changes, not a failed inventory scan.
+        if installationsOnly { return summary }
         if !inventoryAvailable {
             if summary.installAttemptsReconciled == 0 && !summary.stage.hasPrefix("failed") {
                 summary.stage = localInventoryOnly
@@ -423,6 +477,59 @@ actor AppRecordRecovery {
             for: signerCandidates, knownSerialsByTeam: knownSerialsByTeam, managedBundleIDs: managedBundleIDs
         )
 
+        // A profile-only renewal leaves the original embedded.mobileprovision unchanged.
+        // Only reconcile recovered records, never a local signing transaction.
+        func reconcileRecoveredProfile(_ app: DeviceInstalledApplicationSummary, record: inout AppRecord) {
+            guard record.needsIPAImport, !record.isSeal, !record.usesImportedSigningCertificate,
+                  record.pendingSignedSnapshot == nil,
+                  let marker = app.signingEvidence ?? SealInstalledAppMarker.evidence(for: app.bundleIdentifier),
+                  marker.source == .appleID,
+                  let serial = marker.serial, let team = marker.team ?? app.teamIdentifier,
+                  !team.isEmpty, !serial.isEmpty,
+                  app.teamIdentifier.map({ $0.caseInsensitiveCompare(team) == .orderedSame }) ?? true,
+                  let recordTeam = record.effectiveSigningTeamID,
+                  recordTeam.caseInsensitiveCompare(team) == .orderedSame else { return }
+            let key = InstalledRecordRecoveryPolicy.normalizedBundleIdentifier(app.bundleIdentifier)
+            let signer = verifiedSigners[key]
+            let normalizedSerial = SigningCertificateSelectionPolicy.normalizedSerialNumber(serial)
+            guard !normalizedSerial.isEmpty, normalizedSerial != "0",
+                  [signer?.serial, record.certificateSerialNumber].compactMap({ $0 }).allSatisfy({
+                      SigningCertificateSelectionPolicy.normalizedSerialNumber($0) == normalizedSerial
+                  }) else { return }
+            let current = record.provisioningProfileExpirationDate ?? record.expiryDate
+            guard let binding = InstalledRecordRecoveryPolicy.currentAppleIDProfile(
+                profiles: profileSummaries ?? [], bundleIdentifier: app.bundleIdentifier, team: team,
+                serial: normalizedSerial, deviceIDs: record.signedDeviceIdentifier.map { [$0] }
+                    ?? signer?.binding.deviceIdentifiers ?? [], now: Date()
+            ) else {
+                if let current, current <= Date(), record.entitlementValidationStatus != "已核对设备描述文件" {
+                    record.entitlementValidationStatus = "待核对设备描述文件"
+                }
+                return
+            }
+            guard binding.expirationDate >= (current ?? .distantPast) else { return }
+            let priorUUID = record.provisioningProfileUUID ?? signer?.binding.profileUUID
+            var matchedMain = false
+            record.signingTargets = record.signingTargets.map { target in
+                let main = target.bundleIdentifier.caseInsensitiveCompare(app.bundleIdentifier) == .orderedSame
+                guard main || (priorUUID != nil && target.profileUUID == priorUUID &&
+                    target.teamIdentifier.caseInsensitiveCompare(team) == .orderedSame) else { return target }
+                if main { matchedMain = true }
+                return SigningTargetRecord(binding: binding, signedBundleIdentifier: target.bundleIdentifier,
+                    provisionsAllDevices: target.provisionsAllDevices, applicationIdentifier: target.applicationIdentifier,
+                    signedPermissions: target.signedPermissions)
+            }
+            if !matchedMain {
+                record.signingTargets.append(SigningTargetRecord(binding: binding, signedBundleIdentifier: app.bundleIdentifier))
+            }
+            record.provisioningProfileUUID = binding.profileUUID
+            record.provisioningProfileName = binding.profileName
+            record.provisioningProfileCreationDate = binding.creationDate
+            record.provisioningProfileExpirationDate = binding.expirationDate
+            record.expiryDate = binding.expirationDate
+            record.entitlementValidationStatus = "已核对设备描述文件"
+        }
+
         func restoreVerifiedSigner(
             _ signer: InstalledCertificateEvidence,
             hasNewerSignedMarker: Bool,
@@ -438,12 +545,20 @@ actor AppRecordRecovery {
                 $0.teamID.caseInsensitiveCompare(team) == .orderedSame
                     && $0.certificateSerialNumber.map(SigningCertificateSelectionPolicy.normalizedSerialNumber) == signer.serial
             }
-            if hasNewerSignedMarker || !ProfileOnlyRenewalRecordUpdater.retainsVerifiedRenewal(
+            let keepRecovered = record.needsIPAImport && record.entitlementValidationStatus == "已核对设备描述文件"
+                && record.effectiveSigningTeamID?.caseInsensitiveCompare(team) == .orderedSame
+                && SigningCertificateSelectionPolicy.normalizedSerialNumber(record.certificateSerialNumber ?? "")
+                    == SigningCertificateSelectionPolicy.normalizedSerialNumber(signer.serial)
+                && (record.provisioningProfileExpirationDate ?? .distantPast) >= binding.expirationDate
+            if hasNewerSignedMarker || !keepRecovered && !ProfileOnlyRenewalRecordUpdater.retainsVerifiedRenewal(
                 record,
                 overEmbeddedProfileExpiringAt: binding.expirationDate,
                 signerSerialNumber: signer.serial,
                 teamID: team
             ) {
+                if record.entitlementValidationStatus == "已核对设备描述文件" {
+                    record.entitlementValidationStatus = nil
+                }
                 record.provisioningProfileUUID = binding.profileUUID
                 record.provisioningProfileName = binding.profileName
                 record.provisioningProfileCreationDate = binding.creationDate
@@ -496,7 +611,10 @@ actor AppRecordRecovery {
                 installationReceipts[key] = receipt
             }
         }
+        // 本机清单读取以后还要等图标和签名资料。期间确认的卸载不能被旧清单恢复。
+        let recentRemovals = await RecentUninstalls.shared.identifiers()
         let dismissedBundleIDs = DismissedInstalledRecordTombstones.all()
+            .union(recentRemovals.subtracting(pairedIDs))
         for application in installedApplications {
             let bundleID = InstalledRecordRecoveryPolicy.normalizedBundleIdentifier(application.bundleIdentifier)
             guard !dismissedBundleIDs.contains(bundleID),
@@ -624,6 +742,7 @@ actor AppRecordRecovery {
                 enriched.expiryDate = binding.expirationDate
             }
             restoreMarkedCertificateProfile(application.signingEvidence, on: &enriched)
+            reconcileRecoveredProfile(application, record: &enriched)
             if enriched.provisioningProfileUUID == nil
                 || (enriched.provisioningProfileExpirationDate == nil && enriched.expiryDate == nil) {
                 summary.profilesUnresolved += 1
@@ -707,18 +826,22 @@ actor AppRecordRecovery {
                   let iconPath = try? await fileStore.storeIcon(data: iconData, appID: record.id) else {
                 continue
             }
+            let original = record
             record.iconRelativePath = iconPath
             do {
-                try await appStore.save(record)
+                guard try await appStore.saveReconciled(record, ifCurrent: original) else { continue }
                 summary.iconsUpdated += 1
                 await InstalledAppRecoveryReceipt.preserveInstalled(record, fileStore: fileStore)
             } catch {
                 continue
             }
         }
+        let removedDuringIconScan = await RecentUninstalls.shared.identifiers()
+        let newlyRemoved = removedDuringIconScan.subtracting(recentRemovals)
         for draft in drafts {
             let recordID = UUID()
             let normalizedBundleID = InstalledRecordRecoveryPolicy.normalizedBundleIdentifier(draft.bundleIdentifier)
+            guard !newlyRemoved.contains(normalizedBundleID) else { continue }
             let receipt = installationReceipts[normalizedBundleID]
             var record = InstalledRecordRecoveryPolicy.makeRecord(from: draft, accountID: nil, id: recordID, receipt: receipt)
             InstalledRecordRecoveryPolicy.restoreSigningSource(
@@ -730,6 +853,9 @@ actor AppRecordRecovery {
                 restoreVerifiedSigner(signer, hasNewerSignedMarker: false, on: &record)
             }
             restoreMarkedCertificateProfile(applicationsByBundleIdentifier[normalizedBundleID]?.signingEvidence, on: &record)
+            if let application = applicationsByBundleIdentifier[normalizedBundleID] {
+                reconcileRecoveredProfile(application, record: &record)
+            }
             if let iconData = iconDataByBundleIdentifier[normalizedBundleID] {
                 record.iconRelativePath = try? await fileStore.storeIcon(data: iconData, appID: recordID)
             }
@@ -778,6 +904,19 @@ actor AppRecordRecovery {
             }
         }
         return summary
+    }
+
+    private func recordConfirmedSelfOTA(_ entry: InstallRecoveryJournalEntry, record: AppRecord) async {
+        guard entry.selfOTASubmitter != nil, let logStore else { return }
+        let now = Date()
+        let item = RenewalRoundItem(
+            appName: record.displayName, outcome: .succeeded, duration: max(0, now.timeIntervalSince(entry.startedAt)),
+            profileExpirationDate: entry.expiryDate, failureCode: nil, failureReason: nil, failureRecovery: nil
+        )
+        let summary = RenewalRoundSummary(roundNumber: 0, triggerSource: .manual, operation: .certificateSigning,
+                                          startedAt: entry.startedAt, endedAt: now, items: [item])
+        try? await logStore.append(category: .signing, level: .info,
+            message: summary.humanReadableMessage(), operationResult: .success, operationSummary: summary)
     }
 
     /// Older inventory reconciliation could demote a verified installation and clear its signing
@@ -891,7 +1030,7 @@ actor AppRecordRecovery {
                 var updated = record
                 updated.iconRelativePath = iconPath
                 do {
-                    try await appStore.save(updated)
+                    guard try await appStore.saveReconciled(updated, ifCurrent: record) else { continue }
                     records[index] = updated
                     updatedCount += 1
                     continue
@@ -923,7 +1062,7 @@ actor AppRecordRecovery {
             var updated = records[index]
             updated.iconRelativePath = iconPath
             do {
-                try await appStore.save(updated)
+                guard try await appStore.saveReconciled(updated, ifCurrent: records[index]) else { continue }
                 records[index] = updated
                 updatedCount += 1
                 await InstalledAppRecoveryReceipt.preserveInstalled(updated, fileStore: fileStore)

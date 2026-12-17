@@ -29,6 +29,77 @@ enum AppSourceProvider: String {
     }
 }
 
+enum AppSourceAddress {
+    static func subscription(_ input: String) -> URL? {
+        var value = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let link = URLComponents(string: value), let scheme = link.scheme?.lowercased(),
+           ["altstore", "sidestore", "esign"].contains(scheme) {
+            guard ["source", "addsource"].contains(link.host?.lowercased() ?? ""),
+                  link.user == nil, link.password == nil, link.port == nil,
+                  let address = link.queryItems?.first(where: { $0.name.lowercased() == "url" })?.value,
+                  address.lowercased().hasPrefix("https://") || address.lowercased().hasPrefix("http://")
+            else { return nil }
+            value = address
+        }
+        guard !value.isEmpty else { return nil }
+        if value.hasPrefix("//") { value = "https:" + value }
+        if !value.contains("://") { value = "https://" + value }
+        guard var parts = URLComponents(string: value),
+              let scheme = parts.scheme?.lowercased(), ["https", "http"].contains(scheme),
+              let host = parts.host?.lowercased(), !host.isEmpty,
+              parts.user == nil, parts.password == nil,
+              parts.port.map({ (1...65535).contains($0) }) ?? true else { return nil }
+        parts.scheme = scheme
+        parts.host = host
+        parts.fragment = nil
+        if parts.path.isEmpty { parts.path = "/" }
+        if (scheme == "https" && parts.port == 443) || (scheme == "http" && parts.port == 80) { parts.port = nil }
+        if parts.port == nil, host == "raw.githubusercontent.com" || host.hasSuffix(".github.io") {
+            parts.scheme = "https"
+        }
+        if host == "github.com", parts.port == nil {
+            parts.scheme = "https"
+            let path = parts.percentEncodedPath.split(separator: "/")
+            if path.count >= 5, path[2] == "blob" || path[2] == "raw", let file = path.last?.lowercased(),
+               file.hasSuffix(".json") || file.hasSuffix(".json5") {
+                // A browser URL serves HTML. Keep the ref and path encoded exactly once.
+                parts.host = "raw.githubusercontent.com"
+                parts.percentEncodedPath = "/" + (Array(path.prefix(2)) + path.dropFirst(3)).joined(separator: "/")
+            }
+        }
+        guard let url = parts.url else { return nil }
+        return GitHubReleaseAppSource(url: url)?.catalogURL
+            ?? AppSourceProvider(catalogURL: url)?.canonicalCatalogURL(url) ?? url
+    }
+
+    static func upgraded(_ url: URL) -> URL? {
+        guard url.scheme?.lowercased() == "http", url.host?.isEmpty == false,
+              url.user == nil, url.password == nil,
+              var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
+        parts.scheme = "https"
+        if parts.port == 80 { parts.port = nil }
+        return parts.url
+    }
+
+    /// A public directory may publish an HTTP Location even when served over
+    /// HTTPS. Keep TLS on the next hop and stop if it would request the same URL.
+    static func publicRedirect(from current: URL?, to destination: URL) -> URL? {
+        guard destination.user == nil, destination.password == nil, destination.host?.isEmpty == false,
+              let scheme = destination.scheme?.lowercased(), ["http", "https"].contains(scheme) else { return nil }
+        if scheme == "http", current?.scheme?.lowercased() == "https" {
+            guard let secure = upgraded(destination), secure != current else { return nil }
+            return secure
+        }
+        return destination
+    }
+
+    static func isStaticCatalog(_ url: URL) -> Bool {
+        let host = url.host?.lowercased() ?? ""
+        return ["json", "json5"].contains(url.pathExtension.lowercased())
+            || host == "raw.githubusercontent.com" || host.hasSuffix(".github.io")
+    }
+}
+
 enum AppSourcePackageTransport {
     enum FileResponseKind: String {
         case archive, placeholder, page, other
@@ -110,6 +181,16 @@ enum AppSourceExternalAction: Equatable, Sendable {
         case .website: "打开链接"
         case .miniProgram: "打开微信"
         }
+    }
+
+    /// Only rewrite the scheme. Signed queries, fragments and percent escapes must survive the handoff.
+    var browserDestinations: [URL] {
+        guard case .website(let url) = self,
+              let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme),
+              url.host?.isEmpty == false, url.user == nil, url.password == nil else { return [] }
+        guard scheme == "https",
+              let safari = URL(string: "x-safari-https" + url.absoluteString.dropFirst(scheme.count)) else { return [url] }
+        return [safari, url]
     }
 
     static func resolve(_ value: String?, relativeTo baseURL: URL? = nil, website: Bool = false) -> Self? {
@@ -196,7 +277,8 @@ struct AppSourceSubscription: Codable, Equatable, Identifiable, Sendable {
         guard !entry.isLocked else { throw DownloadResolutionError.authorizationRequired }
 
         let published = entry.compatibleVersions.compactMap { release -> DownloadResolution? in
-            guard release.matchesRelease(version) || release.matchesDownloadBuild(version) else { return nil }
+            guard release.matchesSelectedDownload(version),
+                  version.sha256 == nil || release.sha256 != nil else { return nil }
             let action = allowsExternalActions ? release.externalAction(relativeTo: catalogURL) : nil
             guard let link = action?.url ?? release.packageURL(relativeTo: catalogURL) else { return nil }
             return DownloadResolution(app: entry, version: release, url: link, action: action)
@@ -388,6 +470,34 @@ enum SourcePluginKind: String, Codable, Sendable {
     case deb, dylib, zip
 }
 
+/// A single malformed item must not invalidate its siblings. Preserve an explicit
+/// empty list, but distinguish it from a nonempty list of unreadable entries.
+private struct SourceItems<Element: Decodable>: Decodable {
+    private struct Item: Decodable {
+        let value: Element?
+        init(from decoder: Decoder) throws { value = try? Element(from: decoder) }
+    }
+
+    let entries: [Element]
+    let wasEmpty: Bool
+
+    init(from decoder: Decoder) throws {
+        if var list = try? decoder.unkeyedContainer() {
+            var values: [Element] = []
+            wasEmpty = list.isAtEnd
+            while !list.isAtEnd {
+                if let value = try list.decode(Item.self).value { values.append(value) }
+            }
+            entries = values
+        } else {
+            let map = try decoder.container(keyedBy: DynamicCodingKey.self)
+            wasEmpty = map.allKeys.isEmpty
+            entries = map.allKeys.sorted { $0.stringValue < $1.stringValue }
+                .compactMap { try? map.decode(Element.self, forKey: $0) }
+        }
+    }
+}
+
 struct AppSourceApp: Codable, Equatable, Hashable, Identifiable, Sendable {
     let name: String
     let bundleIdentifier: String?
@@ -577,36 +687,33 @@ struct AppSourceApp: Codable, Equatable, Hashable, Identifiable, Sendable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        // 名称缺失或不是字符串时不再让整条目录解析失败：用 bundle / identifier 或占位名兜底，
-        // 避免一条坏数据把整个源挡在列表外。
-        let decodedName = (try? container.decode(String.self, forKey: .name))
+        bundleIdentifier = nonEmptyString(from: container, forKeys: [
+            .bundleIdentifier, .bundleID, .bundleId, .bundle_id, .identifier
+        ])
+        let title = nonEmptyString(from: container, forKeys: [.name, .appName, .title])
             ?? (try? container.decode(Int.self, forKey: .name)).map(String.init)
-            ?? ""
-        let trimmedName = decodedName.trimmingCharacters(in: .whitespacesAndNewlines)
-        name = trimmedName.isEmpty
-            ? ((try? container.decode(String.self, forKey: .bundleIdentifier))
-                ?? (try? container.decode(String.self, forKey: .identifier))
-                ?? "未命名应用")
-            : decodedName
-        bundleIdentifier = (try? container.decode(String.self, forKey: .bundleIdentifier))
-            ?? (try? container.decode(String.self, forKey: .identifier))
+        name = title ?? bundleIdentifier ?? "未命名应用"
         developerName = nonEmptyString(from: container, forKeys: [.developerName])
         subtitle = nonEmptyString(from: container, forKeys: [.subtitle])
         localizedDescription = nonEmptyString(from: container, forKeys: [.localizedDescription, .description, .versionDescription])
         category = decodeSourceCategory(from: container, categoryKey: .category, typeKey: .type)
         tintColor = nonEmptyString(from: container, forKeys: [.tintColor])
         marketplaceID = nonEmptyString(from: container, forKeys: [.marketplaceID])
-        iconURLString = nonEmptyString(from: container, forKeys: [.iconURL, .iconURLString])
+        iconURLString = nonEmptyString(from: container, forKeys: [.iconURL, .iconURLString, .iconUrl, .icon_url, .icon])
         purchaseURLString = nonEmptyString(from: container, forKeys: [
             .payURL, .payUrl, .checkoutURL, .purchaseURL, .purchaseLink,
             .membershipURL, .subscriptionURL, .subscribeURL
         ])
         redemptionURLString = nonEmptyString(from: container, forKeys: [.redeemURL, .redemptionURL, .activationURL, .unlockURL])
-        let screenshotObjects = try? container.decode([AppSourceScreenshot].self, forKey: .screenshots)
-        let screenshotGroups = try? container.decode(AppSourceScreenshotGroups.self, forKey: .screenshots)
-        let screenshotURLs = try? container.decode([String].self, forKey: .screenshotURLs)
-        screenshots = screenshotObjects ?? screenshotGroups?.all
-            ?? screenshotURLs?.map { AppSourceScreenshot(urlString: $0) } ?? []
+        if let groups = try? container.decode(AppSourceScreenshotGroups.self, forKey: .screenshots),
+           !groups.all.isEmpty {
+            screenshots = groups.all
+        } else {
+            let objects = (try? container.decode(SourceItems<AppSourceScreenshot>.self, forKey: .screenshots))?.entries ?? []
+            screenshots = objects.isEmpty
+                ? (try? container.decode(SourceItems<AppSourceScreenshot>.self, forKey: .screenshotURLs))?.entries ?? []
+                : objects
+        }
         appPermissions = try? container.decode(AppSourcePermissionDisclosure.self, forKey: .appPermissions)
         permissions = (try? container.decode([AppSourcePermissionItem].self, forKey: .permissions)) ?? []
         patreonRequirement = try? container.decode(AppSourcePatreonRequirement.self, forKey: .patreon)
@@ -623,11 +730,21 @@ struct AppSourceApp: Codable, Equatable, Hashable, Identifiable, Sendable {
         requiresDeviceDownload = decodeBoolean(from: container, forKey: .requiresDeviceDownload)
             || paid == true || explicitDeviceAccess == true || patreonRequirement != nil
 
-        if container.contains(.versions) {
-            versions = try container.decode([AppSourceVersion].self, forKey: .versions)
+        // Prefer a valid versions list. Some feeds also publish a legacy release
+        // at the app level when versions is null, empty, or not yet populated.
+        let releases = (try? container.decode(SourceItems<AppSourceVersion>.self, forKey: .versions))?
+            .entries.filter(\.hasCatalogData) ?? []
+        if releases.isEmpty, let single = try? container.decode(AppSourceVersion.self, forKey: .versions),
+           single.hasCatalogData {
+            versions = [single]
+        } else if releases.isEmpty {
+            let direct = try AppSourceVersion(from: decoder)
+            versions = direct.hasCatalogData ? [direct] : []
         } else {
-            let directVersion = try AppSourceVersion(from: decoder)
-            versions = directVersion.hasCatalogData ? [directVersion] : []
+            versions = releases
+        }
+        guard title != nil || bundleIdentifier != nil || versions.contains(where: { $0.downloadURLString != nil }) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Missing app metadata"))
         }
 
         // NingSi marks publicly actionable link entries with lock=2.
@@ -663,8 +780,9 @@ struct AppSourceApp: Codable, Equatable, Hashable, Identifiable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case name
-        case bundleIdentifier
+        case name, appName, title
+        case bundleIdentifier, bundleID, bundleId, bundle_id
+        case iconUrl, icon_url, icon
         case identifier
         case developerName
         case subtitle
@@ -861,7 +979,10 @@ struct AppSourceVersion: Codable, Equatable, Hashable, Sendable {
     }
 
     func matchesSelectedDownload(_ other: Self) -> Bool {
-        matchesRelease(other) || matchesDownloadBuild(other)
+        if let sha256, let otherHash = other.sha256, sha256.caseInsensitiveCompare(otherHash) != .orderedSame {
+            return false
+        }
+        return matchesRelease(other) || matchesDownloadBuild(other)
     }
 
     /// Device feeds can update publication dates while retaining the same build.
@@ -880,6 +1001,33 @@ struct AppSourceVersion: Codable, Equatable, Hashable, Sendable {
         return URL(string: downloadURLString)
     }
 
+    func hasAcquisition(relativeTo base: URL?) -> Bool {
+        if externalAction(relativeTo: base) != nil { return true }
+        let target: URL?
+        if let base {
+            target = packageURL(relativeTo: base)
+        } else {
+            target = downloadURL.flatMap { isPackageAddress && AppSourcePackageTransport.allows($0) ? $0 : nil }
+        }
+        guard let target else { return false }
+        return !AppSourcePackageTransport.isPublishedPlaceholderAddress(target)
+    }
+
+    var pickerTitle: String {
+        guard let number = marketingVersion ?? version ?? buildVersion else { return "版本未知" }
+        return number.lowercased().hasPrefix("v") ? number : "v" + number
+    }
+
+    fileprivate func resolvingRelativeLink(against base: URL) -> Self {
+        guard let link = downloadURLString, downloadURL?.scheme == nil,
+              let resolved = URL(string: link, relativeTo: base)?.absoluteURL,
+              resolved.user == nil, resolved.password == nil else { return self }
+        return Self(version: version, marketingVersion: marketingVersion, buildVersion: buildVersion,
+                    date: date, localizedDescription: localizedDescription, downloadURLString: resolved.absoluteString,
+                    size: size, minOSVersion: minOSVersion, maxOSVersion: maxOSVersion, sha256: sha256,
+                    assetURLs: assetURLs, opensDownloadInBrowser: opensDownloadInBrowser)
+    }
+
     /// AltStore displays marketingVersion when present; otherwise it combines
     /// the bundle version and build number for a useful version label.
     var displayVersion: String? {
@@ -889,13 +1037,16 @@ struct AppSourceVersion: Codable, Equatable, Hashable, Sendable {
         return "\(version) (\(buildVersion))"
     }
 
-    var supportsCurrentOS: Bool {
+    private static let currentOSParts: [Int] = {
         let current = ProcessInfo.processInfo.operatingSystemVersion
-        let currentParts = [current.majorVersion, current.minorVersion, current.patchVersion]
-        if let minOSVersion, compareVersion(currentParts, with: minOSVersion) == .orderedAscending {
+        return [current.majorVersion, current.minorVersion, current.patchVersion]
+    }()
+
+    var supportsCurrentOS: Bool {
+        if let minOSVersion, compareVersion(Self.currentOSParts, with: minOSVersion) == .orderedAscending {
             return false
         }
-        if let maxOSVersion, compareVersion(currentParts, with: maxOSVersion) == .orderedDescending {
+        if let maxOSVersion, compareVersion(Self.currentOSParts, with: maxOSVersion) == .orderedDescending {
             return false
         }
         return true
@@ -903,10 +1054,19 @@ struct AppSourceVersion: Codable, Equatable, Hashable, Sendable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        version = nonEmptyString(from: container, forKeys: [.version])
-        marketingVersion = nonEmptyString(from: container, forKeys: [.marketingVersion])
-        buildVersion = nonEmptyString(from: container, forKeys: [.buildVersion])
-        date = nonEmptyString(from: container, forKeys: [.date, .versionDate])
+        func scalar(_ keys: [CodingKeys]) -> String? {
+            for key in keys where container.contains(key) {
+                if let value = nonEmptyString(from: container, forKeys: [key]) { return value }
+                if let number = try? container.decode(Decimal.self, forKey: key) {
+                    return NSDecimalNumber(decimal: number).stringValue
+                }
+            }
+            return nil
+        }
+        version = scalar([.version, .versionName, .version_name])
+        marketingVersion = scalar([.marketingVersion])
+        buildVersion = scalar([.buildVersion, .versionCode, .version_code])
+        date = nonEmptyString(from: container, forKeys: [.date, .versionDate, .version_date, .updatedAt])
         localizedDescription = nonEmptyString(from: container, forKeys: [.localizedDescription, .versionDescription])
         let action = (try? container.decode(PublishedAction.self, forKey: .getAction))
             ?? (try? container.decode(PublishedAction.self, forKey: .downloadAction))
@@ -917,13 +1077,27 @@ struct AppSourceVersion: Codable, Equatable, Hashable, Sendable {
         let packageAction = action.flatMap { action in
             ["download", "direct", "file", "package", "ipa"].contains(action.type.lowercased()) ? action.url : nil
         }
-        let fileAddress = packageAction ?? nonEmptyString(from: container, forKeys: [.packageURL, .fileURL])
-        downloadURLString = webAction ?? fileAddress
-            ?? nonEmptyString(from: container, forKeys: [.downloadURL, .downloadURLString])
+        let fileAddress = packageAction ?? nonEmptyString(from: container, forKeys: [.packageURL, .fileURL, .fileUrl])
+        let publishedURL = nonEmptyString(from: container, forKeys: [
+            .downloadURL, .downloadURLString, .downloadUrl, .download_url, .ipaURL, .ipaUrl, .ipa_url
+        ])
+        // A generic url often points to a product page. Only accept a file path here.
+        let file = nonEmptyString(from: container, forKeys: [.url]).flatMap { value in
+            URL(string: value).map(AppSourcePackageTransport.hasFileExtension) == true ? value : nil
+        }
+        let candidate = webAction ?? fileAddress ?? publishedURL ?? file
+        downloadURLString = candidate.flatMap { value in
+            ["", "null", "undefined", "#"].contains(value.lowercased()) ? nil : value
+        }
         size = decodeInt64(from: container, forKey: .size)
-        minOSVersion = nonEmptyString(from: container, forKeys: [.minOSVersion])
-        maxOSVersion = nonEmptyString(from: container, forKeys: [.maxOSVersion])
-        sha256 = nonEmptyString(from: container, forKeys: [.sha256])
+        minOSVersion = scalar([.minOSVersion, .minOsVersion, .minimumOSVersion])
+        maxOSVersion = scalar([.maxOSVersion, .maxOsVersion, .maximumOSVersion])
+        let hash = nonEmptyString(from: container, forKeys: [.sha256, .sha256sum])
+        sha256 = hash.map { value in
+            let suffix = value.dropFirst(7)
+            return value.lowercased().hasPrefix("sha256:") && suffix.count == 64 && suffix.allSatisfy(\.isHexDigit)
+                ? String(suffix) : value
+        }
         assetURLs = try? container.decode([String].self, forKey: .assetURLs)
         let hasDirectFile = downloadURLString.flatMap { URL(string: $0) }
             .map(AppSourcePackageTransport.hasFileExtension) ?? false
@@ -983,6 +1157,9 @@ struct AppSourceVersion: Codable, Equatable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
+        case versionName, version_name, versionCode, version_code, version_date, updatedAt
+        case fileUrl, downloadUrl, download_url, ipaURL, ipaUrl, ipa_url, url
+        case minOsVersion, minimumOSVersion, maxOsVersion, maximumOSVersion, sha256sum
         case getAction
         case downloadAction
         case version
@@ -1005,7 +1182,7 @@ struct AppSourceVersion: Codable, Equatable, Hashable, Sendable {
     }
 
     var hasCatalogData: Bool {
-        version != nil || marketingVersion != nil || downloadURLString != nil || date != nil
+        version != nil || marketingVersion != nil || buildVersion != nil || downloadURLString != nil || date != nil
     }
 }
 
@@ -1027,14 +1204,20 @@ struct AppSourceScreenshot: Codable, Equatable, Hashable, Identifiable, Sendable
 
     init(from decoder: Decoder) throws {
         if let single = try? decoder.singleValueContainer(), let string = try? single.decode(String.self) {
-            urlString = string
+            urlString = string.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !urlString.isEmpty else {
+                throw DecodingError.dataCorruptedError(in: single, debugDescription: "Missing screenshot URL")
+            }
             width = nil
             height = nil
             device = nil
             return
         }
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        urlString = nonEmptyString(from: container, forKeys: [.imageURL, .url, .screenshotURL]) ?? ""
+        guard let address = nonEmptyString(from: container, forKeys: [.imageURL, .url, .screenshotURL, .urlString]) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Missing screenshot URL"))
+        }
+        urlString = address
         width = try? container.decode(Double.self, forKey: .width)
         height = try? container.decode(Double.self, forKey: .height)
         device = nonEmptyString(from: container, forKeys: [.device])
@@ -1072,8 +1255,8 @@ private struct AppSourceScreenshotGroups: Decodable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        iphone = (try? container.decode([AppSourceScreenshot].self, forKey: .iphone)) ?? []
-        ipad = (try? container.decode([AppSourceScreenshot].self, forKey: .ipad)) ?? []
+        iphone = (try? container.decode(SourceItems<AppSourceScreenshot>.self, forKey: .iphone))?.entries ?? []
+        ipad = (try? container.decode(SourceItems<AppSourceScreenshot>.self, forKey: .ipad))?.entries ?? []
     }
 }
 
@@ -1199,6 +1382,7 @@ struct AppSourceCatalogDocument: Decodable, Sendable {
     var publishedMembershipTerm: String?
     private(set) var deviceCatalogGrantCount = 0
     var receivedDeviceCatalog = false
+    private var resourceBaseURL: URL?
     let sourceDescription: String?
     let iconURLString: String?
     let headerURLString: String?
@@ -1283,6 +1467,7 @@ struct AppSourceCatalogDocument: Decodable, Sendable {
         case name
         case identifier
         case sourceURL
+        case success
         case sourceType
         case source_type
         case sourceFormat
@@ -1320,7 +1505,7 @@ struct AppSourceCatalogDocument: Decodable, Sendable {
         case fediUsername
         case nsfw
         case featuredApps
-        case apps
+        case apps, applications, items, list
         case tweaks
         case plugins
         case news
@@ -1348,6 +1533,10 @@ struct AppSourceCatalogDocument: Decodable, Sendable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        guard decodeExplicitBoolean(from: container, forKeys: [.success]) != false else {
+            throw DecodingError.dataCorruptedError(forKey: .success, in: container,
+                                                   debugDescription: "Catalog request failed")
+        }
         name = (try? container.decode(String.self, forKey: .name)) ?? "应用源"
         let identifier = nonEmptyString(from: container, forKeys: [.identifier])?.lowercased()
         let description = try? container.decode(String.self, forKey: .description)
@@ -1383,7 +1572,12 @@ struct AppSourceCatalogDocument: Decodable, Sendable {
         featuredAppIDs = ((try? container.decode([String].self, forKey: .featuredApps)) ?? [])
             .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
-        let sourceAppMarkers = (try? container.decode([AppSourceFeedAppMarker].self, forKey: .apps)) ?? []
+        let appKey = [CodingKeys.apps, .applications, .items, .list].first {
+            container.contains($0) && (try? container.decodeNil(forKey: $0)) != true
+        }
+        let sourceAppMarkers = appKey.flatMap {
+            try? container.decode(SourceItems<AppSourceFeedAppMarker>.self, forKey: $0).entries
+        } ?? []
         let isKukaSource = declaredSourceURL.flatMap(URL.init(string:)).map { sourceURL in
             sourceURL.host?.lowercased() == "app.ioskuka.com"
                 && sourceURL.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")) == "appstore"
@@ -1418,42 +1612,97 @@ struct AppSourceCatalogDocument: Decodable, Sendable {
         // /appstore 型静态聚合源（库卡、小清等）JSON 里不发分类名，只用数字 type 编码，
         // 且顶层带 unlockURL。这类源的编号含义一致，缺失时按同一套标签补全；
         // 源自带的分类名仍然优先。
-        if isKukaSource || (declaredSourceURL.flatMap(URL.init(string:)).map {
-            $0.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")) == "appstore"
-        } == true && container.contains(.unlockURL)) {
+        if detectedSourceFormat == .kuka || (container.contains(.unlockURL)
+            && declaredSourceURL.flatMap(URL.init(string:))?.path.trimmingCharacters(in: CharacterSet(charactersIn: "/")) == "appstore") {
             let providerLabels = [
                 "0": "微信", "1": "应用", "2": "游戏", "3": "影音", "4": "工具", "5": "插件"
             ]
             categoryLabels.merge(providerLabels) { existing, _ in existing }
         }
-        let primaryApps = try container.decodeIfPresent([AppSourceApp].self, forKey: .apps)
-        let plugins = [CodingKeys.tweaks, .plugins].flatMap { key -> [AppSourceApp] in
-            let items = (try? container.decode([AppSourceApp].self, forKey: key))
-                ?? (try? container.decode([String: AppSourceApp].self, forKey: key)).map { dictionary in
-                    dictionary.keys.sorted().compactMap { dictionary[$0] }
-                } ?? []
-            return items.map { $0.resolvingCategory("插件") }
+        var hasEmptyCollection = false
+        var hasUnreadableCollection = false
+        func collection(_ key: CodingKeys) -> [AppSourceApp] {
+            guard container.contains(key), (try? container.decodeNil(forKey: key)) != true else { return [] }
+            guard let list = try? container.decode(SourceItems<AppSourceApp>.self, forKey: key) else {
+                hasUnreadableCollection = true
+                return []
+            }
+            if list.wasEmpty { hasEmptyCollection = true }
+            else if list.entries.isEmpty { hasUnreadableCollection = true }
+            return list.entries
         }
-        if primaryApps == nil && plugins.isEmpty && !container.contains(.tweaks) && !container.contains(.plugins) {
-            throw DecodingError.keyNotFound(CodingKeys.apps, .init(
-                codingPath: decoder.codingPath, debugDescription: "Missing source applications"
-            ))
+        let primaryApps = appKey.map(collection) ?? []
+        let plugins = [CodingKeys.tweaks, .plugins].flatMap { key in
+            collection(key).map { $0.resolvingCategory("插件") }
         }
-        let decodedApps = (primaryApps ?? []).map { app in
+        guard !primaryApps.isEmpty || !plugins.isEmpty || (hasEmptyCollection && !hasUnreadableCollection) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Missing source applications"))
+        }
+        let decodedApps = primaryApps.map { app in
             app.resolvingCategory(sourceCategoryDisplayName(app.category, categoryLabels: categoryLabels))
         } + plugins
         var seenIDs = Set<String>()
         apps = decodedApps.filter { seenIDs.insert($0.id).inserted }
-        news = (try? container.decode([AppSourceNewsItem].self, forKey: .news)) ?? []
+        news = (try? container.decode(SourceItems<AppSourceNewsItem>.self, forKey: .news))?.entries ?? []
+    }
+
+    /// Some source landing pages return HTTP 200 with a password form instead of a feed.
+    static func isPasswordPage(_ data: Data) -> Bool {
+        let page = String(decoding: data.prefix(32 * 1024), as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}")))
+        guard page.hasPrefix("<") else { return false }
+        return page.range(
+            of: #"<input\b[^>]*\stype\s*=\s*(?:"password"|'password'|password(?=[\s/>]))"#,
+            options: [.regularExpression, .caseInsensitive]
+        ) != nil
+    }
+
+    /// The parser and the fallback both run off the main actor. Never replace
+    /// a broken, nonempty catalog with an apparently successful empty list.
+    static func decodeFeed(_ data: Data, responseURL: URL? = nil) throws -> Self {
+        let decoder = JSONDecoder()
+        decoder.allowsJSON5 = true
+        var document: Self
+        do {
+            document = try decoder.decode(Self.self, from: data)
+        } catch {
+            let raw = try JSONSerialization.jsonObject(with: data, options: [.json5Allowed])
+            let object: [String: Any]
+            if let list = raw as? [Any] {
+                object = ["apps": list]
+            } else if var wrapper = raw as? [String: Any],
+                      wrapper["appstore"] == nil, wrapper["appstore_v2"] == nil,
+                      wrapper["success"] as? Bool != false,
+                      let payload = wrapper["data"] ?? wrapper["result"] {
+                if let list = payload as? [Any] {
+                    wrapper["apps"] = list
+                } else if let nested = payload as? [String: Any] {
+                    guard nested["success"] as? Bool != false else { throw error }
+                    wrapper.merge(nested) { outer, inner in outer is NSNull ? inner : outer }
+                } else { throw error }
+                object = wrapper
+            } else { throw error }
+            document = try decoder.decode(Self.self, from: JSONSerialization.data(withJSONObject: object))
+        }
+        // The subscription remains the stable refresh address. Relative resources
+        // belong to the final document, without query credentials from the request.
+        if let responseURL, var parts = URLComponents(url: responseURL, resolvingAgainstBaseURL: false),
+           ["https", "http"].contains(parts.scheme?.lowercased() ?? ""), parts.host?.isEmpty == false,
+           parts.user == nil, parts.password == nil {
+            parts.query = nil
+            parts.fragment = nil
+            document.resourceBaseURL = parts.url
+        }
+        return document
     }
 
     func resolvingIconURLs(relativeTo sourceURL: URL) -> [AppSourceApp] {
-        let sourceIconURL = resolvingSourceIconURL(relativeTo: sourceURL)
+        let sourceIconURL = resolvingSourceIconURL(relativeTo: resourceBaseURL ?? sourceURL)
         return apps.map { app in
-            let iconURLString = secureSourceImageURL(app.iconURLString, relativeTo: sourceURL)?.absoluteString
+            let iconURLString = secureSourceImageURL(app.iconURLString, relativeTo: resourceBaseURL ?? sourceURL)?.absoluteString
                 ?? sourceIconURL
             let screenshots = app.screenshots.compactMap { screenshot -> AppSourceScreenshot? in
-                guard let resolvedURL = secureSourceImageURL(screenshot.urlString, relativeTo: sourceURL) else { return nil }
+                guard let resolvedURL = secureSourceImageURL(screenshot.urlString, relativeTo: resourceBaseURL ?? sourceURL) else { return nil }
                 return AppSourceScreenshot(urlString: resolvedURL.absoluteString, width: screenshot.width,
                                            height: screenshot.height, device: screenshot.device)
             }
@@ -1467,13 +1716,15 @@ struct AppSourceCatalogDocument: Decodable, Sendable {
                 tintColor: app.tintColor,
                 marketplaceID: app.marketplaceID,
                 iconURLString: iconURLString,
-                purchaseURLString: AppSourceExternalAction.resolve(app.purchaseURLString, relativeTo: sourceURL, website: true)?.url.absoluteString,
-                redemptionURLString: secureSourceImageURL(app.redemptionURLString, relativeTo: sourceURL)?.absoluteString,
+                purchaseURLString: AppSourceExternalAction.resolve(app.purchaseURLString, relativeTo: resourceBaseURL ?? sourceURL, website: true)?.url.absoluteString,
+                redemptionURLString: secureSourceImageURL(app.redemptionURLString, relativeTo: resourceBaseURL ?? sourceURL)?.absoluteString,
                 screenshots: screenshots,
-                versions: app.versions,
+                versions: resourceBaseURL.map { base in
+                    app.versions.map { $0.resolvingRelativeLink(against: base) }
+                } ?? app.versions,
                 appPermissions: app.appPermissions,
                 permissions: app.permissions,
-                patreonRequirement: app.patreonRequirement?.resolvingURLs(relativeTo: sourceURL),
+                patreonRequirement: app.patreonRequirement?.resolvingURLs(relativeTo: resourceBaseURL ?? sourceURL),
                 isLocked: app.isLocked,
                 explicitDeviceAccess: app.explicitDeviceAccess,
                 requiresDeviceDownload: app.requiresDeviceDownload
@@ -1482,31 +1733,31 @@ struct AppSourceCatalogDocument: Decodable, Sendable {
     }
 
     func resolvingSourceIconURL(relativeTo sourceURL: URL) -> String? {
-        secureSourceImageURL(iconURLString, relativeTo: sourceURL)?.absoluteString
+        secureSourceImageURL(iconURLString, relativeTo: resourceBaseURL ?? sourceURL)?.absoluteString
     }
 
     func resolvingHeaderURL(relativeTo sourceURL: URL) -> String? {
-        secureSourceImageURL(headerURLString, relativeTo: sourceURL)?.absoluteString
+        secureSourceImageURL(headerURLString, relativeTo: resourceBaseURL ?? sourceURL)?.absoluteString
     }
 
     func resolvingWebsiteURL(relativeTo sourceURL: URL) -> String? {
-        secureSourceImageURL(websiteURLString, relativeTo: sourceURL)?.absoluteString
+        secureSourceImageURL(websiteURLString, relativeTo: resourceBaseURL ?? sourceURL)?.absoluteString
     }
 
     func resolvingPatreonURL(relativeTo sourceURL: URL) -> String? {
-        secureSourceImageURL(patreonURLString, relativeTo: sourceURL)?.absoluteString
+        secureSourceImageURL(patreonURLString, relativeTo: resourceBaseURL ?? sourceURL)?.absoluteString
     }
 
     func resolvingPurchaseURL(relativeTo sourceURL: URL) -> String? {
-        AppSourceExternalAction.resolve(purchaseURLString, relativeTo: sourceURL, website: true)?.url.absoluteString
+        AppSourceExternalAction.resolve(purchaseURLString, relativeTo: resourceBaseURL ?? sourceURL, website: true)?.url.absoluteString
     }
 
     func resolvingWebRedemptionURL(relativeTo sourceURL: URL) -> String? {
-        secureSourceImageURL(webRedemptionURLString, relativeTo: sourceURL)?.absoluteString
+        secureSourceImageURL(webRedemptionURLString, relativeTo: resourceBaseURL ?? sourceURL)?.absoluteString
     }
 
     func resolvingCardUnlockURL(relativeTo sourceURL: URL) -> String? {
-        secureSourceImageURL(cardUnlockURLString, relativeTo: sourceURL)?.absoluteString
+        secureSourceImageURL(cardUnlockURLString, relativeTo: resourceBaseURL ?? sourceURL)?.absoluteString
     }
 
     func resolvedNews(relativeTo sourceURL: URL) -> [AppSourceNewsItem] {
@@ -1516,8 +1767,8 @@ struct AppSourceCatalogDocument: Decodable, Sendable {
                 identifier: item.identifier,
                 caption: item.caption,
                 date: item.date,
-                imageURLString: secureSourceImageURL(item.imageURLString, relativeTo: sourceURL)?.absoluteString,
-                urlString: secureSourceImageURL(item.urlString, relativeTo: sourceURL)?.absoluteString,
+                imageURLString: secureSourceImageURL(item.imageURLString, relativeTo: resourceBaseURL ?? sourceURL)?.absoluteString,
+                urlString: secureSourceImageURL(item.urlString, relativeTo: resourceBaseURL ?? sourceURL)?.absoluteString,
                 appID: item.appID,
                 tintColor: item.tintColor,
                 notify: item.notify
@@ -1810,14 +2061,6 @@ struct AppSourcePermissionDisclosure: Codable, Equatable, Hashable, Sendable {
             privacy = [:]
         }
     }
-}
-
-struct SourcedAppListing: Identifiable, Sendable {
-    let sourceID: UUID
-    let sourceName: String
-    let app: AppSourceApp
-
-    var id: String { "\(sourceID.uuidString)|\(app.id)" }
 }
 
 private func compareVersion(_ current: [Int], with declaredVersion: String) -> ComparisonResult {

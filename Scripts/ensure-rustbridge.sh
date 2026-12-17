@@ -34,11 +34,32 @@ fi
 libs_present=true
 [[ -f "$DEVICE_LIB" && -f "$UNIVERSAL_SIM_LIB" ]] || libs_present=false
 if $libs_present; then
-  xcrun lipo "$DEVICE_LIB" -verify_arch arm64 >/dev/null 2>&1 || libs_present=false
-  xcrun lipo "$UNIVERSAL_SIM_LIB" -verify_arch arm64 x86_64 >/dev/null 2>&1 || libs_present=false
+  # Match complete architecture names; Xcode 27's lipo can reject the old
+  # positional -verify_arch form even for freshly rebuilt universal libraries.
+  device_archs="$(xcrun lipo -archs "$DEVICE_LIB")" || libs_present=false
+  simulator_archs="$(xcrun lipo -archs "$UNIVERSAL_SIM_LIB")" || libs_present=false
+  echo "RustBridge architectures: device=[$device_archs] simulator=[$simulator_archs]"
+  [[ " $device_archs " == *" arm64 "* ]] || libs_present=false
+  [[ " $simulator_archs " == *" arm64 "* && " $simulator_archs " == *" x86_64 "* ]] || libs_present=false
 fi
 
 if [[ -n "$stored" && "$current" == "$stored" ]] && $libs_present; then
+  # Validate the actual slices too. A copied fingerprint cannot make an old AFC bridge safe.
+  check_stage_symbols() {
+    local symbols
+    symbols="$(xcrun nm --no-llvm-bc -arch "$1" -gU "$2" 2>/dev/null)" || return 1
+    grep -Eq '[[:space:]]_rust_bridge_afc_stage_ipa$' <<<"$symbols" || return 1
+    if grep -Eq '[[:space:]]_rust_bridge_afc_(remove|file_write|mkdir)$' <<<"$symbols"; then
+      echo "ERROR: unsafe legacy AFC bridge in $2 ($1)." >&2
+      return 1
+    fi
+  }
+  check_stage_symbols arm64 "$DEVICE_LIB"
+  check_stage_symbols arm64 "$UNIVERSAL_SIM_LIB"
+  check_stage_symbols x86_64 "$UNIVERSAL_SIM_LIB"
+  # Git omits the empty Headers directories declared by xcodebuild. The
+  # RustBridge Makefile intentionally uses empty directories for both slices.
+  mkdir -p "${DEVICE_LIB%/*}/Headers" "${UNIVERSAL_SIM_LIB%/*}/Headers"
   echo "RustBridge up-to-date (fingerprint ${current:0:12}); reusing vendored xcframework."
   exit 0
 fi

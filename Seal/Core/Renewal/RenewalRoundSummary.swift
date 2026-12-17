@@ -204,7 +204,7 @@ struct RenewalRoundSummary: Codable, Equatable, Sendable {
     /// 不出现诊断码/Bundle ID 等术语；日志里不放重试按钮。
     func humanReadableMessage() -> String {
         let time = Self.timeFormatter.string(from: startedAt)
-        let round = operation == .batchRenewal ? " · 第\(roundNumber)轮" : ""
+        let round = operation == .batchRenewal && roundNumber > 0 ? " · 第\(roundNumber)轮" : ""
         let header = "▶ \(operationTitle) · \(time) · \(triggerSource.displayName) · \(items.count)个App\(round)"
         var lines = [
             "━━━━━━━━━━━━━━━━━━━━━━━━",
@@ -213,7 +213,7 @@ struct RenewalRoundSummary: Codable, Equatable, Sendable {
         ]
         for item in items {
             if item.isSignedPendingInstallation {
-                lines.append("✓ \(item.appName) 已签名·待安装")
+                lines.append("✓ \(item.appName) 待安装")
                 if let reason = item.failureReason { lines.append("  原因：\(reason)") }
                 continue
             }
@@ -254,7 +254,7 @@ struct RenewalRoundSummary: Codable, Equatable, Sendable {
         lines.append("────────────────────────────────")
         var footer = "■ 完成 · 共用\(Self.formatDuration(totalDuration))"
         if items.count == 1, items[0].isSignedPendingInstallation {
-            footer += " · 已签名·待安装"
+            footer += " · 待安装"
         } else if failedCount == 0 && needsActionCount == 0 && awaitingCount == 0 {
             let result = !items.isEmpty && items.allSatisfy { $0.profileOnly == true }
                 ? "描述文件已更新" : "成功"

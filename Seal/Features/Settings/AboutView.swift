@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 
 struct AboutView: View {
+    @AppStorage(SealUsageConsent.key) private var usageConsent = SealUsageConsent.undecided
     @ObservedObject var updateCoordinator: UpdatePresentationCoordinator
     private var version: String {
         (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String) ?? "0.1.0"
@@ -18,12 +19,16 @@ struct AboutView: View {
                 updateSection
                 compatibilitySection
                 legalSection
-                Text(verbatim: "© 2026 MJorb")
-                    .font(.caption)
-                    .foregroundStyle(Color.sealTextSecondary)
-                    .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 4)
+                analyticsSection
+                VStack(spacing: 4) {
+                    Text(verbatim: "Developed by MJorb")
+                    Text(verbatim: "© 2026 MJorb. All rights reserved.")
+                }
+                .font(.caption)
+                .foregroundStyle(Color.sealTextSecondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: .infinity)
+                .padding(.top, 4)
             }
             .padding(20)
         }
@@ -44,7 +49,7 @@ struct AboutView: View {
             Text("Seal")
                 .font(.title.weight(.semibold))
                 .singleLine()
-            Text("个人 IPA 自签与续签工具")
+            Text("iOS 应用开发与测试工具")
                 .font(.subheadline)
                 .foregroundStyle(Color.sealTextSecondary)
                 .singleLine()
@@ -118,6 +123,34 @@ struct AboutView: View {
                 navigationRow("用户协议")
             }
             .buttonStyle(.plain)
+        }
+    }
+
+    private var analyticsSection: some View {
+        let link = Text(SealUsageConsent.detailLink).foregroundStyle(Color(uiColor: .systemBlue))
+        return VStack(alignment: .leading, spacing: 8) {
+            aboutSection("分析与改进") {
+                Toggle(SealUsageConsent.title, isOn: $usageConsent.isSharing)
+                    .toggleStyle(.switch)
+                    .tint(Color(uiColor: .systemGreen))
+                    .font(.body)
+                    .frame(minHeight: 54)
+                    .accessibilityIdentifier("about-analytics-switch")
+            }
+            NavigationLink {
+                SealAnalyticsPrivacyView()
+            } label: {
+                Text("\(SealUsageConsent.invitation)\(link)")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .topLeading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .padding(.horizontal, 16)
+            .accessibilityIdentifier("about-analytics-privacy")
         }
     }
 
@@ -224,4 +257,24 @@ struct AboutView: View {
     }
 }
 
-
+private struct SealAnalyticsPrivacyView: View {
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 19) {
+                ForEach(SealUsageConsent.detailParagraphs, id: \.self) { paragraph in
+                    Text(paragraph)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .font(.body)
+            .lineSpacing(4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 16)
+            .sealReadableWidth()
+        }
+        .navigationTitle(SealUsageConsent.detailTitle)
+        .navigationBarTitleDisplayMode(.inline)
+        .background(Color(uiColor: .secondarySystemGroupedBackground))
+    }
+}

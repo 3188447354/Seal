@@ -30,9 +30,13 @@ echo "Using Rust-matched llvm-nm: $LLVM_NM"
 "$LLVM_NM" --version
 
 required_symbols=(
+  rust_bridge_connection_log_initialize
+  rust_bridge_connection_log_drain
+  rust_bridge_idevice_verify_phone_identity
   rust_bridge_device_free
   rust_bridge_lockdown_free
   rust_bridge_afc_free
+  rust_bridge_afc_stage_ipa
   rust_bridge_instproxy_free
   rust_bridge_misagent_free
   rust_bridge_debugserver_free
@@ -84,6 +88,13 @@ while IFS= read -r archive; do
   for symbol in "${required_symbols[@]}"; do
     if ! has_symbol "$nm_output" "$symbol"; then
       echo "ERROR: missing exported symbol $symbol in $archive" >&2
+      failures=$((failures + 1))
+    fi
+  done
+
+  for symbol in rust_bridge_afc_remove rust_bridge_afc_mkdir rust_bridge_afc_file_write; do
+    if has_symbol "$nm_output" "$symbol"; then
+      echo "ERROR: obsolete AFC mutation API $symbol in $archive" >&2
       failures=$((failures + 1))
     fi
   done

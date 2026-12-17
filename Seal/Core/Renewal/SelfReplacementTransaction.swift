@@ -34,6 +34,8 @@ struct SelfReplacementTransaction: Codable, Equatable, Sendable {
     var settledAt: Date?
     var failureCode: String?
     var cleanupSummary: String?
+    // 与确认结果同一次落盘。旧版已结算的记录没有该字段，不会补派清理。
+    var profileCleanupRequestedAt: Date? = nil
 
     static func make(
         id: UUID,

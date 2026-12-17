@@ -6,22 +6,20 @@ struct AppleAccountDetailView: View {
     @ObservedObject var viewModel: SettingsViewModel
     @Environment(\.dismiss) private var dismiss
 
-    @State private var hasRequestedInitialInventory = false
-
     private var currentAccount: AppleAccountRecord {
         viewModel.accounts.first(where: { $0.id == account.id }) ?? account
     }
 
     private var inventory: ApplePortalInventory? {
-        viewModel.certificateInventory(for: account.id)
+        viewModel.appIDInventory(for: account.id)
     }
 
     private var syncFailure: ImportFailure? {
-        viewModel.certificateInventoryFailure(for: account.id)
+        viewModel.appIDInventoryFailures[account.id]
     }
 
     private var isSyncing: Bool {
-        viewModel.isCertificateInventoryLoading(accountID: account.id)
+        viewModel.appIDInventoryLoadingIDs.contains(account.id)
     }
 
     private var appItems: [AppleAccountAppItem] {
@@ -31,7 +29,7 @@ struct AppleAccountDetailView: View {
 
     private var contentState: AppleAccountAppListState {
         let hasInventory = inventory != nil
-        if isSyncing && hasInventory == false {
+        if !hasInventory && (isSyncing || syncFailure == nil) {
             return .loading
         }
         if let syncFailure, hasInventory == false {
@@ -48,6 +46,7 @@ struct AppleAccountDetailView: View {
         AppleAccountAppListView(
             state: contentState,
             quota: inventory?.appIDQuota,
+            showsCachedFailure: inventory != nil && syncFailure != nil && !isSyncing,
             onRetry: refreshButtonTapped
         )
         .navigationTitle("已签名 App")
@@ -58,8 +57,10 @@ struct AppleAccountDetailView: View {
                 action: refreshButtonTapped
             )
         }
-        .task {
-            await loadInitialInventoryIfNeeded()
+        .task(id: account.id) {
+            await viewModel.load()
+            guard !Task.isCancelled else { return }
+            await refreshCurrentInventory()
         }
         .alert(item: $viewModel.alertFailure) { failure in
             Alert(
@@ -103,17 +104,8 @@ struct AppleAccountDetailView: View {
     }
 
     @MainActor
-    private func loadInitialInventoryIfNeeded() async {
-        await viewModel.load()
-        guard hasRequestedInitialInventory == false else { return }
-        guard viewModel.certificateInventory(for: account.id) == nil else { return }
-        hasRequestedInitialInventory = true
-        await viewModel.refreshAppIDInventory(for: currentAccount, force: false)
-    }
-
-    @MainActor
     private func refreshCurrentInventory() async {
-        await viewModel.refreshAppIDInventory(for: currentAccount, force: true)
+        await viewModel.refreshAppIDInventory(for: currentAccount)
     }
 }
 
@@ -156,11 +148,12 @@ private enum AppleAccountAppListState: Equatable {
 private struct AppleAccountAppListView: View {
     let state: AppleAccountAppListState
     let quota: ApplePortalAppIDQuotaSnapshot?
+    let showsCachedFailure: Bool
     let onRetry: () -> Void
 
     var body: some View {
         ScrollView(showsIndicators: false) {
-            VStack(spacing: 14) {
+            SealAdaptivePair(spacing: 14) {
                 if case .loading = state {
                     // 加载态：名额卡与列表行都按最终版式画骨架，不再整块转圈
                     // （名额卡旧行为是直接隐藏，列表只有一句「正在读取」）。
@@ -168,9 +161,11 @@ private struct AppleAccountAppListView: View {
                 } else {
                     appIDQuotaCard
                 }
+            } secondary: {
                 content
             }
-                .padding(20)
+            .padding(20)
+            .sealReadableWidth(SealLayoutMetrics.workspaceWidth)
         }
     }
 
@@ -183,9 +178,11 @@ private struct AppleAccountAppListView: View {
                     .singleLine()
                 Spacer(minLength: 8)
                 if let available = quota?.availableQuantity, available >= 0 {
-                    Text("\(available) 个可新建")
+                    Text("\(available) 个可签")
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(Color.sealAccent)
+                        .singleLine()
+                        .accessibilityLabel("还可注册 \(available) 个 App ID")
                 } else {
                     Text("Apple 未提供")
                         .font(.subheadline)
@@ -193,10 +190,12 @@ private struct AppleAccountAppListView: View {
                         .singleLine()
                 }
             }
-            Text("已有 App ID 仍可继续签名。")
-                .font(.footnote)
-                .foregroundStyle(Color.sealTextSecondary)
-                .singleLine()
+            quotaExplanation
+            if showsCachedFailure {
+                Button("刷新失败，当前为上次结果。轻点重试", action: onRetry)
+                    .font(.footnote)
+                    .foregroundStyle(Color.sealAccent)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)
@@ -205,6 +204,16 @@ private struct AppleAccountAppListView: View {
             RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .stroke(Color.sealHairline.opacity(0.58), lineWidth: 0.8)
         }
+    }
+
+    private var quotaExplanation: some View {
+        Text("免费自签每台设备限装 3 个应用，每个账号 7 天限签名 10 个 App ID")
+            .font(.footnote)
+            .foregroundStyle(Color.sealTextSecondary)
+            .allowsTightening(true)
+            .lineLimit(1)
+            .minimumScaleFactor(0.3)
+            .accessibilityLabel("用免费 Apple ID 自签，每台设备最多同时安装 3 个应用。每个账号 7 天内最多注册 10 个 App ID。")
     }
 
     @ViewBuilder
@@ -293,7 +302,7 @@ private struct AppleAccountAppRowView: View {
 }
 
 extension AppleAccountAppListView {
-    /// 名额卡骨架：与 `appIDQuotaCard` 同版式（标题行＋说明行）。
+    /// 额度说明不依赖网络，加载时也显示原文。
     private var skeletonQuotaCard: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
@@ -301,7 +310,7 @@ extension AppleAccountAppListView {
                 Spacer(minLength: 8)
                 SealSkeletonBar(width: 84, height: 16)
             }
-            SealSkeletonBar(width: 220, height: 12)
+            quotaExplanation
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(16)

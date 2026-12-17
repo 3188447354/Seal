@@ -22,6 +22,6 @@ enum LocalDevVPNLink {
     }
 
     static func isCallback(_ url: URL) -> Bool {
-        url.scheme?.lowercased() == "seal"
+        url.scheme?.lowercased() == "seal" && !PairingDeepLink.matches(url)
     }
 }

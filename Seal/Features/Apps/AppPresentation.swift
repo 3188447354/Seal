@@ -1,10 +1,20 @@
 import Foundation
+import SwiftUI
 
 enum AppValidityTone: Equatable, Sendable {
     case success
     case neutral
     case warning
     case danger
+
+    var color: Color {
+        switch self {
+        case .success: .sealSuccess
+        case .neutral: .sealTextSecondary
+        case .warning: .sealWarning
+        case .danger: .sealDanger
+        }
+    }
 }
 
 struct AppValidityPresentation: Equatable, Sendable {
@@ -57,6 +67,11 @@ struct AppOperationPresentation: Equatable, Sendable {
         }
 
         guard let remaining = SigningExpiryCountdown.remaining(until: expiryDate, now: now) else {
+            if app.needsIPAImport, app.entitlementValidationStatus == "待核对设备描述文件" {
+                kind = .renewal
+                validity = AppValidityPresentation(text: "待核对", detailText: "连接设备后核对有效期", tone: .neutral)
+                return
+            }
             kind = .expiredRenewal
             validity = AppValidityPresentation(text: "已过期", detailText: "已过期", tone: .danger)
             return
@@ -195,6 +210,7 @@ enum AppSigningPresentationHelpers {
 
     /// 本机私钥状态的说明，不作为续签路径判断。
     static let localCertificateRebuildNote = "本机未保存此证书私钥"
+    static let firstSealRenewalNote = "首次使用，请续签一次 Seal，完成本机签名。"
 
     /// 完整说明（详情页 / 操作抽屉用，能折行读全）。
     static let localCertificateRebuildDetail =
@@ -213,9 +229,10 @@ enum AppSigningPresentationHelpers {
     ///   · `localCertificateCompactNote(for:)` → **紧凑版**，用于签名进度卡片
     ///     （那一段正在跑、卡片窄，一行说明本机私钥状态即可）。
     static func localCertificateNote(
-        for availability: ProfileOnlyRenewalPolicy.LocalCertificateAvailability
+        for availability: ProfileOnlyRenewalPolicy.LocalCertificateAvailability,
+        isRunningSeal: Bool = false
     ) -> String? {
-        availability == .missingPrivateKey ? localCertificateRebuildDetail : nil
+        availability == .missingPrivateKey ? (isRunningSeal ? firstSealRenewalNote : localCertificateRebuildDetail) : nil
     }
 
     /// 紧凑版说明（签名进度卡片用）。见上一条的分工说明。

@@ -12,8 +12,8 @@ enum SignedArtifactStatus: String, Codable, CaseIterable, Equatable, Sendable {
 
     var title: String {
         switch self {
-        case .available: "未安装"
-        case .awaitingVerification: "待验证"
+        case .available: "待安装"
+        case .awaitingVerification: "等待安装"
         case .installed: "已安装"
         case .installFailed: "安装失败"
         case .expired: "已过期"

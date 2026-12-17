@@ -315,7 +315,6 @@ extension View {
     }
 }
 
- 
 /// Shared root search layout: visual height and row allocation match the app tab strip.
 struct SealRootSearchField: View {
     let prompt: String

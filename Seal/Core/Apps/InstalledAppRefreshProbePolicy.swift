@@ -13,6 +13,13 @@ enum InstalledAppRefreshProbePolicy {
         return now.timeIntervalSince(lastInstalledAt) >= postInstallVisibilityGrace
     }
 
+    /// 蜂窝下仅为未决的卸载记录补查现有设备通道，不触发描述文件扫描或切换 VPN。
+    static func canProbeUnresolvedInventory(
+        hasCandidates: Bool, foreground: Bool, busy: Bool, hasTunnel: Bool
+    ) -> Bool {
+        hasCandidates && foreground && !busy && hasTunnel
+    }
+
     static func normalizedBundleIdentifier(_ value: String?) -> String? {
         guard let value else { return nil }
         let normalized = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -127,5 +134,21 @@ actor InstalledAppRefreshProbeGate {
     func finish(probeID: UUID) {
         guard activeProbeID == probeID else { return }
         activeProbeID = nil
+    }
+}
+
+/// 卸载已确认时，短暂忽略系统缓存中的旧安装项。只过滤本机恢复清单，
+/// 成功安装的直接回执和配对设备返回的新清单仍可立即生效。
+actor RecentUninstalls {
+    static let shared = RecentUninstalls()
+    private var until: [String: TimeInterval] = [:]
+
+    func record(_ id: String, now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
+        until[id.lowercased()] = now + InstalledAppRefreshProbePolicy.postInstallVisibilityGrace
+    }
+
+    func identifiers(now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Set<String> {
+        until = until.filter { $0.value > now }
+        return Set(until.keys)
     }
 }

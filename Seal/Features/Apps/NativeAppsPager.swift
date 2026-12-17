@@ -128,8 +128,9 @@ final class NativeAppsPagerController<Page: View>: UIViewController, UIScrollVie
             scrollView.setContentOffset(CGPoint(x: CGFloat(clampedPage(requestedPage)) * width, y: 0), animated: false)
             publishProgress()
         } else if abs(width - lastLayoutWidth) > 0.5 {
-            let previousWidth = max(lastLayoutWidth, 1)
-            requestedPage = clampedPage(Int((scrollView.contentOffset.x / previousWidth).rounded()))
+            // UIKit may already have clamped the offset to the new content width.
+            // Keep the last committed page, including when a resize interrupts a swipe.
+            requestedPage = clampedPage(requestedPage)
             lastLayoutWidth = width
             scrollView.setContentOffset(CGPoint(x: CGFloat(requestedPage) * width, y: 0), animated: false)
             publishProgress()

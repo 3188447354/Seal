@@ -11,7 +11,8 @@ struct GitHubReleaseAppSource: Sendable {
               components.port == nil || components.port == 443,
               components.user == nil, components.password == nil else { return nil }
         let parts = components.path.split(separator: "/")
-        guard parts.count == 2 || (parts.count == 3 && parts[2].lowercased() == "releases"),
+        let releases = parts.count >= 3 && parts[2].lowercased() == "releases"
+        guard parts.count == 2 || (releases && (parts.count == 3 || (parts.count == 4 && parts[3] == "latest"))),
               parts.prefix(2).allSatisfy({
                   !$0.isEmpty && $0 != "." && $0 != ".."
                       && $0.utf8.allSatisfy { ($0 >= 48 && $0 <= 57) || ($0 >= 65 && $0 <= 90)

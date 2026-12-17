@@ -57,13 +57,17 @@ struct SigningSession: Identifiable, Equatable, Sendable {
     let id: UUID
     let startedAt = Date()
     let startedAtUptime = ProcessInfo.processInfo.systemUptime
+    var otaVerificationPaused = false
     var otaSubmittedAt: Date?
     var otaSubmittedArtifact: AppRecord?
+    var usesPublicOTA = false
     var hasCurrentSignedArtifact = false
     let app: AppRecord
     let account: AppleAccountRecord?
     let importedCertificateID: String?
     let importedCertificateName: String?
+    var appGroupChoices: CertificateAppGroups.Choices
+    var groupReview: CertificateAppGroups.Review?
     let requestedBundleIdentifier: String?
     // var：签名开始时可能为 nil（签名时才申请证书），证书确定后由回调回写，
     // 让进度/失败回看界面显示真实证书而非“未准备”。
@@ -112,6 +116,7 @@ struct SigningSession: Identifiable, Equatable, Sendable {
         account: AppleAccountRecord? = nil,
         importedCertificateID: String? = nil,
         importedCertificateName: String? = nil,
+        appGroupChoices: CertificateAppGroups.Choices = [:],
         requestedBundleIdentifier: String? = nil,
         selectedCertificateSerialNumber: String? = nil,
         completionMode: SigningCompletionMode = .signAndInstall,
@@ -126,6 +131,7 @@ struct SigningSession: Identifiable, Equatable, Sendable {
         self.account = account
         self.importedCertificateID = importedCertificateID
         self.importedCertificateName = importedCertificateName
+        self.appGroupChoices = appGroupChoices
         self.requestedBundleIdentifier = requestedBundleIdentifier
         self.selectedCertificateSerialNumber = selectedCertificateSerialNumber
         self.isInstallationOnly = isInstallationOnly
@@ -140,14 +146,9 @@ struct SigningSession: Identifiable, Equatable, Sendable {
 }
 
 extension ImportFailure {
-    /// 这次失败是不是「签名中途被 Apple 要求双重认证、而签名路径按纪律不能输码」。
-    ///
-    /// 只有这一种失败保留签名上下文、等账号重新验证成功后自动续跑：其他失败
-    /// （证书 / 网络 / 安装）各有自己的恢复路径，被一次无关的账号验证事件顺带
-    /// 重跑只会莫名其妙。判据与产出源头同源：`AppleAuthenticationDiagnosis`
-    /// 的 `twoFactorFailure` —— 错误码 `SEAL-AUTH-101a` 或结构化动作
-    /// `.enterNewVerificationCode`，任一命中即算（防其中一处日后改名漂移）。
+    /// 保留等候当前账号重新验证的签名任务，账号匹配后续跑。
     var isTwoFactorInterruption: Bool {
-        code == "SEAL-AUTH-101a" || action == .enterNewVerificationCode
+        (code == "SEAL-AUTH-107" && action == .reauthenticateAccount)
+            || code == "SEAL-AUTH-101a" || action == .enterNewVerificationCode
     }
 }

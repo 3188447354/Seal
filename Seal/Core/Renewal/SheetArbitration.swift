@@ -168,3 +168,15 @@ enum BatchResultRestorePolicy {
             : .registerAwaitingPresentation
     }
 }
+
+
+/// 列表点击只保存目标，等前一个抽屉完全退场后再用最新记录呈现。
+struct InstalledRowIntent: Equatable, Sendable {
+    enum Destination: Sendable { case actions, detail }
+    let id: UUID
+    let destination: Destination
+
+    func canPresent(in arbiter: SheetArbiter, batchVisible: Bool) -> Bool {
+        arbiter.isIdle && !batchVisible
+    }
+}

@@ -35,7 +35,9 @@ protocol SelfReplacing: Actor {
     func settle() async throws -> SettledSelfReplacement
     func closeAsNotInstalled() async throws
     func requireRecovery(reason: String) async throws
-    func finishCleanup(_ summary: ProfileCleanupSummary) async throws
+    func confirmInstalled(transactionID: UUID, cleanupRequestedAt: Date?) async throws
+    func pendingProfileCleanup() async throws -> SelfReplacementTransaction?
+    func recordProfileCleanup(transactionID: UUID, summary: String, retry: Bool) async throws
 }
 
 extension SelfReplacing {
@@ -185,14 +187,12 @@ actor SelfReplacementCoordinator: SelfReplacing {
         }
         let id = UUID()
         let candidate = try ipaIdentityReader.read(ipaData: ipaData, transactionID: id)
-        if let current = running.mainTargetForSelfUpdate, current.status == .signerIdentified {
-            guard let currentAccess = current.signedAccessIdentity,
-                  let next = candidate.targets.first(where: { $0.kind == .mainApp }),
-                  next.teamIdentifier == current.teamIdentifier,
-                  next.bundleIdentifier == current.bundleIdentifier,
-                  next.signedAccessIdentity?.preservesAccess(from: currentAccess) == true else {
-                throw SelfReplacementFailure.candidateAccessChanged
-            }
+        try SealReplacementVersion.validate(candidate.version, running: running.version)
+        if let mismatch = candidate.mainAppAccessMismatch(from: running, verifyTemplate: SealKeychainAccessGroup.verifiedAccess) {
+            try? await logStore?.append(category: .installation, level: .error,
+                message: "Seal 安装前核验未通过：\(mismatch.diagnostic)", code: "SEAL-SELF-117")
+            if case .keychain = mismatch { throw mismatch.failure }
+            throw SelfReplacementFailure.candidateAccessChanged
         }
         // 跨大版本更新（如旧测试版 → 新版）时主程序/扩展组合本来就会不同：
         // 过去这里直接抛错拒绝安装，导致「旧测试版永远升不上新版」。
@@ -308,6 +308,7 @@ actor SelfReplacementCoordinator: SelfReplacing {
             validateDistributionProfiles: true,
             deviceIdentifier: deviceIdentifier
         )
+        try SealReplacementVersion.validate(candidate.version, running: running.version)
         guard running.isComplete, SelfReplacementPolicy.shapeMismatch(running: running, candidate: candidate) == nil,
               candidate.targets.allSatisfy({ target in
                   guard let current = running.targets.first(where: {
@@ -456,14 +457,21 @@ actor SelfReplacementCoordinator: SelfReplacing {
         )
     }
 
-    /// 记录推进与旧 profile 清理都已完成：把清理摘要写入事务审计并终态确认。
-    func finishCleanup(_ summary: ProfileCleanupSummary) async throws {
-        guard let transaction = try await store.loadPending() else { return }
+    /// 本地安装记录提交后立即关闭原事务。设备暂不可达不影响本次更新的结果。
+    func confirmInstalled(transactionID: UUID, cleanupRequestedAt: Date?) async throws {
         try await store.close(
-            transactionID: transaction.id,
+            transactionID: transactionID,
             phase: .confirmed,
-            cleanupSummary: summary.logMessage
+            profileCleanupRequestedAt: cleanupRequestedAt
         )
+    }
+
+    func pendingProfileCleanup() async throws -> SelfReplacementTransaction? {
+        try await store.pendingProfileCleanup()
+    }
+
+    func recordProfileCleanup(transactionID: UUID, summary: String, retry: Bool) async throws {
+        try await store.recordProfileCleanup(transactionID: transactionID, summary: summary, retry: retry)
     }
 }
 

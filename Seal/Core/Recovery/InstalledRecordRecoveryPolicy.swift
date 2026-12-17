@@ -259,7 +259,8 @@ enum InstalledRecordRecoveryPolicy {
                 profileValidated: application.profileValidated ?? existing.profileValidated,
                 teamIdentifier: existing.teamIdentifier ?? application.teamIdentifier,
                 sealManagedMarkerVersion: existing.sealManagedMarkerVersion ?? application.sealManagedMarkerVersion,
-                signingEvidence: existing.signingEvidence ?? application.signingEvidence
+                signingEvidence: existing.signingEvidence ?? application.signingEvidence,
+                allowsJITDebugging: application.allowsJITDebugging ?? existing.allowsJITDebugging
             )
         }
         return merged.values.sorted {
@@ -342,9 +343,15 @@ enum InstalledRecordRecoveryPolicy {
         records: [AppRecord],
         accountTeamIdentifiers: Set<String>,
         dismissedBundleIdentifiers: Set<String>,
-        sealCanonicalBundleIdentifier: String
+        sealCanonicalBundleIdentifier: String,
+        runningSealBundleIdentifier: String? = Bundle.main.bundleIdentifier
     ) -> Context {
         var known: Set<String> = []
+        // 自身由 SelfAppRegistrar 登记。扫描早于登记时也不能把外部改名的自身恢复成普通应用。
+        if let runningSealBundleIdentifier {
+            let current = normalizedBundleIdentifier(runningSealBundleIdentifier)
+            if !current.isEmpty { known.insert(current) }
+        }
         var teams: Set<String> = []
         for record in records {
             if let bundleID = ProfileReclaimPolicy.effectiveBundleID(
@@ -510,7 +517,7 @@ enum InstalledRecordRecoveryPolicy {
             // 多份 wildcard profile 只有 Team 全部一致才能共享身份。资料字段按候选值共识恢复。
             let profileTeam = matchedProfile.flatMap { normalizedTeamIdentifier($0.teamIdentifier) }
                 ?? consensus(resolvedProfileCandidates.map { normalizedTeamIdentifier($0.teamIdentifier) })
-            let teamIdentifier = verifiedSigner?.binding.teamIdentifier ?? profileTeam ?? mappedTeam ?? applicationTeam
+            let teamIdentifier = verifiedSigner?.binding.teamIdentifier ?? profileTeam ?? applicationTeam ?? mappedTeam
             let originalBundleIdentifier = Self.originalBundleIdentifier(
                 fromMapped: bundleID,
                 teamIdentifier: teamIdentifier
@@ -564,6 +571,26 @@ enum InstalledRecordRecoveryPolicy {
         guard pattern.hasSuffix(".*") else { return false }
         let prefix = String(pattern.dropLast())
         return target.hasPrefix(prefix) && target.count > prefix.count
+    }
+
+    static func currentAppleIDProfile(
+        profiles: [DeviceProvisioningProfileSummary], bundleIdentifier: String, team: String,
+        serial: String, deviceIDs: [String], now: Date
+    ) -> ProvisioningProfileBinding? {
+        let key = normalizedBundleIdentifier(bundleIdentifier)
+        let devices = Set(deviceIDs.map { $0.lowercased() })
+        guard !key.isEmpty, !team.isEmpty, !serial.isEmpty else { return nil }
+        return profiles.compactMap { summary -> ProvisioningProfileBinding? in
+            guard let binding = summary.binding, binding.profileUUID?.isEmpty == false,
+                  normalizedBundleIdentifier(binding.bundleIdentifier) == key,
+                  binding.teamIdentifier.caseInsensitiveCompare(team) == .orderedSame,
+                  binding.expirationDate > now, (binding.creationDate ?? .distantPast) <= now,
+                  binding.certificateSerialNumbers.map(SigningCertificateSelectionPolicy.normalizedSerialNumber).contains(serial),
+                  !binding.deviceIdentifiers.isEmpty,
+                  devices.isEmpty || binding.deviceIdentifiers.contains(where: { devices.contains($0.lowercased()) })
+            else { return nil }
+            return binding
+        }.max { $0.expirationDate < $1.expirationDate }
     }
 
     static func profileBinding(

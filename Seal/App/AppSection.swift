@@ -1,8 +1,8 @@
 import Foundation
 
 enum AppSection: String, CaseIterable, Hashable {
-    case sources
     case apps
+    case sources
     case box
     case settings
 

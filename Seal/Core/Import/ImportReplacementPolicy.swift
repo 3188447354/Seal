@@ -80,7 +80,7 @@ enum ImportReplacementPolicy {
     }
 
     /// 同一判据的「按 id 复核」形态。用户在导入确认页停留期间记录可能被删除、或已不再是
-    /// 已安装状态 ⇒ 提交前必须重新校验，复核不过就回落「新建」，绝不把别的记录覆盖掉。
+    /// 已安装状态，复核不过就中止本次覆盖，避免误装到其他副本。
     static func confirmedReplacement(
         appID: UUID,
         for parsed: ParsedIPA,

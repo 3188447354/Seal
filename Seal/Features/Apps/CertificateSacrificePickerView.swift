@@ -3,26 +3,29 @@ import SwiftUI
 struct CertificateSacrificePickerView: View {
     @ObservedObject var viewModel: AppsViewModel
     let session: SigningSession?
-    let isBatchRecovery: Bool
+    let batch: AppsViewModel.BatchCertificateRecovery?
+    private var isBatchRecovery: Bool { batch != nil }
+    @State private var importTarget: DevelopmentCertificateTarget?
+    @State private var importedAccount: AppleAccountRecord?
+    @State private var confirmReplacement = false
 
     init(viewModel: AppsViewModel, session: SigningSession) {
         self.viewModel = viewModel
         self.session = session
-        isBatchRecovery = false
+        batch = nil
     }
 
     init(viewModel: AppsViewModel, batchRecovery: AppsViewModel.BatchCertificateRecovery) {
         self.viewModel = viewModel
         session = nil
-        isBatchRecovery = true
+        batch = batchRecovery
     }
 
     private var isSeal: Bool {
-        session?.app.isSeal ?? viewModel.batchCertificateRecovery?.isSeal ?? false
+        session?.app.isSeal ?? batch?.isSeal ?? false
     }
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.sealFirstRunFocus) private var firstRunFocus
     @State private var candidates: [CertificateSacrificeCandidate] = []
     @State private var emptyReason: CertificateSacrificeCandidateEmptyReason?
     @State private var selectedSerialNumber: String?
@@ -37,7 +40,7 @@ struct CertificateSacrificePickerView: View {
 
     private var drawerTitle: String {
         if isSeal { return "恢复 Seal 签名" }
-        return "选择要撤销的证书"
+        return "恢复签名"
     }
 
     private var visibleCandidates: [CertificateSacrificeCandidate] {
@@ -123,6 +126,9 @@ struct CertificateSacrificePickerView: View {
                     .padding(12)
                     .background(Color.sealSurface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 } else {
+                    Text("更换时将撤销所选证书")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(Color.sealTextSecondary)
                     if isSeal, let candidate = visibleCandidates.first {
                         sealCertificateRow(candidate)
                     } else {
@@ -149,14 +155,18 @@ struct CertificateSacrificePickerView: View {
             .padding(.bottom, 8)
         } footer: {
             VStack(spacing: 8) {
-                Button(primaryButtonTitle) {
-                    guard let selectedCandidate else { return }
-                    startCertificateRecovery(serialNumber: selectedCandidate.certificate.serialNumber)
+                if let accountID = session?.account?.id ?? batch?.accountID, SealAppEnvironment.container != nil {
+                    Button("导入证书") {
+                        importTarget = .init(accountID: accountID, serial: nil)
+                    }
+                    .sealPrimaryAction(cornerRadius: 14)
                 }
-                .sealPrimaryAction(cornerRadius: 14)
-                .sealFirstRunHighlight(firstRunFocus?.step == .renewSeal && isSeal, step: .renewSeal)
-                .disabled(isLoading || failureMessage != nil || selectedCandidate == nil)
-                .opacity(isLoading || failureMessage != nil || selectedCandidate == nil ? 0.55 : 1)
+                if !isLoading, failureMessage == nil, selectedCandidate != nil {
+                    Button("更换证书") { confirmReplacement = true }
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(Color.sealDanger)
+                        .frame(maxWidth: .infinity, minHeight: 40)
+                }
 
                 Button("取消") { dismiss() }
                     .font(.system(size: 15, weight: .medium))
@@ -166,25 +176,34 @@ struct CertificateSacrificePickerView: View {
             }
         }
         .task { await loadCandidates() }
+        .sheet(item: $importTarget, onDismiss: {
+            guard let account = importedAccount else { return }
+            importedAccount = nil
+            dismiss()
+            viewModel.resumeAfterCertificateImport(account, sessionID: session?.id, batch: batch)
+        }) { target in
+            if let settings = SealAppEnvironment.container?.settingsViewModel {
+                DevelopmentCertificateImportSheet(viewModel: settings, target: target) { account in
+                    importedAccount = account
+                    importTarget = nil
+                }
+            }
+        }
+        .confirmationDialog("撤销所选证书并继续？", isPresented: $confirmReplacement, titleVisibility: .visible,
+                            presenting: selectedCandidate) { candidate in
+            Button("撤销并继续", role: .destructive) {
+                startCertificateRecovery(serialNumber: candidate.certificate.serialNumber)
+            }
+            Button("取消", role: .cancel) {}
+        } message: { candidate in
+            Text("将撤销「\(certificateDisplayName(candidate))」。使用它的其他 Seal 和应用可能无法打开。此操作无法撤回。")
+        }
         .sealScreenBackground()
     }
 
     private var instructionText: String {
-        if isSeal, firstRunFocus?.step == .renewSeal {
-            return "Apple ID 的开发证书名额已满。点击「撤销并继续」，Seal 会撤销下方旧证书、申请新证书并继续续签。使用旧证书的其他应用可能需要重新签名。"
-        }
-        if isSeal {
-            return isBatchRecovery
-                ? "Seal 当前使用下方证书。继续后只撤销这张证书，并继续续签 Seal。"
-                : "Seal 当前使用下方证书。继续后只撤销这张证书，并继续签名 Seal。"
-        }
-        if isBatchRecovery {
-            return "继续后只撤销你选中的这张证书，并继续批量续签。撤销后，该证书签名的 App 可能无法打开，且无法恢复。"
-        }
-        return "继续后只撤销你选中的这张证书，并继续当前签名。撤销后，该证书签名的 App 可能无法打开，且无法恢复。"
+        "导入其他 Seal 导出的开发证书即可继续签名。导入不会撤销证书。"
     }
-
-    private var primaryButtonTitle: String { "撤销并继续" }
 
     @ViewBuilder
     private func candidateRow(_ candidate: CertificateSacrificeCandidate) -> some View {
@@ -325,7 +344,7 @@ struct CertificateSacrificePickerView: View {
         case .some(.noKeylessDevelopmentCertificates):
             return "Apple 清单已读取，本机没有缺少私钥的开发证书。"
         case .some(.onlySealSignerAvailable):
-            return "为保护当前 Seal，不能用这张证书完成普通签名恢复。"
+            return "可导入该证书的 P12 文件，继续使用原证书签名。"
         case nil:
             return "Apple 证书清单已读取，但没有可安全撤销的证书。"
         }
@@ -343,6 +362,7 @@ struct CertificateSacrificePickerView: View {
             let result = try await (isBatchRecovery
                 ? viewModel.loadBatchCertificateSacrificeCandidates()
                 : viewModel.loadCertificateSacrificeCandidates())
+            guard importedAccount == nil else { return }
             candidates = result.candidates
             emptyReason = result.emptyReason
             selectedSerialNumber = recommendedSerialNumber

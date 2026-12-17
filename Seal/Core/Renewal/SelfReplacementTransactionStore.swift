@@ -135,15 +135,32 @@ actor SelfReplacementTransactionStore {
     func close(
         transactionID: UUID,
         phase: SelfReplacementTransaction.Phase,
-        cleanupSummary: String? = nil
+        cleanupSummary: String? = nil,
+        profileCleanupRequestedAt: Date? = nil
     ) throws {
         var transaction = try requirePending(id: transactionID)
         transaction.phase = phase
         transaction.settledAt = Date()
         transaction.updatedAt = Date()
+        transaction.profileCleanupRequestedAt = phase == .confirmed ? profileCleanupRequestedAt : nil
         if let cleanupSummary {
             transaction.cleanupSummary = cleanupSummary
         }
+        try write(transaction)
+    }
+
+    func pendingProfileCleanup() throws -> SelfReplacementTransaction? {
+        guard let transaction = try loadAny(), transaction.phase == .confirmed,
+              transaction.settledAt != nil, transaction.profileCleanupRequestedAt != nil else { return nil }
+        return transaction
+    }
+
+    /// 只更新发起清理的那笔已确认事务。更新安装或新续签可能已替换整个文件。
+    func recordProfileCleanup(transactionID: UUID, summary: String, retry: Bool) throws {
+        guard var transaction = try pendingProfileCleanup(), transaction.id == transactionID else { return }
+        transaction.cleanupSummary = summary
+        if !retry { transaction.profileCleanupRequestedAt = nil }
+        transaction.updatedAt = Date()
         try write(transaction)
     }
 

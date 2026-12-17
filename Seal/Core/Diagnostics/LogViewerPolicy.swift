@@ -171,14 +171,16 @@ enum LogViewerPolicy {
         let outcome: RenewalRoundItem.Outcome
         let marker: String
         let delimiter: String
-        let pendingInstallation = value.hasPrefix("✓ ") && value.hasSuffix(" 已签名·待安装")
+        // 兼容历史导出，新的界面和日志只显示简短状态。
+        let pendingSuffix = [" 待安装", " 已签名·待安装"].first { value.hasSuffix($0) }
+        let pendingInstallation = value.hasPrefix("✓ ") && pendingSuffix != nil
         let profileOnly = value.hasPrefix("✓ ") && value.contains(" 描述文件已更新，")
         switch value {
         case let line where line.hasPrefix("✓ "):
             outcome = .succeeded
             marker = "✓ "
             if pendingInstallation {
-                delimiter = " 已签名·待安装"
+                delimiter = pendingSuffix ?? " 待安装"
             } else if profileOnly {
                 delimiter = " 描述文件已更新，"
             } else {

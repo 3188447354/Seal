@@ -506,7 +506,7 @@ public struct OfficialSourceView: View {
                         .background(OfficialSourceScrollObserver { offset, height, remaining, moving, dragging, velocityY in
                             let shouldShow = showBackToTop ? offset > height : offset >= height * 2
                             if shouldShow != showBackToTop {
-                                withAnimation(.easeInOut(duration: 0.2)) { showBackToTop = shouldShow }
+                                showBackToTop = shouldShow
                             }
                             if remaining <= height { loadMoreAppsIfNeeded() }
                             endHint.update(offset: Double(offset), remaining: Double(remaining),
@@ -517,23 +517,14 @@ public struct OfficialSourceView: View {
                     .coordinateSpace(name: appListCoordinateSpace)
                     .scrollBounceBehavior(.always)
                     .overlay(alignment: .bottomTrailing) {
-                        if showBackToTop {
-                            Button {
-                                withAnimation(.smooth(duration: 0.42)) {
-                                    scrollProxy.scrollTo(appListTopAnchor, anchor: .top)
-                                }
-                            } label: {
-                                Image(systemName: "arrow.up")
-                                    .font(.system(size: 18, weight: .semibold))
-                                    .foregroundStyle(style.accent)
-                                    .frame(width: 48, height: 48)
-                            }
-                            .buttonStyle(.plain)
-                            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-                            .accessibilityLabel("回到顶部")
-                            .padding(.horizontal, 20)
-                            .padding(.bottom, 16)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                        SourceListBackToTopButton(isVisible: showBackToTop, scrollToTop: {
+                            scrollProxy.scrollTo(appListTopAnchor, anchor: .top)
+                        }) {
+                            Image(systemName: "arrow.up")
+                                .font(.system(size: 18, weight: .semibold))
+                                .foregroundStyle(style.accent)
+                                .frame(width: 48, height: 48)
+                                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
                         }
                     }
                     .onChange(of: search) { _, _ in
@@ -582,7 +573,10 @@ public struct OfficialSourceView: View {
         .task(id: model.entitlement) { await model.checkWhenEntitlementExpires() }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active else { return }
-            Task { await model.checkOrder(silent: true) }
+            Task {
+                await model.refreshDevice()
+                await model.checkOrder(silent: true)
+            }
         }
         .onDisappear {
             endHint = SourceListEndHintState()
@@ -662,10 +656,24 @@ public struct OfficialSourceView: View {
         }
     }
     private func show(_ next: Page) {
-        if next == .plans { planPreviewDate = Date() }
+        if next == .plans {
+            Task {
+                guard await model.confirmPurchaseDevice() else {
+                    if model.deviceStatus == .unavailable {
+                        model.message = nil
+                        onOpenDevice()
+                    }
+                    return
+                }
+                planPreviewDate = Date()
+                drawerRoute = DrawerRoute(page: .plans)
+                await model.loadAccountDetails()
+            }
+            return
+        }
         if next == .redeem { prepareRedemption() }
         drawerRoute = DrawerRoute(page: next)
-        if next == .plans || next == .purchases || next == .redeem {
+        if next == .purchases || next == .redeem {
             Task { await model.loadAccountDetails() }
         }
     }
@@ -789,6 +797,8 @@ public struct OfficialSourceView: View {
     @ViewBuilder private func drawerContent(for page: Page) -> some View {
         VStack(alignment: .leading, spacing: 18) {
             switch page {
+            case .plans where model.deviceStatus != .recognized, .payment where model.deviceStatus != .recognized:
+                deviceInfoRow
             case .plans: plans
             case .redeem: redemptionContent
             case .purchases: purchases
@@ -897,7 +907,7 @@ public struct OfficialSourceView: View {
                             .textSelection(.enabled)
                             .modifier(OfficialBackgroundPrivacy())
                     } else if model.deviceStatus == .unavailable {
-                        Button("前往设备页") { openDeviceAfterDismiss = true; presented = false }
+                        Button("绑定设备") { openDeviceAfterDismiss = true; presented = false }
                             .font(.footnote)
                     } else {
                         Text("正在识别").font(.footnote).foregroundStyle(style.secondaryText)
@@ -1202,7 +1212,7 @@ public struct OfficialSourceView: View {
                     .accessibilityIdentifier("officialSourceEntitlementStale")
             }
             if model.deviceStatus == .unavailable {
-                Button("去配对") {
+                Button("绑定设备") {
                     openDeviceAfterDismiss = true
                     presented = false
                 }
@@ -1472,10 +1482,11 @@ public struct OfficialSourceView: View {
         return "套餐：\(orderPlanLabel(order)) · 有效期内可获取源内应用"
     }
     private func continueOrder(_ order: OfficialSourceOrder, state: OrderState) {
-        model.selectOrder(order)
-        self.page = .payment
-        if state == .paid {
-            Task { await model.checkOrder() }
+        Task {
+            guard await model.confirmPurchaseDevice(), presented else { return }
+            model.selectOrder(order)
+            self.page = .payment
+            if state == .paid { await model.checkOrder() }
         }
     }
     private var deviceStatusText: String {
@@ -1705,13 +1716,15 @@ public struct OfficialSourceView: View {
     @ViewBuilder private func footer(for page: Page) -> some View {
         VStack(spacing: 8) {
             switch page {
+            case .plans where model.deviceStatus != .recognized, .payment where model.deviceStatus != .recognized:
+                Button("绑定设备") { openDeviceAfterDismiss = true; presented = false }
+                    .officialSourceStyled(style, .primaryAction)
             case .plans:
                 if isPermanentAccess {
                     permanentAccessStatus
                 } else if let pending = model.payableOrder {
                     Button(pending.paymentDisplayAmount == nil ? "继续支付" : "继续支付 \(orderAmount(pending))") {
-                        model.selectOrder(pending)
-                        self.page = .payment
+                        continueOrder(pending, state: orderState(pending))
                     }.officialSourceStyled(style, .primaryAction)
                 } else {
                     Button(model.isBusy ? (isRenewing ? "正在创建续费订单" : "正在创建订单") : plansBuyTitle) {
@@ -1740,7 +1753,7 @@ public struct OfficialSourceView: View {
                 } else if let order = model.currentOrder, (orderState(order) == .expired || orderState(order) == .cancelled) {
                     Button("重新下单") {
                         model.clearCurrentOrder()
-                        self.page = .plans
+                        show(.plans)
                     }.officialSourceStyled(style, .primaryAction)
                 } else {
                     Button {
@@ -1765,7 +1778,7 @@ public struct OfficialSourceView: View {
                 if isPermanentAccess {
                     permanentAccessStatus
                 } else {
-                    Button(isRenewing ? "续费官方源" : (hasExpiredAccess ? "重新开通" : "开通官方源")) { self.page = .plans }
+                    Button(isRenewing ? "续费官方源" : (hasExpiredAccess ? "重新开通" : "开通官方源")) { show(.plans) }
                         .officialSourceStyled(style, .primaryAction)
                 }
             }
@@ -1784,7 +1797,7 @@ public struct OfficialSourceView: View {
         }
         guard configuration.enabled else { return "暂未开放购买" }
         guard configuration.plans.isEmpty == false else { return "暂无可购套餐" }
-        guard model.deviceStatus == .recognized else { return "请先配对设备" }
+        guard model.deviceStatus == .recognized else { return "请先绑定设备或完成配对" }
         guard let plan = model.selectedPlan else { return "请选择套餐" }
         guard configuration.paymentMethods.contains(where: { $0.type == model.selectedMethod }) else {
             return "请选择支付方式"

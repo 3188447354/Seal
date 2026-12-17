@@ -50,6 +50,8 @@ struct SigningStageUpdate: Sendable, Equatable {
     static let confirmSystemInstallation = "请在系统弹窗中点「安装」"
     static let preparingInstallation = "正在准备安装"
     static let waitingForInstallConfirmation = "正在确认安装结果"
+    static let connectingWiFiLoopback = "正在连接回环 VPN"
+    static let verifyingWiFiDevice = "正在连接设备"
     static let switchingCellularForInstallation = "正在切换蜂窝网络"
     /// 阶段本身。
     let stage: SigningStage

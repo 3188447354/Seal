@@ -195,6 +195,14 @@ struct BoxLibraryHomeView: View {
                 Task { await consumePendingLaunch() }
             }
         }
+        // wd 适配（移植时新增）：应用页/源页 DEBUG 导入、切回 Box 页签
+        // 时由入口适配层发此通知，见 BoxLibrary.swift 的
+        // BoxLibraryRefreshNotice。参考树无此路，导入只在 Box 页内。
+        .onReceive(NotificationCenter.default.publisher(
+            for: BoxLibraryRefreshNotice.notification)) { _ in
+            guard !isLoading, !busy else { return }
+            Task { await refreshLibrary() }
+        }
         .onChange(of: scenePhase) { _, phase in
             guard phase == .active, !isLoading else { return }
             consumeLaunchError()

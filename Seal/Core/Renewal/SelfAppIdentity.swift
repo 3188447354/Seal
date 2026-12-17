@@ -33,6 +33,12 @@ enum SelfAppAccountBinding {
         guard normalizedTeamIdentifier(teamIdentifier) != nil else {
             return fallbackAccountID
         }
+        if let fallbackAccountID, accounts.contains(where: {
+            $0.id == fallbackAccountID && normalizedTeamIdentifier($0.teamID)?.lowercased()
+                == normalizedTeamIdentifier(teamIdentifier)?.lowercased()
+        }) {
+            return fallbackAccountID
+        }
         return matchedAccountID(
             teamIdentifier: teamIdentifier,
             accounts: accounts
@@ -117,24 +123,18 @@ enum SelfAppRecordSelection {
             .first
     }
 
-    private static func matchesSealBundleIdentifier(
+    // 外部签名工具可任意命名。实际安装标识优先，旧首选值不能把另一份 Seal 认成本机。
+    static func matchesSealBundleIdentifier(
         _ bundleIdentifier: String,
         record: AppRecord
     ) -> Bool {
-        let installedIdentifiers = [
-            record.mappedBundleIdentifier,
-            record.preferredBundleIdentifier
-        ].compactMap { value in
-            value?.trimmingCharacters(in: .whitespacesAndNewlines)
-        }.filter { $0.isEmpty == false }
-
-        if installedIdentifiers.isEmpty == false {
-            return installedIdentifiers.contains { identifier in
-                bundleIdentifier.caseInsensitiveCompare(identifier) == .orderedSame
-            }
+        guard record.isSeal, !record.isStandaloneSealCopy else { return false }
+        let current = normalize(bundleIdentifier)
+        guard !current.isEmpty else { return false }
+        for value in [record.mappedBundleIdentifier, record.preferredBundleIdentifier, record.originalBundleIdentifier] {
+            if let value, !normalize(value).isEmpty { return normalize(value) == current }
         }
-
-        return bundleIdentifier.caseInsensitiveCompare(record.originalBundleIdentifier) == .orderedSame
+        return false
     }
 
     private static func normalize(_ value: String) -> String {

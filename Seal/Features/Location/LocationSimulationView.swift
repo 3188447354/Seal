@@ -96,22 +96,28 @@ struct LocationSimulationView: View {
     @State private var followsRestoredPosition = false
     @State private var showsRestoreSuccess = false
 
+    @Environment(\.dynamicTypeSize) private var textSize
+
     var body: some View {
         GeometryReader { geometry in
-            // Keep the map's geographic centre above the controls with a stable
-            // inset shared by the single-point and route modes.
+            let panes = SealLayoutMetrics.panes(size: geometry.size, division: geometry.sealDivision,
+                                                largeText: textSize.isAccessibilitySize, map: true)
             if isMapReady {
-                map.safeAreaPadding(.bottom, geometry.size.height / 2)
+                map.safeAreaPadding(.bottom, panes.secondary == nil ? panes.primary.height / 2 : 0)
+                    .frame(width: panes.primary.width, height: panes.primary.height)
+                    .clipped()
+                    .sealPane(panes.primary)
             } else {
-                Color.sealSurface
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .accessibilityHidden(true)
+                Color.sealSurface.accessibilityHidden(true)
+            }
+            if !searchFocused {
+                controlOverlay(split: panes.secondary != nil)
+                    .sealPane(panes.secondary ?? panes.primary)
             }
         }
             .safeAreaInset(edge: .top, spacing: 0) {
                 Color.clear.frame(height: 58).allowsHitTesting(false)
             }
-            .overlay { if !searchFocused { controlOverlay } }
             .overlay(alignment: .top) {
                 VStack(spacing: 0) {
                     searchBar
@@ -144,7 +150,7 @@ struct LocationSimulationView: View {
             }
             .onAppear {
                 if !isPageVisible {
-                    connectionHintDeadline = .now.advanced(by: .seconds(5))
+                    connectionHintDeadline = .now.advanced(by: SealConnectionHint.displayDuration)
                 }
                 isPageVisible = true
                 if simulation.activeRoute != nil { mode = .route }
@@ -236,7 +242,13 @@ struct LocationSimulationView: View {
                 }
             }
             .fileImporter(isPresented: $importsGPX, allowedContentTypes: [UTType(filenameExtension: "gpx") ?? .xml]) { result in
-                if case .success(let url) = result { importGPX(url) }
+                switch result {
+                case .success(let url): importGPX(url)
+                case .failure(let error):
+                    guard (error as NSError).code != NSUserCancelledError else { return }
+                    routeError = "无法导入 GPX：" + error.localizedDescription
+                    Task { await simulation.recordGPXImportFailure(error) }
+                }
             }
             .confirmationDialog("启用虚拟定位", isPresented: $showFirstUse, titleVisibility: .visible) {
                 Button("继续") {
@@ -434,7 +446,7 @@ struct LocationSimulationView: View {
         .accessibilityLabel(label)
     }
 
-    private var controlOverlay: some View {
+    private func controlOverlay(split: Bool) -> some View {
         GeometryReader { geometry in
             ViewThatFits(in: .vertical) {
                 controls.fixedSize(horizontal: false, vertical: true)
@@ -445,7 +457,7 @@ struct LocationSimulationView: View {
                 SealConnectionHint(
                     guidance: "开始前，请连接 Wi-Fi 并开启回环工具。",
                     warning: simulation.hasDeviceConnectionFailure
-                        ? (simulation.message ?? "无法连接设备。请保持 iPhone 解锁，并检查网络和回环工具。")
+                        ? (simulation.message ?? "请检查网络和回环连接后重试。")
                         : nil,
                     entryDeadline: connectionHintDeadline,
                     onDismissEntry: { connectionHintDeadline = nil }
@@ -454,9 +466,9 @@ struct LocationSimulationView: View {
                 .padding(.trailing, 14)
             }
             .sealReadableWidth()
-            .frame(maxHeight: geometry.size.height * 0.59, alignment: .bottom)
+            .frame(maxHeight: split ? .infinity : geometry.size.height * 0.59, alignment: .bottom)
             .padding(.horizontal, 14)
-            .padding(.bottom, 24)
+            .padding(.bottom, split ? 8 : 24)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
         }
     }
@@ -1025,6 +1037,7 @@ struct LocationSimulationView: View {
             } catch {
                 guard !Task.isCancelled else { return }
                 routeError = error.localizedDescription
+                await simulation.recordGPXImportFailure(error)
             }
             if !Task.isCancelled { isPlanning = false }
         }

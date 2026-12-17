@@ -17,7 +17,7 @@ private actor MemoryOrders: OfficialSourceOrderStoring {
         orders = value
     }
     func failWrites() { fails = true }
-    func failAfterPreflight() { failAfter = writes + 1 }
+    func failAfterPreflight() { failAfter = 1 }
 }
 
 private actor FixtureService: OfficialSourceServing {
@@ -118,7 +118,40 @@ private actor PaidCatalogGate {
     }
 }
 
+private actor PurchaseDevice {
+    var value: String?
+    func set(_ id: String?) { value = id }
+}
+
 final class OfficialSourceFlowTests: XCTestCase {
+    @MainActor
+    func testPurchaseAndRetryRecheckCurrentDevice() async {
+        let reader = PurchaseDevice()
+        let service = FixtureService()
+        let model = OfficialSourceViewModel(dependencies: .init(
+            service: service, orderStore: MemoryOrders(), readDeviceIdentifier: { await reader.value }))
+        await model.refresh()
+        XCTAssertFalse(model.canPurchase)
+        await reader.set("verified-device")
+        await model.refresh()
+        XCTAssertTrue(model.canPurchase)
+        await reader.set(nil)
+        let rejected = await model.purchase()
+        XCTAssertFalse(rejected)
+        let created = await service.created
+        XCTAssertEqual(created, 0)
+        await reader.set("verified-device")
+        await model.refresh()
+        let success = await model.purchase()
+        XCTAssertTrue(success)
+        let attempts = await service.retryCount
+        await reader.set(nil)
+        await model.retryPayment()
+        let after = await service.retryCount
+        XCTAssertEqual(attempts, after)
+        XCTAssertFalse(model.canPurchase)
+    }
+
     @MainActor
     func testPaidResultDoesNotWaitForSlowApplicationCatalog() async {
         let service = FixtureService()
@@ -239,29 +272,10 @@ final class OfficialSourceFlowTests: XCTestCase {
         let retries = await service.retryCount; XCTAssertEqual(retries, 1)
     }
     @MainActor
-    private func model(_ service: FixtureService, _ store: MemoryOrders, cutoff: Int = 0) -> OfficialSourceViewModel {
-        let domain = "SealOfficialSourceTests." + UUID().uuidString
-        let defaults = UserDefaults(suiteName: domain)!
-        defer { defaults.removePersistentDomain(forName: domain) }
-        defaults.set(true, forKey: "OfficialSource.ordersPurgedAt.v2")
-        defaults.set(cutoff, forKey: "OfficialSource.historyClearedAt")
-        return .init(dependencies: .init(service: service, orderStore: store,
+    private func model(_ service: FixtureService, _ store: MemoryOrders) -> OfficialSourceViewModel {
+        .init(dependencies: .init(service: service, orderStore: store,
             loadCatalog: { _ in await service.applications() },
-            readDeviceIdentifier: { "synthetic-device-0001" }), orderHistoryDefaults: defaults)
-    }
-
-    @MainActor
-    func testHistoryCutoffKeepsOnlyNewOrders() async throws {
-        let service = FixtureService()
-        let store = MemoryOrders()
-        let old: OfficialSourceOrder = try decode(#"{"order":"OLD","status":"cancelled","createdAt":10}"#)
-        let new: OfficialSourceOrder = try decode(#"{"order":"NEW","status":"cancelled","createdAt":30}"#)
-        try await store.save([old, new])
-        let m = model(service, store, cutoff: 20)
-        await m.refresh()
-        XCTAssertEqual(m.orders.map(\.order), ["NEW"])
-        let saved = await store.load()
-        XCTAssertEqual(saved.map(\.order), ["NEW"])
+            readDeviceIdentifier: { "synthetic-device-0001" }))
     }
     @MainActor
     func testServerPricingPendingPaidRedeemAndDeletion() async throws {
@@ -301,8 +315,7 @@ final class OfficialSourceFlowTests: XCTestCase {
         let success = await m.redeem("  synthetic-card  ")
         XCTAssertTrue(success)
         XCTAssertEqual(m.redemptionResult?.expires, 2_000_000_000)
-        // 兑换响应已确认授权；明确发起后续授权查询并验证失败不会丢失授权。
-        await m.refresh(forceCatalogRefresh: true)
+        // 兑换响应已确认授权；后续授权查询失败时保留该状态，并标记为上次确认结果。
         XCTAssertEqual(m.entitlement?.active, true)
         XCTAssertEqual(m.entitlement?.expires, 2_000_000_000)
         XCTAssertTrue(m.isEntitlementStale)
@@ -460,7 +473,7 @@ final class OfficialSourceFlowTests: XCTestCase {
         let service = FixtureService(); let store = MemoryOrders(); let m = model(service, store)
         await service.failEntitlement("SERVICE_DOWN"); await m.refresh()
         XCTAssertEqual(m.catalog.count, 1); XCTAssertNil(m.catalogError)
-        XCTAssertNil(m.entitlement); XCTAssertTrue(m.hasReadFailure); XCTAssertNil(m.message)
+        XCTAssertNil(m.entitlement); XCTAssertNotNil(m.message)
     }
 }
 

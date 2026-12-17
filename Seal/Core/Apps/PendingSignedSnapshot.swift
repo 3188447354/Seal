@@ -14,8 +14,14 @@ struct PendingSignedSnapshot: Codable, Equatable, Sendable {
     /// 内存限制设置随签名产物暂存；只有安装核验成功后才转为 AppRecord 的已应用状态。
     var appliedMemoryLimitMode: Int? = nil
     var installedPluginPaths: [String]? = nil
+    var customizationChanged: Bool? = nil
+    var otaSubmittedAt: Date? = nil
+    var usesPublicOTA: Bool? = nil
+    // Only present during a paired certificate overwrite. Legacy certificate attempts are OTA.
+    var pairedCertificateInstall: Bool? = nil
     var networkRoute: OperationNetworkRoute? = nil
     var identity: SigningIdentity? = nil
+    var renewalRoundID: UUID? = nil
     /// 普通安装的本次设备命令标识。仅当 native 安装超时/取消后仍在设备端执行时保留，
     /// 用于拒绝旧尝试迟到结果覆盖新尝试，并在结果到达后结算。
     var installAttemptID: UUID? = nil
@@ -69,8 +75,13 @@ extension PendingSignedSnapshot {
         case extensionSnapshots
         case appliedMemoryLimitMode
         case installedPluginPaths
+        case customizationChanged
+        case otaSubmittedAt
+        case usesPublicOTA
+        case pairedCertificateInstall
         case networkRoute
         case identity
+        case renewalRoundID
         case installAttemptID
         case wasInstalledBeforeAttempt
     }
@@ -87,8 +98,13 @@ extension PendingSignedSnapshot {
         extensionSnapshots = try container.decode([PendingExtensionSnapshot].self, forKey: .extensionSnapshots)
         appliedMemoryLimitMode = try container.decodeIfPresent(Int.self, forKey: .appliedMemoryLimitMode)
         installedPluginPaths = try container.decodeIfPresent([String].self, forKey: .installedPluginPaths)
+        customizationChanged = try container.decodeIfPresent(Bool.self, forKey: .customizationChanged)
+        otaSubmittedAt = try container.decodeIfPresent(Date.self, forKey: .otaSubmittedAt)
+        usesPublicOTA = try container.decodeIfPresent(Bool.self, forKey: .usesPublicOTA)
+        pairedCertificateInstall = try container.decodeIfPresent(Bool.self, forKey: .pairedCertificateInstall)
         networkRoute = try container.decodeIfPresent(OperationNetworkRoute.self, forKey: .networkRoute)
         identity = try container.decodeIfPresent(SigningIdentity.self, forKey: .identity)
+        renewalRoundID = try container.decodeIfPresent(UUID.self, forKey: .renewalRoundID)
         installAttemptID = try container.decodeIfPresent(UUID.self, forKey: .installAttemptID)
         wasInstalledBeforeAttempt = try container.decodeIfPresent(Bool.self, forKey: .wasInstalledBeforeAttempt) ?? false
     }

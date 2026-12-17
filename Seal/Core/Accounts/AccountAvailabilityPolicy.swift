@@ -10,7 +10,7 @@ enum AccountAvailabilityPolicy {
         hasLocalSecret: Bool
     ) -> AccountStatus {
         guard account.status == .needsVerification,
-              account.verificationFailureReason == nil,
+              account.verificationFailureReason == nil || account.verificationFailureReason == .localCredentialsMissing,
               hasLocalSecret else {
             return account.status
         }

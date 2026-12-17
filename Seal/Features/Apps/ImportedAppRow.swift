@@ -34,6 +34,13 @@ struct ImportedAppRow: View {
     var hasUnsignedReplacement = false
     var certificateExpiryFallback: Date? = nil
 
+    private var versionLabel: some View {
+        Text("v\(Self.displayVersion(for: app))")
+            .font(.caption.weight(.medium))
+            .foregroundStyle(Color.sealTextSecondary)
+            .lineLimit(app.belongsInInstalledList ? 1 : 2)
+    }
+
     private var installedValidity: AppValidityPresentation? {
         AppOperationPresentation(app: app, certificateExpiryFallback: certificateExpiryFallback).validity
     }
@@ -42,22 +49,36 @@ struct ImportedAppRow: View {
         SealAppListRow {
             icon
         } content: {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                SealAppListRowTitle(title: app.displayName)
-
-                Text("v\(Self.displayVersion(for: app))")
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(Color.sealTextSecondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.85)
+            if app.belongsInInstalledList {
+                VStack(alignment: .leading, spacing: 5) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        SealAppListRowTitle(title: app.displayName)
+                            .frame(minWidth: 44, alignment: .leading)
+                        versionLabel
+                            .truncationMode(.middle)
+                            .minimumScaleFactor(0.8)
+                            .layoutPriority(1)
+                    }
+                    identifierLine
+                }
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            SealAppListRowTitle(title: app.displayName)
+                            versionLabel
+                        }
+                        .fixedSize(horizontal: true, vertical: false)
+                        identifierLine
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(app.displayName)
+                            .font(.body.weight(.semibold))
+                            .lineLimit(2)
+                        versionLabel
+                    }
+                }
             }
-
-            bundleIdentifierText
-                .font(.system(.caption, design: .monospaced))
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-                .truncationMode(.middle)
-                .textSelection(.enabled)
 
             // 待安装源标签：按 PendingUpdateKind 企业级分类显示
             // - newVersion：红色"有新版本待安装"
@@ -114,6 +135,14 @@ struct ImportedAppRow: View {
         return app.originalBundleIdentifier
     }
 
+    private var identifierLine: some View {
+        bundleIdentifierText
+            .font(.system(.caption, design: .monospaced))
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .textSelection(.enabled)
+    }
+
     @ViewBuilder
     private var bundleIdentifierText: some View {
         let identifier = displayBundleIdentifier
@@ -149,7 +178,7 @@ struct ImportedAppRow: View {
             if let validity = installedValidity {
                 Text(installedCountdownText(validity))
                     .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(color(for: validity.tone))
+                    .foregroundStyle(validity.tone.color)
                     .singleLine()
                     .frame(minWidth: 70, alignment: .trailing)
             }
@@ -190,7 +219,7 @@ struct ImportedAppRow: View {
             return hasUnsignedReplacement ? "待签名" : "待导入 IPA"
         }
         if app.belongsInSignedList {
-            return "已签名·\(pendingInstallStatus)"
+            return pendingInstallStatus
         }
         return "\(app.size.formatted(.byteCount(style: .file)))，\(AppImportTimeFormatter.string(from: app.importedAt))"
     }
@@ -201,7 +230,7 @@ struct ImportedAppRow: View {
 
     private var pendingInstallStatus: String {
         switch app.signedArtifactStatus {
-        case .awaitingVerification: "待验证"
+        case .awaitingVerification: "等待安装"
         case .installFailed: "安装失败"
         case .deviceUnavailable: "设备不可用"
         default: "待安装"
@@ -216,19 +245,12 @@ struct ImportedAppRow: View {
         }
     }
 
-    private func color(for tone: AppValidityTone?) -> Color {
-        switch tone {
-        case .success: .sealSuccess
-        case .warning: .sealWarning
-        case .danger: .sealDanger
-        case .neutral, nil: .sealTextSecondary
-        }
-    }
-
     /// 待安装源的企业级分类：Seal 用运行版本比，其他 App 只看指纹（无已装版本可比）。
     /// 返回 nil 表示无待安装（不显示标签）。
     private static func pendingUpdateKind(_ app: AppRecord) -> ProfileOnlyRenewalPolicy.PendingUpdateKind? {
         if app.isSeal {
+            if app.belongsInInstalledList && !app.hasPendingSelfUpdateSource &&
+                app.pendingUpdateSourceFingerprint == nil { return nil }
             // 问题3修复：build 号一致不直接隐藏，继续走指纹判断。
             // 同 build 异包导入时，记录 build 已被写成新包的，靠指纹才能区分"已装"和"待装"。
             let runningVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
