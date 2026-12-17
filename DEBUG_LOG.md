@@ -1,3 +1,10 @@
+# 2026-12-18｜1.1.18 关闭客再打开 SEAL-BOX-515 + 双小房子（1.1.19）
+
+现象：MJ 真机客能进、能切、小房子能返回；关闭客再打开报 SEAL-BOX-515「容器目录无效或包含不安全的符号链接」，全部关闭重开才行；回到 Box 页小房子两个，小的好用、大的点击没反应。
+根因：① LCBootstrap 把容器 tmp 链接到客进程 TMPDIR（多任务为扩展容器），BoxBootstrap.checkedDirectory 只放行指向宿主 temporaryDirectory 的 tmp 链接，两者永不相等，跑过一次的客重开必 515；另一客 reuse 路径未走 initialize 故可重开。② 宿主 overlay 小房子（48pt，BoxGuestSceneViewController）与客内 BoxHomeButton（56pt）同时安装，客内按钮的返回通道被沙盒丢弃，点击无反应。
+修复：① tmp 链接自愈——宿主启动前删旧链接重建真实目录并写 box.log，客 bootstrap 启动时重链自身 TMPDIR；校验失败日志写目录名与形态。② BoxHomeButtonInit 在 liveprocess 模式不安装，经典模式保留（无宿主 overlay）。
+验证：本地静态自检+打包前硬检查清单，无编译器、守卫不本地执行，待 CI 与真机验单客关闭再打开、只剩一个小房子。
+
 # 2026-12-18｜1.1.17 真机仍 SEAL-SIGN-403 Payload/.（1.1.18）
 
 现象：MJ 真机日志 prepare guest failed stage=unpack error=无法签名：IPA 路径超出解压目录：Payload/。(SEAL-SIGN-403)，两客全灭，含 1.1.16+ 新日志行。

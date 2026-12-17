@@ -57,21 +57,28 @@ struct BoxLaunchEnvironment: Equatable, Sendable {
             // children -- must be a real directory: a guest-planted link
             // there would redirect host-side defaults/cookies/protection
             // into Seal's own data.
-            var symlinkOK = false
-            if allowsHostTemporaryLink, values.isSymbolicLink == true,
-               let destination = try? fm.destinationOfSymbolicLink(atPath: url.path) {
-                let target = URL(fileURLWithPath: destination, relativeTo: url.deletingLastPathComponent())
-                    .standardizedFileURL.resolvingSymlinksInPath()
-                let temporary = fm.temporaryDirectory.standardizedFileURL.resolvingSymlinksInPath()
-                symlinkOK = target.path == temporary.path
+            // The guest bootstrap links container tmp at the *guest*
+            // process TMPDIR (extension container in multitask mode),
+            // which never equals the host temporary directory, so a
+            // target-equality check rejects every guest that has run
+            // once (SEAL-BOX-515 on reopen). Heal instead: drop the
+            // stale link and recreate a real directory; the guest
+            // bootstrap re-links it to its own TMPDIR at launch.
+            if allowsHostTemporaryLink, values.isSymbolicLink == true {
+                try fm.removeItem(at: url)
+                try fm.createDirectory(at: url, withIntermediateDirectories: false)
+                BoxLog.write("container tmp link healed name=\(url.lastPathComponent)")
+                if create { try protector.protect(url) }
+                return
             }
             guard values.isDirectory == true,
-                  values.isSymbolicLink == false || symlinkOK else {
+                  values.isSymbolicLink == false else {
+                BoxLog.write("unsafe container directory name=\(url.lastPathComponent) isDirectory=\(values.isDirectory == true) isSymlink=\(values.isSymbolicLink == true)")
                 throw BoxBootstrapError.unsafeContainer
             }
             // Never apply file protection through the tmp link: that would
             // retag the host temporary directory itself.
-            if create, !symlinkOK { try protector.protect(url) }
+            if create { try protector.protect(url) }
         }
 
         // Validate each existing ancestor before creating any descendant.

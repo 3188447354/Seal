@@ -158,6 +158,12 @@ static const CGFloat BoxHomeButtonMargin = 16.0;
 __attribute__((constructor))
 static void BoxHomeButtonInit(void) {
     if (!BoxGuestAppId()) return;
+    // Multitask guests already get the host-drawn home button overlay
+    // (48pt, Seal process). Installing the in-guest 56pt button too
+    // shows two houses, and the guest-side one cannot reach the host
+    // through the sandbox-dropped channels. Classic mode keeps it:
+    // there is no host overlay when the guest runs in-process.
+    if (BoxIsLiveProcess()) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         BoxHomeButtonInstaller *installer = [BoxHomeButtonInstaller sharedInstaller];
         NSNotificationCenter *center = NSNotificationCenter.defaultCenter;

@@ -3313,7 +3313,7 @@
     "SEAL-BOX-515": {
       "auditStatus": "reference_only",
       "identifierKinds": {
-        "standard_error_code": 1
+        "standard_error_code": 2
       },
       "locations": [
         {
@@ -3324,10 +3324,20 @@
           "semanticFields": [],
           "semanticValues": {},
           "source": "case .unsafeContainer: \"SEAL-BOX-515\""
+        },
+        {
+          "identifierKind": "standard_error_code",
+          "line": 64,
+          "path": "Seal/Features/Box/Core/BoxBootstrap.swift",
+          "role": "comment_reference",
+          "semanticFields": [],
+          "semanticValues": {},
+          "source": "// once (SEAL-BOX-515 on reopen). Heal instead: drop the"
         }
       ],
-      "occurrenceCount": 1,
+      "occurrenceCount": 2,
       "roles": {
+        "comment_reference": 1,
         "executable_reference": 1
       }
     },
@@ -18772,11 +18782,11 @@
     "identifierKinds": {
       "diagnostic_tag": 80,
       "legacy_error_identifier": 10,
-      "standard_error_code": 1093
+      "standard_error_code": 1094
     },
-    "occurrences": 1183,
+    "occurrences": 1184,
     "roles": {
-      "comment_reference": 147,
+      "comment_reference": 148,
       "executable_reference": 249,
       "failure_emission_candidate": 279,
       "internal_event_or_log": 270,
