@@ -1655,7 +1655,7 @@ struct AppsRootView: View {
         case .none: stateLine = "未能确认\(name)当前的液态玻璃状态。"
         }
         let action = pending.currentlyEnabled == true ? "关闭" : "开启"
-        return "\(stateLine)\n\(action)前请完全退出\(name)（上滑关闭，不要只切到后台）。写入前会备份原设置，关闭液态玻璃即可还原。"
+        return "\(stateLine)\n\(action)前请完全退出\(name)（上滑关闭，不要只切到后台）。写入前会备份原设置，关闭即写回关闭状态，可反复开关。"
     }
 
     /// 长按菜单点选后先 inspect 报真实状态，再弹确认框；
@@ -1665,7 +1665,7 @@ struct AppsRootView: View {
         isGlassOperationInFlight = true
         Task { @MainActor in
             defer { isGlassOperationInFlight = false }
-            switch await SealGlassService.inspect(target: target) {
+            switch await SealGlassService.inspect(target: target, logStore: viewModel.glassLogStore) {
             case .success(let enabled):
                 if let enabled {
                     glassEnabledByBundleIdentifier[target.bundleIdentifier] = enabled
@@ -1687,7 +1687,7 @@ struct AppsRootView: View {
         isGlassOperationInFlight = true
         Task { @MainActor in
             defer { isGlassOperationInFlight = false }
-            switch await SealGlassService.setEnabled(enabling, target: pending.target) {
+            switch await SealGlassService.setEnabled(enabling, target: pending.target, logStore: viewModel.glassLogStore) {
             case .success:
                 glassEnabledByBundleIdentifier[pending.target.bundleIdentifier] = enabling
             case .failure(let failure):
@@ -1714,7 +1714,7 @@ struct AppsRootView: View {
         Task { @MainActor in
             defer { isGlassRefreshInFlight = false }
             for target in targets {
-                if case .success(let enabled) = await SealGlassService.inspect(target: target),
+                if case .success(let enabled) = await SealGlassService.inspect(target: target, logStore: viewModel.glassLogStore),
                    let enabled {
                     glassEnabledByBundleIdentifier[target.bundleIdentifier] = enabled
                 }
@@ -1722,9 +1722,22 @@ struct AppsRootView: View {
         }
     }
 
+    /// App Store 版行图标来源：同类已装记录（多开）的真实图标优先，
+    /// 没有再用内置品牌图标（子视图内兜底），不许空白。
+    private func glassRecordIconData(for target: SealGlassTarget) -> Data? {
+        for record in viewModel.installedApps {
+            guard SealGlassPolicy.kind(forRecord: record) == target.kind,
+                  let data = viewModel.iconData[record.id]
+            else { continue }
+            return data
+        }
+        return nil
+    }
+
     private func glassAppStoreRow(_ target: SealGlassTarget) -> some View {
-        SealAppListRow {
-            AppIconFallbackView(title: target.displayName)
+        let recordIconData = glassRecordIconData(for: target)
+        return SealAppListRow {
+            GlassAppStoreIconView(target: target, recordIconData: recordIconData)
         } content: {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 SealAppListRowTitle(title: target.displayName)
@@ -1839,6 +1852,18 @@ struct AppsRootView: View {
     }
 
 
+}
+
+/// App Store 版微信/QQ 行图标：已装记录图标优先，内置品牌图标兜底。
+private struct GlassAppStoreIconView: View {
+    let target: SealGlassTarget
+    let recordIconData: Data?
+
+    var body: some View {
+        AppIconThumbnail(primary: recordIconData, size: SealLayout.appListIconSize) {
+            SealGlassBrandIconView(kind: target.kind)
+        }
+    }
 }
 
 /// 待确认的液态玻璃开关动作：目标 + inspect 到的当前状态（nil 为未知）。
@@ -2091,5 +2116,3 @@ private struct PendingIPAActivityShare: Identifiable {
     let id = UUID()
     let urls: [URL]
 }
-
-// Box 1.1.11 inventory sync.

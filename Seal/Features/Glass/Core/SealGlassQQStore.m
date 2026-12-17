@@ -16,7 +16,10 @@
 //    键：qq_liquid_glass_enabled_key_switch（1 字节 0/1）
 //
 //  本工具以偏好键为主开关，同时把旧版 MMKV 键双写（存在对应存储文件时）；
-//  首次修改前按账号备份，关闭时还原原始状态（原本不存在则删除）。
+//  首次修改前按账号备份原始状态（只备不覆盖）；开启写开、关闭写显式关，
+//  不靠删除偏好键关——删键后账号发现只剩旧版 MMKV 一条路，9.3.95 无
+//  MMKV 存储时账号从此找不到、之后每次开关都失败。账号发现三源合并：
+//  偏好键、旧版 MMKV 存储、Seal 备份目录里的已知账号。
 //
 //  Seal 适配：Bundle ID 参数化（多开 mapped ID 的容器与偏好文件都按它找，
 //  不写死 com.tencent.mqq）；备份按 Bundle ID 分目录；grant 统一走 hotd0g
@@ -215,6 +218,49 @@ static NSMutableDictionary *QQLoadMutablePlist(NSData *_Nullable data, NSPropert
     return [obj isKindOfClass:NSDictionary.class] ? [obj mutableCopy] : [NSMutableDictionary dictionary];
 }
 
+/// 日志里账号只露首尾各两位（诊断会进主日志，不写完整 QQ 号）。
+static NSString *QQMaskedAccount(NSString *uin) {
+    if (uin.length <= 4) return @"****";
+    return [NSString stringWithFormat:@"%@***%@",
+            [uin substringToIndex:2], [uin substringFromIndex:uin.length - 2]];
+}
+
+static NSString *QQBackupDirForBundleID(NSString *bundleID) {
+    return [[SGBackupRoot() stringByAppendingPathComponent:@"QQ"]
+            stringByAppendingPathComponent:bundleID];
+}
+
+/// Seal 备份目录里已知的账号。偏好键被删 / 旧版 MMKV 不存在时，
+/// 这是账号还能被发现的唯一依据，缺了它开关只能成功一次。
+static NSArray<NSString *> *QQBackupAccounts(NSString *bundleID) {
+    NSString *dir = QQBackupDirForBundleID(bundleID);
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    for (NSString *name in [[NSFileManager defaultManager]
+                            contentsOfDirectoryAtPath:dir error:nil] ?: @[]) {
+        if (QQValidAccountName(name) && ![out containsObject:name]) [out addObject:name];
+    }
+    return out;
+}
+
+/// 账号发现三源合并，sources 记录每个账号来自哪几源（诊断用）。
+static NSArray<NSString *> *QQDiscoverAccounts(NSDictionary *prefs,
+                                              NSDictionary<NSString *, NSURL *> *storageMap,
+                                              NSString *bundleID,
+                                              NSMutableDictionary<NSString *, NSMutableArray<NSString *> *> *sources) {
+    NSMutableArray<NSString *> *accounts = [NSMutableArray array];
+    void (^add)(NSString *, NSString *) = ^(NSString *uin, NSString *source) {
+        if (![accounts containsObject:uin]) [accounts addObject:uin];
+        NSMutableArray<NSString *> *list = sources[uin];
+        if (!list) { list = [NSMutableArray array]; sources[uin] = list; }
+        if (![list containsObject:source]) [list addObject:source];
+    };
+    for (NSString *uin in QQPrefAccounts(prefs)) add(uin, @"preference");
+    for (NSString *uin in storageMap) add(uin, @"mmkv");
+    for (NSString *uin in QQBackupAccounts(bundleID)) add(uin, @"backup");
+    [accounts sortUsingSelector:@selector(compare:)];
+    return accounts;
+}
+
 /// 定位容器 + 申请扩展。成功返回容器路径并置 *outToken（调用方负责释放）；
 /// 失败返回 nil 并置 *outResult 为可直接返回的失败结果。
 static NSString *_Nullable QQOpenContainer(NSString *bundleID, int64_t *outToken,
@@ -239,6 +285,27 @@ static NSString *_Nullable QQOpenContainer(NSString *bundleID, int64_t *outToken
     NSString *method = nil;
     int64_t token = WCGrantAccess(container, &method);
     if (token < 0) {
+        // 容器 UUID 变化（重装/重签）后缓存指向旧容器，grant 必然打不开；
+        // 清缓存重定位一次，路径变了再 grant，不要让旧路径永久挡路
+        // （微信每次枚举容器不走这份缓存，所以微信能反复、QQ 不能）。
+        NSString *firstMethod = method;
+        SGInvalidateContainerCache(bundleID);
+        NSString *retryDiag = nil;
+        NSString *relocated = SGContainerPathForBundleID(bundleID, &retryDiag);
+        if (relocated.length && ![relocated isEqualToString:container]) {
+            method = nil;
+            token = WCGrantAccess(relocated, &method);
+            if (token >= 0) {
+                *outToken = token;
+                return relocated;
+            }
+            method = [NSString stringWithFormat:@"%@ (relocated container also failed: %@)",
+                      firstMethod ?: @"grant failed", method ?: @"?"];
+        } else {
+            method = [NSString stringWithFormat:@"%@ (relocation found %@)",
+                      firstMethod ?: @"grant failed",
+                      relocated.length ? @"the same container" : @"no container"];
+        }
         if (outResult) *outResult = SGMakeResult(NO, @"无法访问 QQ 数据目录",
                                                  method ?: @"hotd0g-unavailable: grant failed", nil);
         return nil;
@@ -256,19 +323,26 @@ static NSString *_Nullable QQOpenContainer(NSString *bundleID, int64_t *outToken
     if (!container) return failure;
 
     NSMutableString *log = [NSMutableString string];
-    [log appendFormat:@"QQ container (%@): %@\n", bundleID, container];
+    [log appendFormat:@"QQ inspect (%@) container: %@\n", bundleID, container];
     NSString *prefsPath = QQPrefsPath(container, bundleID);
+    [log appendFormat:@"preferences file: %@\n", SGFileStateDescription(prefsPath)];
     NSData *pd = SGReadData(prefsPath);
+    if (!pd) [log appendFormat:@"preferences read: %@\n", SGLastFileError() ?: @"?"];
     NSDictionary *prefs = pd.length
         ? [NSPropertyListSerialization propertyListWithData:pd options:NSPropertyListImmutable format:NULL error:nil]
         : nil;
-    if (![prefs isKindOfClass:NSDictionary.class]) prefs = @{};
+    if (![prefs isKindOfClass:NSDictionary.class]) {
+        if (pd.length) [log appendString:@"preferences parse failed, treating as empty\n"];
+        prefs = @{};
+    }
+    [log appendFormat:@"preferences keys: %lu\n", (unsigned long)prefs.count];
 
-    NSMutableArray<NSString *> *accounts = [NSMutableArray array];
-    for (NSString *u in QQPrefAccounts(prefs)) if (![accounts containsObject:u]) [accounts addObject:u];
     NSDictionary<NSString *, NSURL *> *storageMap = QQStorageMap(container);
-    for (NSString *u in storageMap) if (![accounts containsObject:u]) [accounts addObject:u];
-    [accounts sortUsingSelector:@selector(compare:)];
+    NSMutableDictionary<NSString *, NSMutableArray<NSString *> *> *sources =
+        [NSMutableDictionary dictionary];
+    NSArray<NSString *> *accounts = QQDiscoverAccounts(prefs, storageMap, bundleID, sources);
+    [log appendFormat:@"accounts discovered: %lu (preference/mmkv/backup sources merged)\n",
+     (unsigned long)accounts.count];
 
     NSInteger major = NSProcessInfo.processInfo.operatingSystemVersion.majorVersion;
     [log appendFormat:@"system: %@ (QQ 9.3.95 needs iOS 27+, %@)\n",
@@ -307,7 +381,8 @@ static NSString *_Nullable QQOpenContainer(NSString *bundleID, int64_t *outToken
         // 9.3.95 以偏好键为准；偏好键未设置时回退看旧版 MMKV（兼容旧版 QQ）
         BOOL effective = prefPresent ? prefOn : mmkvOn;
         if (effective) anyOn = YES;
-        [log appendFormat:@"account %@: preference=%@%@, legacy MMKV=%@%@\n", uin,
+        [log appendFormat:@"account %@ (via %@): preference=%@%@, legacy MMKV=%@%@\n",
+         QQMaskedAccount(uin), [sources[uin] componentsJoinedByString:@"+"],
          prefOn ? @"on" : @"off", prefPresent ? @"" : @" (unset)",
          mmkvOn ? @"on" : @"off",
          mmkvNote ? [NSString stringWithFormat:@" (%@)", mmkvNote] : @""];
@@ -330,17 +405,24 @@ static NSString *_Nullable QQOpenContainer(NSString *bundleID, int64_t *outToken
     if (!container) return failure;
 
     NSMutableString *log = [NSMutableString string];
-    [log appendFormat:@"QQ container (%@): %@\n", bundleID, container];
+    [log appendFormat:@"QQ setEnabled=%@ (%@) container: %@\n",
+     enabled ? @"on" : @"off", bundleID, container];
     NSString *prefsPath = QQPrefsPath(container, bundleID);
+    [log appendFormat:@"preferences file: %@\n", SGFileStateDescription(prefsPath)];
     NSData *pd = SGReadData(prefsPath);
+    if (!pd) [log appendFormat:@"preferences read: %@\n", SGLastFileError() ?: @"?"];
     NSPropertyListFormat fmt = NSPropertyListBinaryFormat_v1_0;
     NSMutableDictionary *newPrefs = QQLoadMutablePlist(pd, &fmt);
+    if (pd.length && !newPrefs.count)
+        [log appendString:@"preferences parse produced no keys (file kept as-is on rollback)\n"];
+    [log appendFormat:@"preferences keys: %lu, format: %ld\n",
+     (unsigned long)newPrefs.count, (long)fmt];
     NSDictionary<NSString *, NSURL *> *storageMap = QQStorageMap(container);
-
-    NSMutableArray<NSString *> *accounts = [NSMutableArray array];
-    for (NSString *u in QQPrefAccounts(newPrefs)) if (![accounts containsObject:u]) [accounts addObject:u];
-    for (NSString *u in storageMap) if (![accounts containsObject:u]) [accounts addObject:u];
-    [accounts sortUsingSelector:@selector(compare:)];
+    NSMutableDictionary<NSString *, NSMutableArray<NSString *> *> *sources =
+        [NSMutableDictionary dictionary];
+    NSArray<NSString *> *accounts = QQDiscoverAccounts(newPrefs, storageMap, bundleID, sources);
+    [log appendFormat:@"accounts discovered: %lu (preference/mmkv/backup sources merged)\n",
+     (unsigned long)accounts.count];
 
     if (!accounts.count) {
         WCReleaseAccess(token);
@@ -354,27 +436,34 @@ static NSString *_Nullable QQOpenContainer(NSString *bundleID, int64_t *outToken
         [log appendFormat:@"note: QQ 9.3.95 needs iOS 27+ for liquid glass (now %@), writing anyway\n",
          pi.operatingSystemVersionString];
 
-    // 备份按 Bundle ID 分目录，多开 QQ 互不覆盖。
-    NSString *backup = [[SGBackupRoot() stringByAppendingPathComponent:@"QQ"]
-                        stringByAppendingPathComponent:bundleID];
+    // 备份按 Bundle ID 分目录，多开 QQ 互不覆盖；只备一次、永不覆盖，
+    // 容器变化时旧备份仍是原始状态依据（也是账号发现来源）。
+    NSString *backup = QQBackupDirForBundleID(bundleID);
     NSMutableArray<NSString *> *prefAffected = [NSMutableArray array];
     NSMutableArray<NSDictionary *> *mmkvRollbacks = [NSMutableArray array];
-    NSUInteger prefChanged = 0, mmkvChanged = 0, failed = 0;
+    NSUInteger prefChanged = 0, mmkvChanged = 0, failed = 0, mmkvWarnings = 0;
 
     for (NSString *uin in accounts) {
+        NSString *masked = QQMaskedAccount(uin);
         NSString *pk = [kQQKeyPrefix stringByAppendingString:uin];
         id oldPref = newPrefs[pk];
         NSURL *storage = storageMap[uin];
+        [log appendFormat:@"account %@ (via %@): preference %@ -> %@\n", masked,
+         [sources[uin] componentsJoinedByString:@"+"],
+         oldPref ? ([oldPref boolValue] ? @"on" : @"off") : @"unset",
+         enabled ? @"on" : @"off"];
 
         NSData *d = nil, *m = nil;
         NSMutableDictionary *entries = nil;
         NSString *decodeErr = nil;
         if (storage) {
+            [log appendFormat:@"account %@: legacy MMKV file %@\n", masked,
+             SGFileStateDescription(storage.path)];
             d = SGReadData(storage.path);
             m = SGReadData([storage.path stringByAppendingString:@".crc"]);
             if (!d.length || !m.length || !QQKVDecode(d, m, &entries, &decodeErr)) {
                 entries = nil;
-                if (!decodeErr) decodeErr = @"文件缺失";
+                if (!decodeErr) decodeErr = SGLastFileError() ?: @"文件缺失";
             }
         }
         NSData *oldMMKV = entries[kQQKeySwitch];
@@ -382,54 +471,46 @@ static NSString *_Nullable QQOpenContainer(NSString *bundleID, int64_t *outToken
 
         NSString *bdir = [backup stringByAppendingPathComponent:uin];
         NSString *origPath = [bdir stringByAppendingPathComponent:@"OriginalSettings.plist"];
-        NSData *od = SGReadData(origPath);
-        NSDictionary *orig = od.length
-            ? [NSPropertyListSerialization propertyListWithData:od options:0 format:NULL error:nil]
-            : nil;
-        if (![orig isKindOfClass:NSDictionary.class]) orig = nil;
-        if (orig && orig[@"container"] && ![orig[@"container"] isEqual:container]) {
-            [log appendFormat:@"account %@: backup belongs to another install, ignoring it\n", uin];
-            orig = nil;
-        }
-
-        // 目标状态：开启写开；关闭还原备份的原始状态（无备份按默认关处理）。
-        id targetPref = nil;
-        BOOL removePref = NO;
-        NSData *targetMMKV = nil;
-        BOOL removeMMKV = NO;
-        if (enabled) {
-            targetPref = @YES;
-            if (oldMMKV) targetMMKV = [NSData dataWithBytes:"\x01" length:1];
-        } else if (orig) {
-            if ([orig[@"prefPresent"] boolValue] && orig[@"prefValue"]) targetPref = orig[@"prefValue"];
-            else removePref = YES;
-            if ([orig[@"mmkvPresent"] boolValue] &&
-                [orig[@"mmkvValue"] isKindOfClass:NSData.class] &&
-                [orig[@"mmkvValue"] length] == 1) {
-                targetMMKV = orig[@"mmkvValue"];
-            } else {
-                removeMMKV = (oldMMKV != nil);
+        BOOL backupExists = SGFileExists(origPath);
+        if (backupExists) {
+            NSData *od = SGReadData(origPath);
+            NSDictionary *orig = od.length
+                ? [NSPropertyListSerialization propertyListWithData:od options:0 format:NULL error:nil]
+                : nil;
+            if ([orig isKindOfClass:NSDictionary.class] && orig[@"container"] &&
+                ![orig[@"container"] isEqual:container]) {
+                [log appendFormat:@"account %@: backup is from another install, keeping it untouched\n",
+                 masked];
             }
-        } else {
-            removePref = YES;
-            if (oldMMKV) targetMMKV = [NSData dataWithBytes:"\x00" length:1];
-        }
-        BOOL prefNeedsChange = removePref ? (oldPref != nil)
-                                          : !(oldPref && [oldPref isEqual:targetPref]);
-        BOOL mmkvNeedsChange = NO;
-        if (storage && entries) {
-            if (removeMMKV) mmkvNeedsChange = (oldMMKV != nil);
-            else if (targetMMKV) mmkvNeedsChange = !(oldMMKV && [oldMMKV isEqualToData:targetMMKV]);
         }
 
-        // 首次修改前建立备份（MMKV 原始文件 + 偏好原值）；备份失败中止该账号。
-        if (!orig && (prefNeedsChange || mmkvNeedsChange)) {
+        // 目标状态定死：开启写开、关闭写显式关。关闭不删偏好键——删键后
+        // 账号发现只剩旧版 MMKV，9.3.95 无 MMKV 时之后每次都找不到账号；
+        // 也不按备份还原「原本开着」的状态，开关必须能反复拨动。
+        NSNumber *targetPref = enabled ? @YES : @NO;
+        uint8_t mmkvByte = enabled ? 1 : 0;
+        NSData *targetMMKV = [NSData dataWithBytes:&mmkvByte length:1];
+        BOOL prefNeedsChange = !(oldPref && [oldPref isEqual:targetPref]);
+        // 旧版 MMKV 只要存储可解码就双写目标值（键不存在也创建），
+        // 不再只在旧键已存在时才写，避免旧版 QQ 读不到开关。
+        BOOL mmkvNeedsChange = (storage && entries) &&
+            !(oldMMKV && [oldMMKV isEqualToData:targetMMKV]);
+
+        // 首次修改前建立备份（原始偏好值 + MMKV 原始文件）；快照 plist
+        // 写失败中止该账号，MMKV 原文件备份失败只警告（旧版兼容项）。
+        if (!backupExists && (prefNeedsChange || mmkvNeedsChange)) {
+            NSError *dirError = nil;
             [[NSFileManager defaultManager] createDirectoryAtPath:bdir
-                                      withIntermediateDirectories:YES attributes:nil error:nil];
-            BOOL backupOK = YES;
+                                      withIntermediateDirectories:YES
+                                                       attributes:nil error:&dirError];
             if (d.length && m.length) {
-                backupOK = SGWriteData([bdir stringByAppendingPathComponent:@"UnitedConfig.storage.orig"], d) &&
-                           SGWriteData([bdir stringByAppendingPathComponent:@"UnitedConfig.storage.orig.crc"], m);
+                BOOL filesOK = SGWriteData([bdir stringByAppendingPathComponent:@"UnitedConfig.storage.orig"], d) &&
+                               SGWriteData([bdir stringByAppendingPathComponent:@"UnitedConfig.storage.orig.crc"], m);
+                if (!filesOK) {
+                    [log appendFormat:@"account %@: legacy MMKV backup failed (%@), continuing\n",
+                     masked, SGLastFileError() ?: @"?"];
+                    mmkvWarnings++;
+                }
             }
             NSMutableDictionary *snapshot = [NSMutableDictionary dictionary];
             snapshot[@"account"] = uin;
@@ -442,49 +523,53 @@ static NSString *_Nullable QQOpenContainer(NSString *bundleID, int64_t *outToken
             NSData *odb = [NSPropertyListSerialization dataWithPropertyList:snapshot
                                                                      format:NSPropertyListBinaryFormat_v1_0
                                                                     options:0 error:nil];
-            backupOK = backupOK && odb.length && SGWriteData(origPath, odb);
-            if (!backupOK) {
-                [log appendFormat:@"account %@: backup failed, account left unchanged\n", uin];
+            if (!odb.length || !SGWriteData(origPath, odb)) {
+                [log appendFormat:@"account %@: backup snapshot failed (%@%@), account left unchanged\n",
+                 masked, SGLastFileError() ?: @"?",
+                 dirError ? [NSString stringWithFormat:@"; mkdir: %@", dirError.localizedDescription] : @""];
                 failed++;
                 continue;
             }
-            [log appendFormat:@"account %@: original settings backed up\n", uin];
+            [log appendFormat:@"account %@: original settings backed up\n", masked];
         }
 
         // 1) 9.3.95 主开关：偏好键（先改内存字典，全部账号处理完统一落盘）
         if (prefNeedsChange) {
-            if (removePref) {
-                [newPrefs removeObjectForKey:pk];
-                [log appendFormat:@"account %@: preference %@ removed\n", uin, pk];
-            } else {
-                newPrefs[pk] = targetPref;
-                [log appendFormat:@"account %@: preference %@ -> %@\n", uin, pk,
-                 [targetPref boolValue] ? @"on" : @"off"];
-            }
+            newPrefs[pk] = targetPref;
+            [log appendFormat:@"account %@: preference %@ -> %@\n", masked, pk,
+             enabled ? @"on" : @"off"];
             [prefAffected addObject:uin];
             prefChanged++;
         } else {
-            [log appendFormat:@"account %@: preference already at target\n", uin];
+            [log appendFormat:@"account %@: preference already at target\n", masked];
         }
 
-        // 2) 旧版 MMKV 兼容键双写（解码不了只跳过并注明，不算失败）
+        // 2) 旧版 MMKV 兼容键双写。主开关是偏好键，MMKV 任何失败只警告
+        // 并回滚 MMKV 本身，不把整次操作判失败——否则偏好已写成功却报
+        // 失败，用户反复重试永远「失败」。
         if (!storage) {
-            [log appendFormat:@"account %@: no legacy MMKV storage, skipping dual-write\n", uin];
+            [log appendFormat:@"account %@: no legacy MMKV storage, skipping dual-write\n", masked];
         } else if (!entries) {
             [log appendFormat:@"account %@: legacy MMKV unreadable (%@), skipping dual-write\n",
-             uin, decodeErr ?: @"unknown"];
+             masked, decodeErr ?: @"unknown"];
+            mmkvWarnings++;
         } else if (!mmkvNeedsChange) {
-            [log appendFormat:@"account %@: legacy MMKV already at target\n", uin];
+            [log appendFormat:@"account %@: legacy MMKV already at target\n", masked];
         } else {
             NSData *nd = nil, *nm = nil;
             NSString *e2 = nil;
             BOOL did = NO;
-            if (!QQKVSetEntry(d, m, kQQKeySwitch, removeMMKV ? nil : targetMMKV, &nd, &nm, &did, &e2)) {
-                [log appendFormat:@"account %@: legacy MMKV encode failed (%@)\n", uin, e2 ?: @"?"];
-                failed++;
+            if (!QQKVSetEntry(d, m, kQQKeySwitch, targetMMKV, &nd, &nm, &did, &e2)) {
+                [log appendFormat:@"account %@: legacy MMKV encode failed (%@), preference still applies\n",
+                 masked, e2 ?: @"?"];
+                mmkvWarnings++;
             } else if (did) {
-                BOOL wok = SGWritePreserve(storage.path, nd) &&
-                           SGWritePreserve([storage.path stringByAppendingString:@".crc"], nm);
+                BOOL wok = SGWritePreserve(storage.path, nd);
+                NSString *writeError = wok ? nil : SGLastFileError();
+                if (wok) {
+                    wok = SGWritePreserve([storage.path stringByAppendingString:@".crc"], nm);
+                    if (!wok) writeError = SGLastFileError();
+                }
                 NSMutableDictionary *chk = nil;
                 NSString *e3 = nil;
                 if (wok) {
@@ -492,16 +577,16 @@ static NSString *_Nullable QQOpenContainer(NSString *bundleID, int64_t *outToken
                     NSData *rm = SGReadData([storage.path stringByAppendingString:@".crc"]);
                     NSData *got = nil;
                     if (rd.length && rm.length && QQKVDecode(rd, rm, &chk, &e3)) got = chk[kQQKeySwitch];
-                    wok = removeMMKV ? (got == nil) : [targetMMKV isEqualToData:got];
+                    wok = [targetMMKV isEqualToData:got];
                 }
                 if (!wok) {
-                    [log appendFormat:@"account %@: legacy MMKV write verification failed (%@), rolled back\n",
-                     uin, e3 ?: @"read-back mismatch"];
+                    [log appendFormat:@"account %@: legacy MMKV write failed (%@), rolled back; preference still applies\n",
+                     masked, writeError ?: e3 ?: @"read-back mismatch"];
                     SGWritePreserve(storage.path, d);
                     SGWritePreserve([storage.path stringByAppendingString:@".crc"], m);
-                    failed++;
+                    mmkvWarnings++;
                 } else {
-                    [log appendFormat:@"account %@: legacy MMKV switch synced\n", uin];
+                    [log appendFormat:@"account %@: legacy MMKV switch synced and verified\n", masked];
                     [mmkvRollbacks addObject:@{@"path": storage.path, @"data": d, @"meta": m}];
                     mmkvChanged++;
                 }
@@ -515,7 +600,9 @@ static NSString *_Nullable QQOpenContainer(NSString *bundleID, int64_t *outToken
         NSData *np = [NSPropertyListSerialization dataWithPropertyList:newPrefs format:fmt options:0 error:nil];
         if (!np.length || !SGWritePreserve(prefsPath, np)) {
             prefsOK = NO;
-            [log appendString:@"QQ preference write failed\n"];
+            [log appendFormat:@"QQ preference write failed: %@ (file %@)\n",
+             np.length ? (SGLastFileError() ?: @"?") : @"serialization failed",
+             SGFileStateDescription(prefsPath)];
         } else {
             NSDictionary *chk = [NSPropertyListSerialization
                                  propertyListWithData:SGReadData(prefsPath) options:0 format:NULL error:nil];
@@ -524,31 +611,45 @@ static NSString *_Nullable QQOpenContainer(NSString *bundleID, int64_t *outToken
                 NSString *pk = [kQQKeyPrefix stringByAppendingString:u];
                 id want = newPrefs[pk];
                 id got = [chk isKindOfClass:NSDictionary.class] ? chk[pk] : nil;
-                BOOL ok = want ? (got && [got isEqual:want]) : (got == nil);
-                if (!ok) [bad addObject:u];
+                if (!(got && [got isEqual:want])) [bad addObject:QQMaskedAccount(u)];
             }
             if (bad.count) {
                 prefsOK = NO;
-                [log appendFormat:@"QQ preference read-back failed: %@\n",
-                 [bad componentsJoinedByString:@", "]];
+                [log appendFormat:@"QQ preference read-back failed: %@ (file %@)\n",
+                 [bad componentsJoinedByString:@", "], SGFileStateDescription(prefsPath)];
             } else {
-                [log appendFormat:@"QQ preferences updated and verified (%lu accounts)\n",
-                 (unsigned long)prefChanged];
+                [log appendFormat:@"QQ preferences updated and verified (%lu accounts, file %@)\n",
+                 (unsigned long)prefChanged, SGFileStateDescription(prefsPath)];
             }
         }
         if (!prefsOK) {
-            if (pd.length) SGWritePreserve(prefsPath, pd);
-            else [[NSFileManager defaultManager] removeItemAtPath:prefsPath error:nil];
+            BOOL restored = pd.length ? SGWritePreserve(prefsPath, pd) : NO;
+            if (!pd.length) {
+                NSError *removeError = nil;
+                restored = [[NSFileManager defaultManager] removeItemAtPath:prefsPath
+                                                                       error:&removeError];
+                if (!restored)
+                    [log appendFormat:@"preference rollback remove failed: %@\n",
+                     removeError.localizedDescription];
+            } else if (!restored) {
+                [log appendFormat:@"preference rollback write failed: %@\n",
+                 SGLastFileError() ?: @"?"];
+            }
             for (NSDictionary *rollback in mmkvRollbacks) {
                 SGWritePreserve(rollback[@"path"], rollback[@"data"]);
                 SGWritePreserve([rollback[@"path"] stringByAppendingString:@".crc"], rollback[@"meta"]);
             }
             [log appendString:@"rolled back preferences and legacy MMKV\n"];
         }
+    } else {
+        [log appendString:@"QQ preferences already at target, no write needed\n"];
     }
     WCReleaseAccess(token);
 
     NSUInteger totalChanged = prefChanged + mmkvChanged;
+    [log appendFormat:@"result: preference changed=%lu, mmkv changed=%lu, mmkv warnings=%lu, failed=%lu\n",
+     (unsigned long)prefChanged, (unsigned long)mmkvChanged,
+     (unsigned long)mmkvWarnings, (unsigned long)failed];
     if (!prefsOK || failed) {
         return SGMakeResult(NO,
                             prefsOK ? @"QQ 液态玻璃部分写入失败，请查看诊断"
@@ -562,7 +663,7 @@ static NSString *_Nullable QQOpenContainer(NSString *bundleID, int64_t *outToken
         msg = enabled ? @"QQ 液态玻璃已是开启状态，请重新启动 QQ" : @"QQ 液态玻璃已是关闭状态";
     } else {
         msg = enabled ? @"已开启，请重新启动 QQ（QQ 9.3.95 需 iOS 27 及以上）"
-                      : @"已关闭并还原原始设置，请重新启动 QQ";
+                      : @"已关闭，请重新启动 QQ";
     }
     return SGMakeResult(YES, msg,
                         [NSString stringWithFormat:@"ok\n%@", log], @(enabled));

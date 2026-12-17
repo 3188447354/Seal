@@ -19,14 +19,79 @@
 #import "BoxTweakFoundationPrivate.h"
 #import <UIKit/UIKit.h>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stdlib.h>
+#include <sys/file.h>
 #include <unistd.h>
 
 static NSString *BoxEnvString(const char *name) {
     const char *value = getenv(name);
     if (!value || !value[0]) return nil;
     return [NSString stringWithUTF8String:value];
+}
+
+// box.log writer (same flock-append shape as the host/extension
+// writers). The root arrives via BOX_ROOT_PATH, pinned by the bootstrap
+// before guest hooks exist (classic) or preset by the host
+// (LiveProcess); without it, fall back to the legacy root under the
+// captured host home. Return-to-host steps must land in the host log:
+// on device the classic return produced no log lines at all, so which
+// return path ran (host symbol vs fallback) was unknowable.
+static void BoxTweakLog(NSString *line) {
+    NSString *root = BoxEnvString("BOX_ROOT_PATH");
+    if (!root.length) {
+        NSString *hostHome = BoxEnvString("BOX_HOST_HOME");
+        if (!hostHome.length) return;
+        root = [hostHome stringByAppendingPathComponent:
+            @"Library/Application Support/Seal/BoxV2"];
+    }
+    [NSFileManager.defaultManager createDirectoryAtPath:root
+        withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *path = [root stringByAppendingPathComponent:@"box.log"];
+    NSString *entry = [NSString stringWithFormat:@"%@ pid=%d %@\n",
+                       NSDate.date, getpid(), line ?: @""];
+    // Redact like the other writers: absolute paths collapse to their
+    // last component, single line truncated.
+    NSRegularExpression *pathRegex = [NSRegularExpression
+        regularExpressionWithPattern:@"(?:/[A-Za-z0-9._~%+-]+){3,}"
+                             options:0 error:nil];
+    if (pathRegex) {
+        NSMutableString *result = [NSMutableString string];
+        NSUInteger cursor = 0;
+        for (NSTextCheckingResult *match in
+             [pathRegex matchesInString:entry options:0
+                                  range:NSMakeRange(0, entry.length)]) {
+            [result appendString:[entry substringWithRange:
+                NSMakeRange(cursor, match.range.location - cursor)]];
+            NSString *last = [[entry substringWithRange:match.range]
+                componentsSeparatedByString:@"/"].lastObject ?: @"";
+            [result appendFormat:@"…/%@", last];
+            cursor = NSMaxRange(match.range);
+        }
+        [result appendString:[entry substringFromIndex:cursor]];
+        entry = result;
+    }
+    if (entry.length > 2000) {
+        entry = [[entry substringToIndex:2000]
+            stringByAppendingString:@"…<truncated>\n"];
+    }
+    int fd = open(path.fileSystemRepresentation,
+                  O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd < 0) return;
+    flock(fd, LOCK_EX);
+    NSData *data = [entry dataUsingEncoding:NSUTF8StringEncoding];
+    const uint8_t *bytes = data.bytes;
+    NSUInteger remaining = data.length;
+    while (remaining > 0) {
+        ssize_t written = write(fd, bytes, remaining);
+        if (written <= 0) break;
+        bytes += written;
+        remaining -= (NSUInteger)written;
+    }
+    fsync(fd);
+    flock(fd, LOCK_UN);
+    close(fd);
 }
 
 // The Box Runtime (in the host app) also surfaces guest state through an
@@ -211,6 +276,8 @@ static void BoxPresentRelaunchFailure(NSError *error) {
     // retry. Killing the guest on a failed relaunch drops the user on
     // the home screen with no way back into either app state.
     NSLog(@"[Box] return-to-host relaunch failed: %@", error);
+    BoxTweakLog([NSString stringWithFormat:
+        @"return relaunch failed error=%@", error]);
     dispatch_async(dispatch_get_main_queue(), ^{
         UIWindowScene *scene = BoxForegroundWindowScene();
         UIWindow *window = nil;
@@ -272,6 +339,7 @@ void BoxRelaunchHostWithURL(NSURL *url) {
                 settled = YES;
                 if (success) {
                     // Host is coming up; only now may the guest exit.
+                    BoxTweakLog(@"return relaunch success, exiting guest");
                     exit(0);
                 }
                 BoxRelaunchInFlight = NO;
@@ -285,6 +353,7 @@ void BoxRelaunchHostWithURL(NSURL *url) {
                        dispatch_get_main_queue(), ^{
             if (settled) return;
             NSLog(@"[Box] return-to-host relaunch completion timed out; staying in guest");
+            BoxTweakLog(@"return relaunch completion timed out; staying in guest");
             BoxRelaunchInFlight = NO;
             BoxPresentRelaunchFailure(nil);
         });
@@ -301,6 +370,7 @@ void BoxRelaunchHostWithURL(NSURL *url) {
                            completionHandler:^(BOOL success) {
         dispatch_async(dispatch_get_main_queue(), ^{
             if (success) {
+                BoxTweakLog(@"return openURL success, exiting guest");
                 exit(0);
             }
             BoxRelaunchInFlight = NO;
@@ -338,25 +408,43 @@ void BoxReturnToHostUI(void) {
         NSString *name = containerID && containerID[0]
             ? [NSString stringWithFormat:@"com.mjorb.seal.box.returnToHost.%s", containerID]
             : @"com.mjorb.seal.box.returnToHost";
+        BoxTweakLog([NSString stringWithFormat:
+            @"home tapped liveprocess=1 container=%s posting return notification",
+            containerID ?: "(missing)"]);
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),
             (__bridge CFStringRef)name.lowercaseString, NULL, NULL, true);
+        BoxTweakLog(@"liveprocess return notification posted");
         return;
     }
     typedef void (*BoxReturnToHostFn)(void);
     BoxReturnToHostFn returnToHost = (BoxReturnToHostFn)dlsym(RTLD_DEFAULT, "BoxReturnToHost");
+    BoxTweakLog([NSString stringWithFormat:
+        @"home tapped liveprocess=0 hostSymbol=%d", returnToHost != NULL]);
     if (returnToHost) {
         returnToHost();
+        BoxTweakLog(@"host BoxReturnToHost returned (relaunch pending)");
         return;
     }
     // Fallback: record the intent, relaunch the host with app-id=ui, exit.
+    // This path must clear the same keys the host symbol clears —
+    // box.guestRunning above all: leaving it set made the next host
+    // bootstrap report the intentional return as a guest crash
+    // ("上次客应用未正常返回", 2026-12-17 device log).
     [NSUserDefaults.standardUserDefaults setObject:@"ui" forKey:@"box.selectedAppID"];
     [NSUserDefaults.standardUserDefaults synchronize];
     NSString *hostBundleId = BoxHostBundleIdentifier();
+    BoxTweakLog([NSString stringWithFormat:
+        @"return fallback hostId=%@", hostBundleId]);
     if (hostBundleId.length > 0) {
-        CFPreferencesSetAppValue(CFSTR("box.selectedAppID"), CFSTR("ui"),
-                                 (__bridge CFStringRef)hostBundleId);
-        CFPreferencesAppSynchronize((__bridge CFStringRef)hostBundleId);
+        CFStringRef domain = (__bridge CFStringRef)hostBundleId;
+        CFPreferencesSetAppValue(CFSTR("box.selectedAppID"), CFSTR("ui"), domain);
+        for (NSString *key in @[@"box.selectedContainerID", @"box.launchURL",
+                                @"boxGuestAppId", @"box.guestRunning"]) {
+            CFPreferencesSetAppValue((__bridge CFStringRef)key, NULL, domain);
+        }
+        CFPreferencesAppSynchronize(domain);
+        BoxTweakLog(@"return fallback ui selection written guestRunning cleared");
     }
     BoxRelaunchHostWithURL([NSURL URLWithString:@"seal://box-launch?app-id=ui"]);
 }

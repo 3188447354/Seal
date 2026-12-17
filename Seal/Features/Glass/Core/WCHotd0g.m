@@ -654,7 +654,12 @@ int64_t WCHotd0gGrant(NSString *path, NSString *_Nullable *_Nullable method) {
     } else {
         result = WCHotd0gGrantLocked(path, method);
         WCHLastCost = -[began timeIntervalSinceNow];
-        if (result < 0 && result != -9) WCHNextRetry = [NSDate dateWithTimeIntervalSinceNow:60];
+        // -9（路径不在可达范围）与 -14（token 打不开这个目标，如容器
+        // UUID 已变、缓存指向旧容器）是路径问题不是通道问题，不进退避：
+        // 否则调用方清缓存重定位后还要被 60 秒退避挡住，二次操作必失败。
+        if (result < 0 && result != -9 && result != -14) {
+            WCHNextRetry = [NSDate dateWithTimeIntervalSinceNow:60];
+        }
     }
     [WCHLock() unlock];
     return result;

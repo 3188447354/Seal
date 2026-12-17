@@ -99,11 +99,35 @@ NSString *SGBackupRoot(void) {
     return root;
 }
 
+static NSString *SGLastFileErrorText;
+
+NSString *_Nullable SGLastFileError(void) { return SGLastFileErrorText; }
+
+static void SGRecordFileError(NSString *step, NSString *path, int code) {
+    SGLastFileErrorText = [NSString stringWithFormat:@"%@ %@ failed: errno=%d (%s)",
+                           step, path.lastPathComponent ?: @"?", code, strerror(code)];
+}
+
+NSString *SGFileStateDescription(NSString *path) {
+    struct stat st;
+    if (lstat(SGNormalizePath(path).fileSystemRepresentation, &st) != 0) {
+        return [NSString stringWithFormat:@"missing (errno=%d %s)", errno, strerror(errno)];
+    }
+    return [NSString stringWithFormat:@"exists size=%lld mode=%03o flags=0x%x%@%@",
+            (long long)st.st_size, (unsigned)(st.st_mode & 0777), (unsigned)st.st_flags,
+            (st.st_flags & UF_IMMUTABLE) ? @" UF_IMMUTABLE" : @"",
+            (st.st_flags & SF_IMMUTABLE) ? @" SF_IMMUTABLE" : @""];
+}
+
 NSData *_Nullable SGReadData(NSString *path) {
     int fd = open(SGNormalizePath(path).fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return nil;
+    if (fd < 0) { SGRecordFileError(@"read open", path, errno); return nil; }
     struct stat st;
-    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) { close(fd); return nil; }
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        SGRecordFileError(@"read stat", path, errno);
+        close(fd);
+        return nil;
+    }
     NSMutableData *data = [NSMutableData dataWithLength:(NSUInteger)MAX(st.st_size, 0)];
     uint8_t *buf = data.mutableBytes;
     NSUInteger want = data.length, got = 0;
@@ -121,17 +145,18 @@ NSData *_Nullable SGReadData(NSString *path) {
 BOOL SGWriteData(NSString *path, NSData *data) {
     NSString *p = SGNormalizePath(path);
     int fd = open(p.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
-    if (fd < 0) return NO;
+    if (fd < 0) { SGRecordFileError(@"write open", p, errno); return NO; }
     const uint8_t *bytes = data.bytes;
     NSUInteger remaining = data.length;
     while (remaining > 0) {
         ssize_t w = write(fd, bytes, remaining);
         if (w < 0) {
             if (errno == EINTR) continue;
+            SGRecordFileError(@"write", p, errno);
             close(fd);
             return NO;
         }
-        if (w == 0) { close(fd); return NO; }
+        if (w == 0) { SGRecordFileError(@"write", p, EIO); close(fd); return NO; }
         bytes += w;
         remaining -= (NSUInteger)w;
     }
@@ -146,8 +171,9 @@ static BOOL SGSetFrozen(NSString *path, BOOL frozen) {
     NSString *p = SGNormalizePath(path);
     struct stat st;
     if (lstat(p.fileSystemRepresentation, &st) != 0) return NO;
+    BOOL isDirectory = S_ISDIR(st.st_mode);
     if (frozen) {
-        chmod(p.fileSystemRepresentation, 0444);
+        chmod(p.fileSystemRepresentation, isDirectory ? 0555 : 0444);
         if (chflags(p.fileSystemRepresentation, UF_IMMUTABLE) != 0) {
             int fd = open(p.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
             if (fd >= 0) { fchflags(fd, UF_IMMUTABLE); close(fd); }
@@ -159,7 +185,8 @@ static BOOL SGSetFrozen(NSString *path, BOOL frozen) {
         int fd = open(p.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
         if (fd >= 0) { fchflags(fd, 0); close(fd); }
     }
-    chmod(p.fileSystemRepresentation, 0644);
+    // 目录解冻必须带执行位，否则解冻完反而进不去。
+    chmod(p.fileSystemRepresentation, isDirectory ? 0755 : 0644);
     lstat(p.fileSystemRepresentation, &st);
     return (st.st_flags & UF_IMMUTABLE) == 0 && (st.st_mode & 0222) != 0;
 }
@@ -169,8 +196,27 @@ BOOL SGWritePreserve(NSString *path, NSData *data) {
     struct stat st;
     BOOL had = (lstat(p.fileSystemRepresentation, &st) == 0);
     if (had && ((st.st_flags & (UF_IMMUTABLE | SF_IMMUTABLE)) || !(st.st_mode & 0222))) {
-        SGSetFrozen(p, NO);
-        if (lstat(p.fileSystemRepresentation, &st) != 0) return NO;
+        // 写后锁定（UF_IMMUTABLE / 只读）是二次写入失败的常见形态：
+        // 先解冻目标文件，解不掉也继续尝试并把状态记进错误文本。
+        if (!SGSetFrozen(p, NO)) {
+            SGLastFileErrorText = [NSString stringWithFormat:
+                @"unfreeze %@ failed: %@", p.lastPathComponent, SGFileStateDescription(p)];
+        }
+        if (lstat(p.fileSystemRepresentation, &st) != 0) {
+            SGRecordFileError(@"stat after unfreeze", p, errno);
+            return NO;
+        }
+    }
+    // 父目录被冻结时临时文件建不出来、rename 也落不了地，同样先解冻。
+    NSString *parent = p.stringByDeletingLastPathComponent;
+    struct stat parentStat;
+    if (lstat(parent.fileSystemRepresentation, &parentStat) == 0 &&
+        ((parentStat.st_flags & (UF_IMMUTABLE | SF_IMMUTABLE)) || !(parentStat.st_mode & 0222))) {
+        if (!SGSetFrozen(parent, NO)) {
+            SGLastFileErrorText = [NSString stringWithFormat:
+                @"unfreeze parent dir of %@ failed: %@",
+                p.lastPathComponent, SGFileStateDescription(parent)];
+        }
     }
     mode_t mode = had ? (st.st_mode & 0777) : 0644;
     if ((mode & 0222) == 0) mode |= 0200;
@@ -195,7 +241,10 @@ BOOL SGWritePreserve(NSString *path, NSData *data) {
         if (ok) fsync(fd);
         close(fd);
         if (ok && rename(tmp.fileSystemRepresentation, p.fileSystemRepresentation) == 0) return YES;
+        if (ok) SGRecordFileError(@"rename over", p, errno);
         unlink(tmp.fileSystemRepresentation);
+    } else {
+        SGRecordFileError(@"create temp in parent dir of", p, errno);
     }
     return SGWriteData(p, data);
 }
@@ -221,6 +270,11 @@ static NSMutableDictionary<NSString *, NSString *> *SGContainerCache(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{ cache = [NSMutableDictionary dictionary]; });
     return cache;
+}
+
+void SGInvalidateContainerCache(NSString *bundleID) {
+    NSMutableDictionary<NSString *, NSString *> *cache = SGContainerCache();
+    @synchronized (cache) { [cache removeObjectForKey:bundleID ?: @""]; }
 }
 
 static BOOL SGIsDataContainerPath(NSString *path) {

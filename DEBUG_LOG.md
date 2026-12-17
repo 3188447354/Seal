@@ -1,3 +1,10 @@
+# 2026-12-17｜Box 回桌面/小房子误报 + QQ 玻璃二次失败 + 微信 QQ 无图标（1.1.12）
+
+现象：MJ 真机 1.1.11 四问题：①启动客直接回桌面、手动开 Seal 才进客；②客里小房子返回报错；③微信玻璃可开关、QQ 成功 1 次后都失败；④微信 QQ 无图标。box.log：多任务扩展 dlopen 客仍在 Application Support 路径被沙盒拦 mmap，SEAL-BOX-512 回退经典 relaunch；经典客返回后 bootstrap selected=ui 紧跟 previous guest launch error 误报。主日志无 Glass 错误原文。
+根因：①签名组名变换——AppGroupIdentifierPolicy 给未注册组追加 .TeamID 后缀，宿主/LiveActivity/BoxLiveProcess 实际组名均为 group.com.mjorb.seal.widgets.<TeamID>，BoxStorage 只查 base 名返回 nil 回退私有根，1.1.11 迁移真机从未生效；客钩子还把组模拟到客容器目录，客内日志落客目录导出看不见。②TweakLoader fallback 返回只写 selectedAppID=ui 不清 box.guestRunning，BoxBootstrapMain 把 selected=ui 抹 nil 后仍按崩溃标记报错——返回成功、报错误报。③QQ 账号发现只靠偏好键存在∪MMKV，关闭删键后账号找不到（微信靠扫 mmexpt 目录故可反复）；另 MMKV 双写失败判整次失败、容器缓存指旧容器+60 秒退避、父目录冻结 rename EPERM、核心诊断从不进主日志。④指定名单行写死灰色空白 AppIconFallbackView，无图标来源，仓库已有 BrandWechat/BrandQQ 未用。
+修复：BoxStorage 动态解析实际组名（ALTAppGroups→bundle ID 推导 base.TeamID→base，ObjC 镜像加 SecTask 读签名 entitlements），解析结果写 box.log；bootstrap 装钩子前钉死 BOX_ROOT_PATH；签名侧免费/证书两路径给 BoxLiveProcess 补组+ALTAppGroups 声明。selected=ui 永不按崩溃报错并清陈旧 box.error，fallback 返回补清全部键，返回每步写 box.log。QQ 账号三源发现（偏好键∪MMKV∪备份目录）、关闭显式写关永不删键、备份只备一次、MMKV 失败降级警告+回滚、grant 失败清缓存重定位、路径型失败不进退避、解冻父目录、每步诊断进主日志（QQ 号打码）。玻璃行图标已装记录优先、品牌图标兜底。版本升 1.1.12。
+验证：本地静态自检（括号平衡、plist 解析、diff 自查、状态机模拟）；本地无 Swift/ObjC 编译器、守卫不本地执行，未编译未真机，待 CI 与真机验：多任务直接进客不回桌面（box.log 首行 app-group=base+team-suffix）、小房子返回无误报、QQ 开→关→开、微信 QQ 图标显示。
+
 # 2026-12-17｜Box 客启动黑屏（扩展沙盒拒绝 mmap 私有目录客代码）
 
 现象：MJ 真机 1.1.9 box.log：guest sign ok 后多任务扩展进程 dlopen 客主程序失败，原文 file system sandbox blocked mmap() of …/Application Support…/Runner（另一客 WCLab 同样），bookmark access=1 stale=1，bootstrap returned 1；宿主已记 multitask guest presented、只记 exited，无经典回退，界面黑屏。

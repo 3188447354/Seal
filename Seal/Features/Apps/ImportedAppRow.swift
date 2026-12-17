@@ -135,6 +135,9 @@ struct ImportedAppRow: View {
     private var icon: some View {
         if let iconImage {
             Image(uiImage: iconImage).resizable().scaledToFill()
+        } else if let kind = SealGlassPolicy.kind(forRecord: app) {
+            // 微信/QQ 记录图标缺失时用内置品牌图标，不留空白占位。
+            SealGlassBrandIconView(kind: kind)
         } else {
             AppIconFallbackView(title: app.displayName)
         }

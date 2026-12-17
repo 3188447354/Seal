@@ -34,9 +34,23 @@ NSString *SGBackupRoot(void);
 
 NSData *_Nullable SGReadData(NSString *path);
 BOOL SGWriteData(NSString *path, NSData *data);
-/// 原子写（同目录临时文件 + rename），保留原文件权限；冻结文件先解冻。
+/// 原子写（同目录临时文件 + rename），保留原文件权限；冻结文件与冻结的
+/// 父目录先解冻（rename 替换冻结文件 / 在冻结目录建临时文件都会 EPERM）。
 BOOL SGWritePreserve(NSString *path, NSData *data);
 BOOL SGFileExists(NSString *path);
+
+/// 最近一次 SGReadData / SGWriteData / SGWritePreserve 失败的底层原因
+/// （步骤 + errno + strerror）。核心层操作由 SGCoreLock 串行化，
+/// 调用方在失败后立即取用；成功不清除，避免覆盖更早的失败现场。
+NSString *_Nullable SGLastFileError(void);
+
+/// 文件状态摘要（存在性 / 大小 / 权限 / immutable 标志），不含路径，
+/// 供诊断日志定位「写后被锁 / 只读」类二次写入失败。
+NSString *SGFileStateDescription(NSString *path);
+
+/// 丢弃某 Bundle ID 的容器路径缓存（容器 UUID 变化后缓存会指向旧容器，
+/// grant 打开失败时调用方清缓存重定位一次，不要让旧路径永久挡路）。
+void SGInvalidateContainerCache(NSString *bundleID);
 
 /// 统一构造结果（message / diagnostic 为空时填空串）。
 SealGlassResult *SGMakeResult(BOOL ok, NSString *message,

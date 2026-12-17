@@ -313,7 +313,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 1341,
+          "line": 1343,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -334,7 +334,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 5614,
+          "line": 5616,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -343,7 +343,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 5621,
+          "line": 5623,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -364,7 +364,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 1375,
+          "line": 1377,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -385,7 +385,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 5539,
+          "line": 5541,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -406,7 +406,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 5566,
+          "line": 5568,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -415,7 +415,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 5571,
+          "line": 5573,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -552,7 +552,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 2953,
+          "line": 2962,
           "path": "Seal/Infrastructure/Signing/ApplePortalSigningService.swift",
           "role": "comment_reference",
           "semanticFields": [],
@@ -561,7 +561,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 2977,
+          "line": 2986,
           "path": "Seal/Infrastructure/Signing/ApplePortalSigningService.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -570,7 +570,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3074,
+          "line": 3083,
           "path": "Seal/Infrastructure/Signing/ApplePortalSigningService.swift",
           "role": "comment_reference",
           "semanticFields": [],
@@ -594,7 +594,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 3070,
+          "line": 3079,
           "path": "Seal/Infrastructure/Signing/ApplePortalSigningService.swift",
           "role": "comment_reference",
           "semanticFields": [],
@@ -624,7 +624,7 @@
         },
         {
           "identifierKind": "diagnostic_tag",
-          "line": 5737,
+          "line": 5745,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -748,7 +748,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 4097,
+          "line": 4099,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "comment_reference",
           "semanticFields": [],
@@ -1113,7 +1113,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 3744,
+          "line": 3746,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "comment_reference",
           "semanticFields": [],
@@ -1122,7 +1122,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3757,
+          "line": 3759,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -1131,7 +1131,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3764,
+          "line": 3766,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -1140,7 +1140,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3871,
+          "line": 3873,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -1149,7 +1149,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3878,
+          "line": 3880,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -1172,7 +1172,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 3999,
+          "line": 4001,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -1214,7 +1214,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 3773,
+          "line": 3775,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -1223,7 +1223,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3780,
+          "line": 3782,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [
@@ -1259,7 +1259,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 3793,
+          "line": 3795,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -1268,7 +1268,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3800,
+          "line": 3802,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [
@@ -1720,7 +1720,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 5609,
+          "line": 5617,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -1841,7 +1841,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 2953,
+          "line": 2962,
           "path": "Seal/Infrastructure/Signing/ApplePortalSigningService.swift",
           "role": "comment_reference",
           "semanticFields": [],
@@ -2034,7 +2034,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 5617,
+          "line": 5625,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -2436,7 +2436,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3963,
+          "line": 3965,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [
@@ -2705,7 +2705,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 6037,
+          "line": 6039,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -2726,7 +2726,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 6120,
+          "line": 6122,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -2747,7 +2747,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 6142,
+          "line": 6144,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -2768,7 +2768,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 6136,
+          "line": 6138,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -2873,7 +2873,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 6049,
+          "line": 6051,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -2882,7 +2882,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 6683,
+          "line": 6685,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -2904,7 +2904,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 6665,
+          "line": 6667,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -2925,7 +2925,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 6720,
+          "line": 6722,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -3570,7 +3570,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 4360,
+          "line": 4362,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -3622,7 +3622,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 4375,
+          "line": 4377,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -3661,7 +3661,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 5809,
+          "line": 5817,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -3740,7 +3740,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 5379,
+          "line": 5381,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "executable_reference",
           "semanticFields": [],
@@ -3749,7 +3749,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 7514,
+          "line": 7516,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -3799,7 +3799,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3497,
+          "line": 3505,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "executable_reference",
           "semanticFields": [],
@@ -3808,7 +3808,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3521,
+          "line": 3529,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "structured_failure_emission",
           "semanticFields": [
@@ -3829,7 +3829,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 5700,
+          "line": 5702,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -4695,7 +4695,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 3914,
+          "line": 3922,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -4779,7 +4779,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 3942,
+          "line": 3950,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -5121,7 +5121,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 3961,
+          "line": 3969,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -5315,7 +5315,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 4004,
+          "line": 4012,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -5324,7 +5324,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 4157,
+          "line": 4165,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -5333,7 +5333,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 4205,
+          "line": 4213,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "comment_reference",
           "semanticFields": [],
@@ -5342,7 +5342,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 4230,
+          "line": 4238,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -5382,7 +5382,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3995,
+          "line": 4003,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -5391,7 +5391,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 4172,
+          "line": 4180,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -5687,7 +5687,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 4398,
+          "line": 4400,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -5708,7 +5708,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 4413,
+          "line": 4415,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -5729,7 +5729,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 4738,
+          "line": 4740,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -5750,7 +5750,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 4731,
+          "line": 4733,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -5844,7 +5844,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 4690,
+          "line": 4692,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -6033,7 +6033,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 2850,
+          "line": 2859,
           "path": "Seal/Infrastructure/Signing/ApplePortalSigningService.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -6042,7 +6042,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3097,
+          "line": 3106,
           "path": "Seal/Infrastructure/Signing/ApplePortalSigningService.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -6051,7 +6051,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3913,
+          "line": 3922,
           "path": "Seal/Infrastructure/Signing/ApplePortalSigningService.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -6090,7 +6090,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3177,
+          "line": 3186,
           "path": "Seal/Infrastructure/Signing/ApplePortalSigningService.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -6111,7 +6111,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 2814,
+          "line": 2823,
           "path": "Seal/Infrastructure/Signing/ApplePortalSigningService.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -6122,6 +6122,27 @@
       "occurrenceCount": 1,
       "roles": {
         "failure_emission_candidate": 1
+      }
+    },
+    "SEAL-GLASS": {
+      "auditStatus": "diagnostic_only",
+      "identifierKinds": {
+        "diagnostic_tag": 1
+      },
+      "locations": [
+        {
+          "identifierKind": "diagnostic_tag",
+          "line": 80,
+          "path": "Seal/Features/Glass/SealGlassService.swift",
+          "role": "internal_event_or_log",
+          "semanticFields": [],
+          "semanticValues": {},
+          "source": "let headline = \"[SEAL-GLASS] \\(action) \\(target.kind.rawValue) \""
+        }
+      ],
+      "occurrenceCount": 1,
+      "roles": {
+        "internal_event_or_log": 1
       }
     },
     "SEAL-GLASS-001": {
@@ -6321,7 +6342,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 5596,
+          "line": 5598,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -6342,7 +6363,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 2494,
+          "line": 2496,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -6363,7 +6384,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 2528,
+          "line": 2530,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -6384,7 +6405,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 7889,
+          "line": 7891,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -6405,7 +6426,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 7911,
+          "line": 7913,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -6426,7 +6447,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 8151,
+          "line": 8153,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -6447,7 +6468,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 8158,
+          "line": 8160,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -6519,7 +6540,7 @@
       "locations": [
         {
           "identifierKind": "diagnostic_tag",
-          "line": 8172,
+          "line": 8174,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -6528,7 +6549,7 @@
         },
         {
           "identifierKind": "diagnostic_tag",
-          "line": 8190,
+          "line": 8192,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -6603,7 +6624,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3877,
+          "line": 3885,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "executable_reference",
           "semanticFields": [],
@@ -6612,7 +6633,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3883,
+          "line": 3891,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -6621,7 +6642,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3884,
+          "line": 3892,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -6630,7 +6651,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 5733,
+          "line": 5741,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "comment_reference",
           "semanticFields": [],
@@ -6663,7 +6684,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3660,
+          "line": 3662,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "executable_reference",
           "semanticFields": [],
@@ -6883,7 +6904,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 5202,
+          "line": 5210,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -6892,7 +6913,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 5390,
+          "line": 5398,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -6923,7 +6944,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 5190,
+          "line": 5198,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "executable_reference",
           "semanticFields": [],
@@ -7091,7 +7112,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 4407,
+          "line": 4415,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -7100,7 +7121,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 2005,
+          "line": 2007,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "executable_reference",
           "semanticFields": [],
@@ -7205,7 +7226,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 4407,
+          "line": 4415,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -7214,7 +7235,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 2006,
+          "line": 2008,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "executable_reference",
           "semanticFields": [],
@@ -7572,7 +7593,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 6310,
+          "line": 6312,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [
@@ -7729,7 +7750,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 6328,
+          "line": 6330,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -7738,7 +7759,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 6337,
+          "line": 6339,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -7830,7 +7851,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 1815,
+          "line": 1817,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "comment_reference",
           "semanticFields": [],
@@ -7839,7 +7860,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 1847,
+          "line": 1849,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "comment_reference",
           "semanticFields": [],
@@ -7848,7 +7869,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 2241,
+          "line": 2243,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -7857,7 +7878,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 2248,
+          "line": 2250,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -7866,7 +7887,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 2330,
+          "line": 2332,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -7875,7 +7896,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 2338,
+          "line": 2340,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -7960,7 +7981,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 4407,
+          "line": 4415,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -7969,7 +7990,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 5295,
+          "line": 5303,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -7978,7 +7999,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 5332,
+          "line": 5340,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -7987,7 +8008,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 5368,
+          "line": 5376,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -7996,7 +8017,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 5486,
+          "line": 5494,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "executable_reference",
           "semanticFields": [],
@@ -8069,7 +8090,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 4956,
+          "line": 4964,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -8078,7 +8099,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 4962,
+          "line": 4970,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -8087,7 +8108,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 5103,
+          "line": 5111,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -8096,7 +8117,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 5461,
+          "line": 5469,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -8105,7 +8126,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 5478,
+          "line": 5486,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -8471,7 +8492,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3620,
+          "line": 3628,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -8502,7 +8523,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3654,
+          "line": 3662,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -8551,7 +8572,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3814,
+          "line": 3822,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -8689,7 +8710,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 4754,
+          "line": 4756,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -8729,7 +8750,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3664,
+          "line": 3672,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -8831,7 +8852,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3586,
+          "line": 3594,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -8840,7 +8861,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3591,
+          "line": 3599,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -8849,7 +8870,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3611,
+          "line": 3619,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -8858,7 +8879,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3805,
+          "line": 3813,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -8891,7 +8912,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3692,
+          "line": 3700,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -8900,7 +8921,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 4725,
+          "line": 4733,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "executable_reference",
           "semanticFields": [],
@@ -8950,7 +8971,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3679,
+          "line": 3687,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -8959,7 +8980,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 4675,
+          "line": 4683,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -9381,7 +9402,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 4775,
+          "line": 4783,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -9412,7 +9433,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 4785,
+          "line": 4793,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -9508,7 +9529,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 2225,
+          "line": 2227,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -9517,7 +9538,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 2279,
+          "line": 2281,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -9538,7 +9559,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 2411,
+          "line": 2413,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -9559,7 +9580,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 2419,
+          "line": 2421,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -9581,7 +9602,7 @@
       "locations": [
         {
           "identifierKind": "legacy_error_identifier",
-          "line": 5256,
+          "line": 5258,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -10407,7 +10428,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 2825,
+          "line": 2827,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -10461,7 +10482,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 3001,
+          "line": 3003,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -10513,7 +10534,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3009,
+          "line": 3011,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -10652,7 +10673,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 2632,
+          "line": 2634,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -10673,7 +10694,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 2669,
+          "line": 2671,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -10715,7 +10736,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 3111,
+          "line": 3113,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -10736,7 +10757,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 3156,
+          "line": 3158,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -10745,7 +10766,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3164,
+          "line": 3166,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [
@@ -10770,7 +10791,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 3295,
+          "line": 3297,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -10791,7 +10812,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 3488,
+          "line": 3490,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -10800,7 +10821,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3525,
+          "line": 3527,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -10821,7 +10842,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 3548,
+          "line": 3550,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -10830,7 +10851,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3554,
+          "line": 3556,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -10852,7 +10873,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 3617,
+          "line": 3619,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -10861,7 +10882,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3624,
+          "line": 3626,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -10870,7 +10891,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3641,
+          "line": 3643,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -10879,7 +10900,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3648,
+          "line": 3650,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [
@@ -10905,7 +10926,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 3277,
+          "line": 3279,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -10914,7 +10935,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3284,
+          "line": 3286,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [
@@ -10940,7 +10961,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 3506,
+          "line": 3508,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -10961,7 +10982,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 3537,
+          "line": 3539,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -10982,7 +11003,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 3055,
+          "line": 3057,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -11003,7 +11024,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 3062,
+          "line": 3064,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -11033,7 +11054,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 3071,
+          "line": 3073,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -11063,7 +11084,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 3080,
+          "line": 3082,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -11093,7 +11114,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3119,
+          "line": 3121,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -11114,7 +11135,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 3130,
+          "line": 3132,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -11123,7 +11144,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3601,
+          "line": 3603,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -11132,7 +11153,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3714,
+          "line": 3716,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -11154,7 +11175,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 3230,
+          "line": 3232,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -11163,7 +11184,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3236,
+          "line": 3238,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [
@@ -11189,7 +11210,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 3190,
+          "line": 3192,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -11228,7 +11249,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3258,
+          "line": 3260,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -11250,7 +11271,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 3145,
+          "line": 3147,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -11271,7 +11292,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 3331,
+          "line": 3333,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -11280,7 +11301,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3346,
+          "line": 3348,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -11289,7 +11310,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3361,
+          "line": 3363,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -11298,7 +11319,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3369,
+          "line": 3371,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -11307,7 +11328,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3590,
+          "line": 3592,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "executable_reference",
           "semanticFields": [],
@@ -11329,7 +11350,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 3617,
+          "line": 3619,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -11338,7 +11359,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3633,
+          "line": 3635,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -11369,7 +11390,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3268,
+          "line": 3270,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "executable_reference",
           "semanticFields": [],
@@ -11378,7 +11399,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3590,
+          "line": 3592,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "executable_reference",
           "semanticFields": [],
@@ -11821,7 +11842,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 6506,
+          "line": 6508,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -11830,7 +11851,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 6513,
+          "line": 6515,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "comment_reference",
           "semanticFields": [],
@@ -11861,7 +11882,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3790,
+          "line": 3799,
           "path": "Seal/Infrastructure/Signing/ApplePortalSigningService.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -12027,7 +12048,7 @@
       "locations": [
         {
           "identifierKind": "diagnostic_tag",
-          "line": 6603,
+          "line": 6605,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -12036,7 +12057,7 @@
         },
         {
           "identifierKind": "diagnostic_tag",
-          "line": 6612,
+          "line": 6614,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -12045,7 +12066,7 @@
         },
         {
           "identifierKind": "diagnostic_tag",
-          "line": 6619,
+          "line": 6621,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -12054,7 +12075,7 @@
         },
         {
           "identifierKind": "diagnostic_tag",
-          "line": 6625,
+          "line": 6627,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -12096,7 +12117,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 1325,
+          "line": 1327,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -12144,7 +12165,7 @@
         },
         {
           "identifierKind": "diagnostic_tag",
-          "line": 3582,
+          "line": 3590,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -12153,7 +12174,7 @@
         },
         {
           "identifierKind": "diagnostic_tag",
-          "line": 899,
+          "line": 901,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -12162,7 +12183,7 @@
         },
         {
           "identifierKind": "diagnostic_tag",
-          "line": 957,
+          "line": 959,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -12171,7 +12192,7 @@
         },
         {
           "identifierKind": "diagnostic_tag",
-          "line": 2536,
+          "line": 2538,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -12180,7 +12201,7 @@
         },
         {
           "identifierKind": "diagnostic_tag",
-          "line": 2675,
+          "line": 2677,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -12189,7 +12210,7 @@
         },
         {
           "identifierKind": "diagnostic_tag",
-          "line": 2716,
+          "line": 2718,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -12198,7 +12219,7 @@
         },
         {
           "identifierKind": "diagnostic_tag",
-          "line": 2740,
+          "line": 2742,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -12207,7 +12228,7 @@
         },
         {
           "identifierKind": "diagnostic_tag",
-          "line": 2810,
+          "line": 2812,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -12216,7 +12237,7 @@
         },
         {
           "identifierKind": "diagnostic_tag",
-          "line": 2852,
+          "line": 2854,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -12225,7 +12246,7 @@
         },
         {
           "identifierKind": "diagnostic_tag",
-          "line": 2897,
+          "line": 2899,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -12234,7 +12255,7 @@
         },
         {
           "identifierKind": "diagnostic_tag",
-          "line": 2937,
+          "line": 2939,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -12243,7 +12264,7 @@
         },
         {
           "identifierKind": "diagnostic_tag",
-          "line": 3720,
+          "line": 3722,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -12252,7 +12273,7 @@
         },
         {
           "identifierKind": "diagnostic_tag",
-          "line": 3854,
+          "line": 3856,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -12261,7 +12282,7 @@
         },
         {
           "identifierKind": "diagnostic_tag",
-          "line": 4015,
+          "line": 4017,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -12270,7 +12291,7 @@
         },
         {
           "identifierKind": "diagnostic_tag",
-          "line": 4051,
+          "line": 4053,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -12279,7 +12300,7 @@
         },
         {
           "identifierKind": "diagnostic_tag",
-          "line": 4057,
+          "line": 4059,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -12288,7 +12309,7 @@
         },
         {
           "identifierKind": "diagnostic_tag",
-          "line": 4068,
+          "line": 4070,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -12297,7 +12318,7 @@
         },
         {
           "identifierKind": "diagnostic_tag",
-          "line": 4082,
+          "line": 4084,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -12306,7 +12327,7 @@
         },
         {
           "identifierKind": "diagnostic_tag",
-          "line": 4090,
+          "line": 4092,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -12315,7 +12336,7 @@
         },
         {
           "identifierKind": "diagnostic_tag",
-          "line": 4106,
+          "line": 4108,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -12324,7 +12345,7 @@
         },
         {
           "identifierKind": "diagnostic_tag",
-          "line": 4152,
+          "line": 4154,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -12333,7 +12354,7 @@
         },
         {
           "identifierKind": "diagnostic_tag",
-          "line": 4208,
+          "line": 4210,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -12342,7 +12363,7 @@
         },
         {
           "identifierKind": "diagnostic_tag",
-          "line": 4300,
+          "line": 4302,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -12351,7 +12372,7 @@
         },
         {
           "identifierKind": "diagnostic_tag",
-          "line": 4345,
+          "line": 4347,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -12360,7 +12381,7 @@
         },
         {
           "identifierKind": "diagnostic_tag",
-          "line": 4384,
+          "line": 4386,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -12369,7 +12390,7 @@
         },
         {
           "identifierKind": "diagnostic_tag",
-          "line": 4669,
+          "line": 4671,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -12378,7 +12399,7 @@
         },
         {
           "identifierKind": "diagnostic_tag",
-          "line": 4746,
+          "line": 4748,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -12387,7 +12408,7 @@
         },
         {
           "identifierKind": "diagnostic_tag",
-          "line": 5331,
+          "line": 5333,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -12396,7 +12417,7 @@
         },
         {
           "identifierKind": "diagnostic_tag",
-          "line": 5552,
+          "line": 5554,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -12405,7 +12426,7 @@
         },
         {
           "identifierKind": "diagnostic_tag",
-          "line": 5628,
+          "line": 5630,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -12414,7 +12435,7 @@
         },
         {
           "identifierKind": "diagnostic_tag",
-          "line": 6149,
+          "line": 6151,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -12423,7 +12444,7 @@
         },
         {
           "identifierKind": "diagnostic_tag",
-          "line": 6192,
+          "line": 6194,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -12687,7 +12708,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 5031,
+          "line": 5033,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -12738,7 +12759,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 6109,
+          "line": 6111,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -12820,7 +12841,7 @@
       "locations": [
         {
           "identifierKind": "diagnostic_tag",
-          "line": 3796,
+          "line": 3804,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -12862,7 +12883,7 @@
       "locations": [
         {
           "identifierKind": "diagnostic_tag",
-          "line": 3696,
+          "line": 3704,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -13032,7 +13053,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 3507,
+          "line": 3515,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -13649,7 +13670,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 4660,
+          "line": 4662,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -13680,7 +13701,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 4652,
+          "line": 4654,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -13788,7 +13809,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 3744,
+          "line": 3753,
           "path": "Seal/Infrastructure/Signing/ApplePortalSigningService.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -13797,7 +13818,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3779,
+          "line": 3788,
           "path": "Seal/Infrastructure/Signing/ApplePortalSigningService.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -14002,7 +14023,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3652,
+          "line": 3661,
           "path": "Seal/Infrastructure/Signing/ApplePortalSigningService.swift",
           "role": "executable_reference",
           "semanticFields": [],
@@ -14052,21 +14073,12 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3652,
+          "line": 3661,
           "path": "Seal/Infrastructure/Signing/ApplePortalSigningService.swift",
           "role": "executable_reference",
           "semanticFields": [],
           "semanticValues": {},
           "source": "\"SEAL-PROFILE-315\", \"SEAL-PROFILE-315a\", \"SEAL-PROFILE-316\""
-        },
-        {
-          "identifierKind": "standard_error_code",
-          "line": 4058,
-          "path": "Seal/Infrastructure/Signing/ApplePortalSigningService.swift",
-          "role": "failure_emission_candidate",
-          "semanticFields": [],
-          "semanticValues": {},
-          "source": "code: \"SEAL-PROFILE-315a\""
         },
         {
           "identifierKind": "standard_error_code",
@@ -14079,7 +14091,16 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 4079,
+          "line": 4076,
+          "path": "Seal/Infrastructure/Signing/ApplePortalSigningService.swift",
+          "role": "failure_emission_candidate",
+          "semanticFields": [],
+          "semanticValues": {},
+          "source": "code: \"SEAL-PROFILE-315a\""
+        },
+        {
+          "identifierKind": "standard_error_code",
+          "line": 4088,
           "path": "Seal/Infrastructure/Signing/ApplePortalSigningService.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -14147,7 +14168,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3652,
+          "line": 3661,
           "path": "Seal/Infrastructure/Signing/ApplePortalSigningService.swift",
           "role": "executable_reference",
           "semanticFields": [],
@@ -14212,7 +14233,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 4009,
+          "line": 4018,
           "path": "Seal/Infrastructure/Signing/ApplePortalSigningService.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -14233,7 +14254,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 2930,
+          "line": 2939,
           "path": "Seal/Infrastructure/Signing/ApplePortalSigningService.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -14242,7 +14263,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3319,
+          "line": 3328,
           "path": "Seal/Infrastructure/Signing/ApplePortalSigningService.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -14284,7 +14305,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 1575,
+          "line": 1577,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -14293,7 +14314,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 1612,
+          "line": 1614,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -14688,7 +14709,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 4518,
+          "line": 4527,
           "path": "Seal/Infrastructure/Signing/ApplePortalSigningService.swift",
           "role": "comment_reference",
           "semanticFields": [],
@@ -15002,7 +15023,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 6019,
+          "line": 6021,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "comment_reference",
           "semanticFields": [],
@@ -15062,7 +15083,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 6020,
+          "line": 6022,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "comment_reference",
           "semanticFields": [],
@@ -15071,7 +15092,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 7579,
+          "line": 7581,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "comment_reference",
           "semanticFields": [],
@@ -15372,7 +15393,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 6463,
+          "line": 6465,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -15432,7 +15453,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 6385,
+          "line": 6387,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -15454,7 +15475,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 6393,
+          "line": 6395,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -15484,7 +15505,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 6525,
+          "line": 6527,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "comment_reference",
           "semanticFields": [],
@@ -15505,7 +15526,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 6216,
+          "line": 6218,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -15593,7 +15614,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 7071,
+          "line": 7073,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -15614,7 +15635,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 6953,
+          "line": 6955,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -15623,7 +15644,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 7026,
+          "line": 7028,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -15632,7 +15653,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 7281,
+          "line": 7283,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -15662,7 +15683,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 6993,
+          "line": 6995,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -15702,7 +15723,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 7140,
+          "line": 7142,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -15711,7 +15732,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 7194,
+          "line": 7196,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "comment_reference",
           "semanticFields": [],
@@ -15733,7 +15754,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 6224,
+          "line": 6226,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -15754,7 +15775,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 6373,
+          "line": 6375,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -15835,7 +15856,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 6456,
+          "line": 6458,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -15886,7 +15907,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 7185,
+          "line": 7187,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -15895,7 +15916,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 7186,
+          "line": 7188,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -15977,7 +15998,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 6693,
+          "line": 6695,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -16030,7 +16051,7 @@
       "locations": [
         {
           "identifierKind": "diagnostic_tag",
-          "line": 5143,
+          "line": 5145,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -16174,7 +16195,7 @@
       "locations": [
         {
           "identifierKind": "legacy_error_identifier",
-          "line": 5667,
+          "line": 5669,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -16246,7 +16267,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 6490,
+          "line": 6492,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -16268,7 +16289,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 6158,
+          "line": 6160,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -16307,7 +16328,7 @@
         },
         {
           "identifierKind": "diagnostic_tag",
-          "line": 5169,
+          "line": 5171,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -16316,7 +16337,7 @@
         },
         {
           "identifierKind": "diagnostic_tag",
-          "line": 6523,
+          "line": 6525,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "comment_reference",
           "semanticFields": [],
@@ -16401,7 +16422,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 4821,
+          "line": 4829,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "comment_reference",
           "semanticFields": [],
@@ -16410,7 +16431,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 4826,
+          "line": 4834,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -16419,7 +16440,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 4827,
+          "line": 4835,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -16428,7 +16449,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 5761,
+          "line": 5769,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -16451,7 +16472,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 5768,
+          "line": 5776,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -16472,7 +16493,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 5782,
+          "line": 5790,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -16493,7 +16514,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 5796,
+          "line": 5804,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -16532,7 +16553,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 4837,
+          "line": 4845,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -16541,7 +16562,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 4838,
+          "line": 4846,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -16550,7 +16571,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 4843,
+          "line": 4851,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -16559,7 +16580,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 5733,
+          "line": 5741,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "comment_reference",
           "semanticFields": [],
@@ -16591,7 +16612,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 5775,
+          "line": 5783,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -16748,7 +16769,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3894,
+          "line": 3896,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -16757,7 +16778,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3900,
+          "line": 3902,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [
@@ -16833,7 +16854,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 5789,
+          "line": 5797,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -16842,7 +16863,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3925,
+          "line": 3927,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [
@@ -16863,7 +16884,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 3939,
+          "line": 3941,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [
@@ -16884,7 +16905,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 8073,
+          "line": 8075,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [
@@ -16980,7 +17001,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 4828,
+          "line": 4830,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -16989,7 +17010,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 4835,
+          "line": 4837,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -17095,7 +17116,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 4327,
+          "line": 4329,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -17606,7 +17627,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 5753,
+          "line": 5761,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "comment_reference",
           "semanticFields": [],
@@ -17615,7 +17636,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 4244,
+          "line": 4246,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -17624,7 +17645,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 4245,
+          "line": 4247,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -17633,7 +17654,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 5457,
+          "line": 5459,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -17642,7 +17663,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 5458,
+          "line": 5460,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -17651,7 +17672,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 7548,
+          "line": 7550,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "executable_reference",
           "semanticFields": [],
@@ -17660,7 +17681,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 7552,
+          "line": 7554,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -17669,7 +17690,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 7581,
+          "line": 7583,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "comment_reference",
           "semanticFields": [],
@@ -17678,7 +17699,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 7600,
+          "line": 7602,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -17687,7 +17708,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 7601,
+          "line": 7603,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -17696,7 +17717,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 8027,
+          "line": 8029,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -17762,7 +17783,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 7655,
+          "line": 7657,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -17901,7 +17922,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 5706,
+          "line": 5714,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "failure_emission_candidate",
           "semanticFields": [],
@@ -17922,7 +17943,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 639,
+          "line": 641,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "comment_reference",
           "semanticFields": [],
@@ -17931,7 +17952,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 7710,
+          "line": 7712,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "comment_reference",
           "semanticFields": [],
@@ -17940,7 +17961,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 7718,
+          "line": 7720,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "comment_reference",
           "semanticFields": [],
@@ -17949,7 +17970,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 7734,
+          "line": 7736,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -17958,7 +17979,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 7789,
+          "line": 7791,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "comment_reference",
           "semanticFields": [],
@@ -17980,7 +18001,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 7945,
+          "line": 7947,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -18095,7 +18116,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 1560,
+          "line": 1562,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -18104,7 +18125,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 1597,
+          "line": 1599,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -18125,7 +18146,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 1620,
+          "line": 1622,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -18167,7 +18188,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 1568,
+          "line": 1570,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -18176,7 +18197,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 1605,
+          "line": 1607,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -18197,7 +18218,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 1590,
+          "line": 1592,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -18218,7 +18239,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 1628,
+          "line": 1630,
           "path": "Seal/Features/Apps/AppsViewModel.swift",
           "role": "internal_event_or_log",
           "semanticFields": [],
@@ -18509,7 +18530,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 5746,
+          "line": 5754,
           "path": "Seal/Core/Signing/SigningCoordinator.swift",
           "role": "comment_reference",
           "semanticFields": [],
@@ -18687,22 +18708,22 @@
     "auditStatuses": {
       "conflicted": 3,
       "contracted": 80,
-      "diagnostic_only": 12,
+      "diagnostic_only": 13,
       "mixed": 7,
       "reference_only": 338,
       "unreviewed": 105
     },
     "identifierKinds": {
-      "diagnostic_tag": 79,
+      "diagnostic_tag": 80,
       "legacy_error_identifier": 10,
       "standard_error_code": 1087
     },
-    "occurrences": 1176,
+    "occurrences": 1177,
     "roles": {
       "comment_reference": 144,
       "executable_reference": 249,
       "failure_emission_candidate": 277,
-      "internal_event_or_log": 269,
+      "internal_event_or_log": 270,
       "structured_failure_emission": 237
     },
     "structuredFailureContracts": {
@@ -18710,6 +18731,6 @@
       "withExplicitSemantics": 106,
       "withoutExplicitSemantics": 131
     },
-    "uniqueIdentifiers": 545
+    "uniqueIdentifiers": 546
   }
 }

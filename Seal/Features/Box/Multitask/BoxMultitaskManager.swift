@@ -475,10 +475,16 @@ final class BoxMultitaskManager: NSObject, ObservableObject {
         guard name.hasPrefix(prefix),
               let containerID = UUID(uuidString: String(name.dropFirst(prefix.count)))
         else { return }
-        BoxLog.write("return notification received container=\(containerID), hiding guest")
         if desiredVisibleContainerID == containerID || visibleContainerID == containerID {
+            BoxLog.write("return notification received container=\(containerID), hiding guest")
             desiredVisibleContainerID = nil
             reconcilePresentation()
+        } else {
+            // Never silent: a return tap that does not hide the guest
+            // must leave the reason in box.log.
+            BoxLog.write("return notification received container=\(containerID) "
+                + "but guest not visible desired=\(String(describing: desiredVisibleContainerID)) "
+                + "visible=\(String(describing: visibleContainerID)), ignored")
         }
     }
 }

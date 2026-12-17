@@ -60,7 +60,8 @@ NS_ASSUME_NONNULL_BEGIN
 + (SealGlassResult *)inspectQQBundleID:(NSString *)bundleID;
 
 /// 开/关指定 Bundle ID 的 QQ 液态玻璃：偏好键为主开关，旧版 MMKV
-/// UnitedConfig 键双写；首次修改前按账号备份，关闭还原原始状态。
+/// UnitedConfig 键双写；首次修改前按账号备份原始状态（只备不覆盖），
+/// 开启写开、关闭写显式关（不删偏好键，保证账号可被反复发现）。
 /// QQ 运行中拒绝执行。
 + (SealGlassResult *)setQQGlassEnabled:(BOOL)enabled bundleID:(NSString *)bundleID;
 

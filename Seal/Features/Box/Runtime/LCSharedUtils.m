@@ -26,16 +26,134 @@ NSString *BoxLegacyStorageRootPath(void) {
         @"Library/Application Support/Seal/BoxV2"];
 }
 
+// Defined below (box.log writer shared shape); the storage resolution
+// logs its outcome once through it.
+static void BoxAppendLogLine(NSString *path, NSString *entry);
+
+// The registered App Group name is not always the declared base name:
+// free-account signing maps group.com.mjorb.seal.widgets to
+// group.com.mjorb.seal.widgets.<TeamID> and the signed entitlements of
+// host and BoxLiveProcess carry only the suffixed name (2026-12-17
+// device log). Probing only the base name returned nil, storage fell
+// back to the host-private root, and every multitask guest died on the
+// sandbox mmap block before the classic-relaunch fallback. Probe the
+// actual names in the same order as the Swift mirror (BoxStorage):
+// own-entitlement groups, signing-rewritten ALTAppGroups, base+team
+// suffix from the own bundle ID, then the base name.
+// containerURL... returns nil for a group this process is not entitled
+// to (device-proven by the base-name miss), so probing is safe.
+static BOOL BoxIsWidgetGroup(NSString *value) {
+    static NSString *base = @"group.com.mjorb.seal.widgets";
+    return [value isEqualToString:base] ||
+        ([value hasPrefix:[base stringByAppendingString:@"."]] &&
+         ![value containsString:@"*"]);
+}
+
+static NSArray<NSString *> *BoxStorageGroupCandidates(void) {
+    static NSString *base = @"group.com.mjorb.seal.widgets";
+    NSMutableArray<NSString *> *candidates = [NSMutableArray array];
+    void (^append)(id) = ^(id value) {
+        if ([value isKindOfClass:NSString.class] &&
+            BoxIsWidgetGroup(value) &&
+            ![candidates containsObject:value]) {
+            [candidates addObject:value];
+        }
+    };
+    // Suffixed (actually registered) names before the bare base name.
+    void (^appendSuffixedFirst)(NSArray *) = ^(NSArray *values) {
+        for (id value in values) {
+            if (![value isEqual:base]) append(value);
+        }
+    };
+    // 1. This process's own signed entitlements (exact registered names;
+    //    correct in host, extension and classic guest alike).
+#if !TARGET_OS_SIMULATOR
+    void *taskSelf = SecTaskCreateFromSelf(NULL);
+    if (taskSelf) {
+        CFErrorRef error = NULL;
+        CFTypeRef groups = SecTaskCopyValueForEntitlement(
+            taskSelf, CFSTR("com.apple.security.application-groups"), &error);
+        if (error) CFRelease(error);
+        if (groups && CFGetTypeID(groups) == CFArrayGetTypeID()) {
+            appendSuffixedFirst((__bridge NSArray *)groups);
+        }
+        if (groups) CFRelease(groups);
+        CFRelease(taskSelf);
+    }
+#endif
+    // 2. ALTAppGroups rewritten at signing time in the own bundle.
+    id declared = [NSBundle.mainBundle objectForInfoDictionaryKey:@"ALTAppGroups"];
+    if ([declared isKindOfClass:NSArray.class]) {
+        appendSuffixedFirst(declared);
+    }
+    // 3. Team suffix carried by the own bundle ID
+    //    (com.mjorb.seal.<TeamID>[.BoxLiveProcess]).
+    NSArray<NSString *> *parts =
+        [NSBundle.mainBundle.bundleIdentifier componentsSeparatedByString:@"."];
+    if (parts.count >= 4 &&
+        [parts[0] isEqualToString:@"com"] &&
+        [parts[1] isEqualToString:@"mjorb"] &&
+        [parts[2] isEqualToString:@"seal"] &&
+        parts[3].length == 10) {
+        append([NSString stringWithFormat:@"%@.%@", base, parts[3]]);
+    }
+    // 4. Declared base name.
+    append(base);
+    return candidates;
+}
+
 NSString *BoxStorageRootPath(void) {
     const char *preset = getenv("BOX_ROOT_PATH");
     if (preset && preset[0]) return @(preset);
-    NSURL *group = [NSFileManager.defaultManager
-        containerURLForSecurityApplicationGroupIdentifier:
-            @"group.com.mjorb.seal.widgets"];
-    if (group) {
-        return [group.path stringByAppendingPathComponent:@"Seal/BoxV2"];
-    }
-    return BoxLegacyStorageRootPath();
+    static NSString *cachedRoot = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSArray<NSString *> *candidates = BoxStorageGroupCandidates();
+        NSString *winner = nil;
+        NSString *root = nil;
+        for (NSString *candidate in candidates) {
+            NSURL *group = [NSFileManager.defaultManager
+                containerURLForSecurityApplicationGroupIdentifier:candidate];
+            if (group) {
+                winner = candidate;
+                root = [group.path stringByAppendingPathComponent:@"Seal/BoxV2"];
+                break;
+            }
+        }
+        if (!root) {
+            root = BoxLegacyStorageRootPath();
+        }
+        cachedRoot = [root copy];
+        // One resolution line per process (suffix shape only, never the
+        // team value), so a legacy fallback — multitask guests then
+        // cannot mmap — is visible with its reason in box.log.
+        if (cachedRoot) {
+            [NSFileManager.defaultManager createDirectoryAtPath:cachedRoot
+                withIntermediateDirectories:YES attributes:nil error:nil];
+            NSMutableArray<NSString *> *shapes = [NSMutableArray array];
+            for (NSString *candidate in candidates) {
+                [shapes addObject:[candidate isEqualToString:
+                    @"group.com.mjorb.seal.widgets"]
+                    ? @"base" : @"base+team-suffix"];
+            }
+            NSString *line = winner
+                ? [NSString stringWithFormat:
+                    @"%@ pid=%d box storage resolved app-group=%@ candidates=[%@]\n",
+                    NSDate.date, getpid(),
+                    [winner isEqualToString:@"group.com.mjorb.seal.widgets"]
+                        ? @"base" : @"base+team-suffix",
+                    [shapes componentsJoinedByString:@","]]
+                : [NSString stringWithFormat:
+                    @"%@ pid=%d box storage fallback legacy-private-root "
+                    @"candidates=[%@] all container lookups nil; "
+                    @"multitask guest mmap will be sandbox-blocked\n",
+                    NSDate.date, getpid(),
+                    [shapes componentsJoinedByString:@","]];
+            BoxAppendLogLine(
+                [cachedRoot stringByAppendingPathComponent:@"box.log"], line);
+        }
+    });
+    return cachedRoot;
 }
 extern NSBundle *boxHostBundle;
 extern NSString *boxHostBundleIdValue;

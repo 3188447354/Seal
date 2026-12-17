@@ -579,6 +579,8 @@ final class AppsViewModel: ObservableObject {
     private let installChannel: (any InstallChannel)?
     private let renewalCoordinator: RenewalCoordinator?
     private let logStore: SealLogStore?
+    /// 液态玻璃诊断进主日志用（服务层不持有日志存储，由列表页传入）。
+    var glassLogStore: SealLogStore? { logStore }
     private let signingHistoryStore: SigningHistoryStore?
     private let notificationScheduler: ExpiryNotificationScheduler?
     private let notificationPreferences: NotificationPreferences?

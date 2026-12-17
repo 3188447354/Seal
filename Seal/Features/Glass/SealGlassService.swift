@@ -18,14 +18,20 @@ enum SealGlassService {
     /// 失败返回已分类的 ImportFailure（SEAL-GLASS-*）。
     static func inspect(
         target: SealGlassTarget,
-        systemMajorVersion: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
+        systemMajorVersion: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
+        logStore: SealLogStore? = nil
     ) async -> Result<Bool?, ImportFailure> {
         if let failure = versionGateFailure(target: target, enabling: true, systemMajorVersion: systemMajorVersion) {
+            await log(logStore, action: "inspect", target: target, enabling: true,
+                      ok: false, detail: "version gate: \(failure.code) \(failure.reason)")
             return .failure(failure)
         }
         let outcome = await runCore { performInspect(target: target) }
         guard outcome.ok else {
-            return .failure(failure(from: outcome, target: target, enabling: true))
+            let failure = failure(from: outcome, target: target, enabling: true)
+            await log(logStore, action: "inspect", target: target, enabling: true,
+                      ok: false, detail: "\(failure.code) \(outcome.message)\n\(outcome.diagnostic)")
+            return .failure(failure)
         }
         return .success(outcome.enabled)
     }
@@ -34,9 +40,12 @@ enum SealGlassService {
     static func setEnabled(
         _ enabled: Bool,
         target: SealGlassTarget,
-        systemMajorVersion: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
+        systemMajorVersion: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
+        logStore: SealLogStore? = nil
     ) async -> Result<Void, ImportFailure> {
         if let failure = versionGateFailure(target: target, enabling: enabled, systemMajorVersion: systemMajorVersion) {
+            await log(logStore, action: "setEnabled", target: target, enabling: enabled,
+                      ok: false, detail: "version gate: \(failure.code) \(failure.reason)")
             return .failure(failure)
         }
         let outcome = await runCore {
@@ -46,9 +55,35 @@ enum SealGlassService {
             return performSetEnabled(enabled, target: target)
         }
         guard outcome.ok else {
-            return .failure(failure(from: outcome, target: target, enabling: enabled))
+            let failure = failure(from: outcome, target: target, enabling: enabled)
+            await log(logStore, action: "setEnabled", target: target, enabling: enabled,
+                      ok: false, detail: "\(failure.code) \(outcome.message)\n\(outcome.diagnostic)")
+            return .failure(failure)
         }
+        await log(logStore, action: "setEnabled", target: target, enabling: enabled,
+                  ok: true, detail: "\(outcome.message)\n\(outcome.diagnostic)")
         return .success(())
+    }
+
+    /// 核心层每步诊断进主日志：此前 diagnostic 只在内存里，成功即丢弃、
+    /// 失败只剩分类文案，真机失败无据可查。inspect 成功不记（列表刷新
+    /// 会频繁调用），失败与每次开关都记；脱敏由 SealLogStore 统一做。
+    private static func log(
+        _ logStore: SealLogStore?,
+        action: String,
+        target: SealGlassTarget,
+        enabling: Bool,
+        ok: Bool,
+        detail: String
+    ) async {
+        guard let logStore else { return }
+        let headline = "[SEAL-GLASS] \(action) \(target.kind.rawValue) "
+            + "\(target.bundleIdentifier) enabling=\(enabling) ok=\(ok)"
+        try? await logStore.append(
+            category: .system,
+            level: ok ? .info : .error,
+            message: "\(headline)\n\(detail)"
+        )
     }
 
     // MARK: - 私有

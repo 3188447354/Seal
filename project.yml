@@ -486,6 +486,12 @@ targets:
       properties:
         CFBundleDisplayName: BoxLiveProcess
         CFBundleName: BoxLiveProcess
+        # Box 客数据住在与宿主共享的 App Group 容器（扩展沙盒拒绝 mmap
+        # 宿主私有目录里的客代码）。声明与宿主/小组件相同的组，签名时
+        # ALTAppGroups 被改写为实际注册名（免费账号带 .TeamID 后缀），
+        # 运行时 BoxStorage 按此解析容器。
+        ALTAppGroups:
+          - group.com.mjorb.seal.widgets
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         CADisableMinimumFrameDurationOnPhone: true

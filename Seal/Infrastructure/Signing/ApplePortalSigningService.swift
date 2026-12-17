@@ -2756,8 +2756,17 @@ actor ApplePortalSigningService {
            let widget = applications.values.first(where: {
                $0.fileURL.lastPathComponent == SealWidgetSnapshot.extensionBundleName
            }) {
-            let targets = [mainApplication, widget]
-            let declaresWidgetGroup = targets.allSatisfy { target in
+            // BoxLiveProcess shares the same group container: Box guest
+            // data lives there because the extension sandbox refuses to
+            // mmap guest code from the host-private directory. It joins
+            // the entitlement injection whenever present; the ALTAppGroups
+            // declaration gate stays on main+widget so packages built
+            // before the extension declared the group still qualify.
+            let boxLiveProcess = applications.values.first(where: {
+                $0.fileURL.lastPathComponent == "BoxLiveProcess.appex"
+            })
+            let targets = [mainApplication, widget] + [boxLiveProcess].compactMap { $0 }
+            let declaresWidgetGroup = [mainApplication, widget].allSatisfy { target in
                 let info = NSDictionary(contentsOf: target.fileURL.appending(path: "Info.plist"))
                 return (info?["ALTAppGroups"] as? [String])?.contains(where: SealWidgetSnapshot.isWidgetGroup) == true
             }

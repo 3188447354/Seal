@@ -874,6 +874,21 @@ int BoxBootstrapMain(int argc, char *argv[]) {
         setenv("BOX_HOST_HOME", hostHome.fileSystemRepresentation, 1);
     }
 
+    // Pin the Box storage root before any guest hooks exist. After
+    // NSFMGuestHooksInit, containerURLForSecurityApplicationGroupIdentifier:
+    // is swizzled to a simulated directory inside the guest container for
+    // every group, so a first BoxStorageRootPath() call from inside the
+    // guest (return-to-host logging) resolved under the guest home and
+    // its box.log lines never reached the host log. The LiveProcess entry
+    // point presets BOX_ROOT_PATH from the host; classic mode resolves
+    // and pins it here, while the real group container is still visible.
+    if (!getenv("BOX_ROOT_PATH")) {
+        NSString *boxRoot = BoxStorageRootPath();
+        if (boxRoot.length) {
+            setenv("BOX_ROOT_PATH", boxRoot.fileSystemRepresentation, 1);
+        }
+    }
+
     NSString *selectedApp = [boxHostDefaults stringForKey:@"box.selectedAppID"];
     BoxReturnLog([NSString stringWithFormat:@"bootstrap selected=%@ liveprocess=%d",
                   selectedApp, getenv("BOX_LIVEPROCESS") != NULL]);
@@ -892,7 +907,17 @@ int BoxBootstrapMain(int argc, char *argv[]) {
         BoxRestoreHostCookiesDirectory();
     }
 
-    if ([selectedApp isEqualToString:@"ui"]) {
+    // selectedAppID=ui is the explicit return-to-host intent written by
+    // the home button. It must never be reported as a guest crash: on
+    // device (2026-12-17) every classic return landed on the Seal UI
+    // with a spurious "上次客应用未正常返回" error because the
+    // guestRunning marker was still visible to this process (the
+    // TweakLoader fallback return path never cleared it, and a marker
+    // removal racing the relaunch is indistinguishable here). The crash
+    // report below therefore only fires on a cold start with no
+    // selection at all.
+    BOOL returnToHostSelection = [selectedApp isEqualToString:@"ui"];
+    if (returnToHostSelection) {
         selectedApp = nil;
     }
 
@@ -902,7 +927,17 @@ int BoxBootstrapMain(int argc, char *argv[]) {
         // it instead of silently landing on the Seal UI. A box.error
         // already recorded (e.g. by the exception handler) wins.
         NSString *crashedGuest = [boxHostDefaults stringForKey:@"box.guestRunning"];
-        if (crashedGuest.length && !getenv("BOX_LIVEPROCESS") &&
+        if (returnToHostSelection) {
+            BoxReturnLog([NSString stringWithFormat:
+                @"return-to-host selection consumed guestRunning=%@ error=%@",
+                crashedGuest,
+                [boxHostDefaults stringForKey:@"box.error"] ? @"present" : @"none"]);
+            // A stale crash error from before the return must not greet
+            // the user as this return's failure either.
+            [boxHostDefaults removeObjectForKey:@"box.error"];
+            [boxHostDefaults removeObjectForKey:@"box.errorAppID"];
+            [boxHostDefaults removeObjectForKey:@"box.errorAt"];
+        } else if (crashedGuest.length && !getenv("BOX_LIVEPROCESS") &&
             ![boxHostDefaults stringForKey:@"box.error"]) {
             NSDictionary *values = BoxLaunchErrorValues(
                 [NSString stringWithFormat:@"上次客应用（%@）未正常返回，可能已崩溃或被系统终止。", crashedGuest],
@@ -1053,7 +1088,10 @@ static void BoxReturnLog(NSString *line) {
 
 __attribute__((used, visibility("default")))
 void BoxReturnToHost(void) {
-    BoxReturnLog([NSString stringWithFormat:@"return tapped hostId=%@", boxHostBundleIdValue]);
+    BoxReturnLog([NSString stringWithFormat:
+        @"return tapped hostId=%@ liveprocess=%d rootPinned=%d",
+        boxHostBundleIdValue, getenv("BOX_LIVEPROCESS") != NULL,
+        getenv("BOX_ROOT_PATH") != NULL]);
     if (getenv("BOX_LIVEPROCESS")) {
         // Multitask: the Seal host process is alive hosting this guest's
         // scene. Just ask it to hide the scene; neither process exits.
@@ -1068,7 +1106,9 @@ void BoxReturnToHost(void) {
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),
             (__bridge CFStringRef)name.lowercaseString, NULL, NULL, true);
-        BoxReturnLog(@"liveprocess return notification posted");
+        BoxReturnLog([NSString stringWithFormat:
+            @"liveprocess return notification posted container=%s",
+            containerID ?: "(missing)"]);
         return;
     }
     if (!boxHostBundle) {
@@ -1081,6 +1121,6 @@ void BoxReturnToHost(void) {
     BoxWriteHostDefaults(@{@"box.selectedAppID": @"ui"},
                          @[@"box.selectedContainerID", @"box.launchURL",
                            @"boxGuestAppId", @"box.guestRunning"]);
-    BoxReturnLog(@"ui selection written, relaunching");
+    BoxReturnLog(@"ui selection written guestRunning cleared, relaunching");
     [BoxSharedUtils relaunchSelfWithClassicMode:0];
 }

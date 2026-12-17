@@ -3270,7 +3270,15 @@ actor SigningCoordinator {
         var additionalWidgetGroups: [String: [String]] = [:]
         var additionalWidgetKeychainGroups: [String: [String]] = [:]
         if let widgetID, !sharedWidgetGroups.isEmpty {
+            // BoxLiveProcess shares the group container (Box guest data
+            // lives there; the extension cannot mmap guest code from the
+            // host-private directory), so it receives the same shared
+            // group and ALTAppGroups rewrite as main+widget. The signer
+            // only writes groups the extension profile authorizes.
             additionalWidgetGroups = [mainID: sharedWidgetGroups, widgetID: sharedWidgetGroups]
+            if let boxLiveProcessID {
+                additionalWidgetGroups[boxLiveProcessID] = sharedWidgetGroups
+            }
             for target in targets where additionalWidgetGroups[target.bundleIdentifier] != nil {
                 let infoURL = target.bundleURL.appending(path: "Info.plist")
                 guard let info = NSMutableDictionary(contentsOf: infoURL) else { continue }
