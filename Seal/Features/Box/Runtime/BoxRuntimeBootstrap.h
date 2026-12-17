@@ -23,6 +23,20 @@ extern "C" {
 /// BOX_BOOTSTRAP_RUN_HOST.
 int BoxBootstrapMain(int argc, char *argv[]);
 
+/// Box storage root (…/Seal/BoxV2). Guests must live in the App Group
+/// container: the LiveProcess extension sandbox refuses to mmap/execute
+/// guest code from the host app's private Library/Application Support
+/// (security-scoped bookmark access does not lift that), which made
+/// every multitask guest die in dlopen and present a black scene.
+/// Resolution order: BOX_ROOT_PATH env (host passes it to the
+/// extension), then the group.com.mjorb.seal.widgets container (host
+/// and extension are both entitled), then the legacy host-private
+/// path when no group container is available.
+NSString *_Nullable BoxStorageRootPath(void);
+
+/// Pre-1.1.11 host-private Box root, for migration/compat reads only.
+NSString *_Nullable BoxLegacyStorageRootPath(void);
+
 /// Host-side launch: records the selection in the host defaults, asks
 /// LaunchServices to relaunch Seal itself, then kills this process so the
 /// new process enters the guest in classic mode. appID/containerID are the

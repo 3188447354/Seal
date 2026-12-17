@@ -17,6 +17,26 @@
 @import MachO;
 
 extern NSUserDefaults *boxHostDefaults;
+
+NSString *BoxLegacyStorageRootPath(void) {
+    const char *hostHome = getenv("BOX_HOST_HOME");
+    NSString *home = hostHome ? @(hostHome) : NSHomeDirectory();
+    if (!home.length) return nil;
+    return [home stringByAppendingPathComponent:
+        @"Library/Application Support/Seal/BoxV2"];
+}
+
+NSString *BoxStorageRootPath(void) {
+    const char *preset = getenv("BOX_ROOT_PATH");
+    if (preset && preset[0]) return @(preset);
+    NSURL *group = [NSFileManager.defaultManager
+        containerURLForSecurityApplicationGroupIdentifier:
+            @"group.com.mjorb.seal.widgets"];
+    if (group) {
+        return [group.path stringByAppendingPathComponent:@"Seal/BoxV2"];
+    }
+    return BoxLegacyStorageRootPath();
+}
 extern NSBundle *boxHostBundle;
 extern NSString *boxHostBundleIdValue;
 
@@ -202,9 +222,9 @@ static void BoxAppendLogLine(NSString *path, NSString *entry) {
         [workspace openApplicationWithBundleIdentifier:hostBundleId
                                          configuration:configuration
                                      completionHandler:^(BOOL success, NSError *error) {
-            const char *hostHome = getenv("BOX_HOST_HOME");
-            if (hostHome) {
-                NSString *path = [@(hostHome) stringByAppendingPathComponent:@"Library/Application Support/Seal/BoxV2/box.log"];
+            NSString *boxRoot = BoxStorageRootPath();
+            if (boxRoot) {
+                NSString *path = [boxRoot stringByAppendingPathComponent:@"box.log"];
                 BoxAppendLogLine(path, [NSString stringWithFormat:
                     @"%@ pid=%d relaunch attempt=%d success=%d error=%@\n",
                     NSDate.date, getpid(), attempts, success, error]);

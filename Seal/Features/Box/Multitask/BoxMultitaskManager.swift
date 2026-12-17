@@ -200,6 +200,25 @@ final class BoxMultitaskManager: NSObject, ObservableObject {
             }
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
+        // Scene-ready only proves the extension's hosting plumbing
+        // exists; the guest bootstrap inside can still die a beat
+        // later (dlopen failure), and presenting that scene is the
+        // black screen. Hold presentation for a short survival
+        // window: a guest that dies here is a startup failure and
+        // falls back to classic mode instead of hanging black.
+        let survivalDeadline = Date().addingTimeInterval(2)
+        while Date() < survivalDeadline {
+            if isCancelled(generation) {
+                terminateAndTrack(containerID: containerID, vc: vc)
+                return .cancelled
+            }
+            if controllers[containerID] !== vc || !vc.isAppRunning {
+                BoxLog.write("multitask guest died after scene ready container=\(containerID), falling back to classic")
+                await failAndWaitForDeath(containerID: containerID, vc: vc)
+                return .failed
+            }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
         if isCancelled(generation) {
             terminateAndTrack(containerID: containerID, vc: vc)
             return .cancelled

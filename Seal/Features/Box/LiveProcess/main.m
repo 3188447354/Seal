@@ -98,12 +98,11 @@ static void BoxAppendLogLine(NSString *path, NSString *entry) {
 }
 
 static void BoxLiveProcessLog(NSString *line) {
-    const char *hostHome = getenv("BOX_HOST_HOME");
-    if (!hostHome) return;
-    // box.log lives under BoxV2, which is inside the bookmark scope the
-    // host grants (see BoxGuestSceneViewController), so this write is
-    // sandbox-legal once bookmarks have been accessed.
-    NSString *dir = [@(hostHome) stringByAppendingPathComponent:@"Library/Application Support/Seal/BoxV2"];
+    // box.log lives under the Box root in the App Group container,
+    // which this extension is entitled to; the host bookmark is a
+    // second grant for the same tree.
+    NSString *dir = BoxStorageRootPath();
+    if (!dir) return;
     [NSFileManager.defaultManager createDirectoryAtPath:dir
                             withIntermediateDirectories:YES attributes:nil error:nil];
     NSString *path = [dir stringByAppendingPathComponent:@"box.log"];
@@ -141,6 +140,10 @@ int BoxLiveProcessMain(int argc, char *argv[]) {
     NSString *hostHomePath = BoxStringValue(appInfo, @"box.hostHomePath");
     if (hostHomePath) {
         setenv("BOX_HOST_HOME", hostHomePath.fileSystemRepresentation, 1);
+    }
+    NSString *rootPath = BoxStringValue(appInfo, @"box.rootPath");
+    if (rootPath) {
+        setenv("BOX_ROOT_PATH", rootPath.fileSystemRepresentation, 1);
     }
     NSString *hostBundleID = BoxStringValue(appInfo, @"box.hostBundleID");
     if (hostBundleID) {
@@ -184,6 +187,9 @@ int BoxLiveProcessMain(int argc, char *argv[]) {
         NSURL *url = [NSURL URLByResolvingBookmarkData:bookmark options:0
                                         relativeToURL:nil bookmarkDataIsStale:&isStale error:&error];
         BOOL access = url && [url startAccessingSecurityScopedResource];
+        // Stale alone is not fatal: the host mints a fresh bookmark on
+        // every launch and the App Group entitlement is the primary
+        // grant. Only a failed access aborts (below).
         BoxLiveProcessLog([NSString stringWithFormat:@"bookmark %@ access=%d stale=%d error=%@",
                            url.path, access, isStale, error]);
         if (!access) {

@@ -1,3 +1,10 @@
+# 2026-12-17｜Box 客启动黑屏（扩展沙盒拒绝 mmap 私有目录客代码）
+
+现象：MJ 真机 1.1.9 box.log：guest sign ok 后多任务扩展进程 dlopen 客主程序失败，原文 file system sandbox blocked mmap() of …/Application Support…/Runner（另一客 WCLab 同样），bookmark access=1 stale=1，bootstrap returned 1；宿主已记 multitask guest presented、只记 exited，无经典回退，界面黑屏。
+根因：客存储在宿主私有 Library/Application Support/Seal/BoxV2。安全作用域书签只给文件访问，不解除扩展沙盒对宿主私有目录可执行 mmap 的封锁。上游 LiveContainer 共享客放 App Group 容器且不需书签，私有客放 Documents 并逐个书签 bundle/容器/Tweaks；Seal 把客放 Application Support 且只书签根目录，两头都不占。另宿主以 scene ready 即判启动成功并呈现，客 bootstrap 随后死掉只剩黑 scene（存活判定在呈现前缺失）。
+修复：Box 根迁 App Group 容器 group.com.mjorb.seal.widgets/Seal/BoxV2（宿主与 BoxLiveProcess 扩展均已声明该组），统一解析器 Swift BoxStorage + ObjC BoxStorageRootPath（BOX_ROOT_PATH 环境优先、组容器次之、无组时回退旧私有路径保经典可用）；旧数据首次打开 Box 时逐条迁移（Library 各客目录 + box.log + 符号缓存，已存在不覆盖、失败留原地重试、旧树不整删）；宿主每次启动新铸根目录书签并经 userInfo 传 box.rootPath，扩展 stale 只记不拦、access 失败才中止；多任务呈现前加 2 秒存活窗口，窗口内死掉判启动失败走既有经典回退（日志记 multitask unavailable 与错误码），不再呈现死 scene。涉及文件：Seal/Features/Box/Core/BoxStorage.swift（新增）、BoxImportLibrary.swift、BoxLog.swift、Multitask/BoxMultitaskManager.swift、BoxGuestSceneViewController.m、LiveProcess/main.m、Runtime/BoxRuntimeBootstrap.h、LCSharedUtils.m、LCBootstrap.m、Tweaks/Dyld.m。版本升 1.1.11。
+验证：本地静态自检（硬编码路径全仓扫、括号平衡、inventory 再生一致）；本地无 Swift 编译器、守卫不本地执行，未编译未真机，待 CI 与真机验：旧客自动迁移后进客→小房子回 Seal→再进客；多任务失败回退经典且不黑屏。
+
 # 2026-12-17｜微信/QQ 液态玻璃 Swift 层与 UI 入口（1.1.10）
 
 现象：MJ 定范围只做微信（com.tencent.xin 含 Seal 签多开）与 QQ（com.tencent.mqq 含多开）液态玻璃开关，其他应用不显示、不读、不碰；ObjC 核心由另一路移植在 Seal/Features/Glass/Core/，本轮做 Swift 判据/服务/UI/测试/文档。

@@ -1,6 +1,7 @@
 // Adapted from LiveContainer upstream AppSceneViewController.m (AGPL-3.0).
 #import "BoxGuestSceneViewController.h"
 #import "../Runtime/BoxUtils.h"
+#import "../Runtime/BoxRuntimeBootstrap.h"
 #include <signal.h>
 void BoxUIKitFixesInit(void);
 #include <unistd.h>
@@ -93,7 +94,8 @@ static void BoxAppendLogLine(NSString *path, NSString *entry) {
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{ lock = [NSLock new]; });
     [lock lock];
-    NSString *dir = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/Application Support/Seal/BoxV2"];
+    NSString *dir = BoxStorageRootPath();
+    if (!dir) { [lock unlock]; return; }
     [NSFileManager.defaultManager createDirectoryAtPath:dir
                             withIntermediateDirectories:YES attributes:nil error:nil];
     NSString *path = [dir stringByAppendingPathComponent:@"box.log"];
@@ -128,12 +130,16 @@ static void BoxAppendLogLine(NSString *path, NSString *entry) {
     }
     _extension.preferredLanguages = @[];
 
-    // Bookmark the whole BoxV2 root so the extension process can reach
-    // the guest bundle, its container AND box.log (which lives directly
-    // under BoxV2). Bookmarking only BoxV2/Library left extension logs
-    // outside the granted scope, silently dropped by the sandbox.
-    NSString *boxRootPath = [NSHomeDirectory() stringByAppendingPathComponent:
-        @"Library/Application Support/Seal/BoxV2"];
+    // The Box root lives in the App Group container (host and
+    // extension both entitled) so the extension can mmap guest code;
+    // bookmarking the whole root is a second grant covering the guest
+    // bundle, its container AND box.log. A fresh bookmark is minted
+    // on every launch, so staleness never accumulates.
+    NSString *boxRootPath = BoxStorageRootPath();
+    if (!boxRootPath) {
+        [BoxGuestSceneViewController boxLog:@"box storage root unavailable"];
+        return nil;
+    }
     [NSFileManager.defaultManager createDirectoryAtPath:boxRootPath
                             withIntermediateDirectories:YES attributes:nil error:nil];
     NSData *bookmark = [[NSURL fileURLWithPath:boxRootPath]
@@ -149,6 +155,7 @@ static void BoxAppendLogLine(NSString *path, NSString *entry) {
         @"box.selectedAppID": appID,
         @"box.selectedContainerID": containerID,
         @"box.hostHomePath": NSHomeDirectory(),
+        @"box.rootPath": boxRootPath,
         @"box.hostBundleID": NSBundle.mainBundle.bundleIdentifier ?: @"",
         @"bookmarks": @[bookmark],
     };

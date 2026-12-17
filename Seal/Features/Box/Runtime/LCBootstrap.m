@@ -473,12 +473,15 @@ static NSString *invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     }
 
     NSFileManager *fm = NSFileManager.defaultManager;
-    const char *hostHome = getenv("BOX_HOST_HOME");
-    if (!hostHome) {
-        return @"Box host home is not set.";
-    }
     // BoxV2 layout: Library/<appUUID>/{Guest/<bundleID>.app,Containers/<containerUUID>,Tweaks/}
-    NSString *libraryPath = [@(hostHome) stringByAppendingPathComponent:@"Library/Application Support/Seal/BoxV2/Library"];
+    // Root is the App Group container (see BoxStorageRootPath): the
+    // extension sandbox will not mmap guest code from host-private
+    // Library/Application Support even with a security-scoped bookmark.
+    NSString *boxRoot = BoxStorageRootPath();
+    if (!boxRoot) {
+        return @"Box storage root is not available.";
+    }
+    NSString *libraryPath = [boxRoot stringByAppendingPathComponent:@"Library"];
     NSString *appPath = [libraryPath stringByAppendingPathComponent:selectedApp];
     NSString *guestDirPath = [appPath stringByAppendingPathComponent:@"Guest"];
 
@@ -1039,9 +1042,8 @@ static void BoxAppendLogLine(NSString *path, NSString *entry) {
 }
 
 static void BoxReturnLog(NSString *line) {
-    const char *hostHome = getenv("BOX_HOST_HOME");
-    if (!hostHome) return;
-    NSString *dir = [@(hostHome) stringByAppendingPathComponent:@"Library/Application Support/Seal/BoxV2"];
+    NSString *dir = BoxStorageRootPath();
+    if (!dir) return;
     [NSFileManager.defaultManager createDirectoryAtPath:dir
                             withIntermediateDirectories:YES attributes:nil error:nil];
     NSString *path = [dir stringByAppendingPathComponent:@"box.log"];

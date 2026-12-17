@@ -17,6 +17,7 @@
 #import "LCMachOUtils.h"
 #include "mach_excServer.h"
 #import "BoxUtils.h"
+#import "../BoxRuntimeBootstrap.h"
 @import Darwin;
 @import Foundation;
 @import MachO;
@@ -185,9 +186,9 @@ void* getDSCAddr(void) {
 // the standard defaults belong to the guest, so the cache is a plist file
 // under the host sandbox (BOX_HOST_HOME is captured before HOME is faked).
 static NSString* boxSymbolOffsetCachePath(void) {
-    const char* hostHome = getenv("BOX_HOST_HOME");
-    if(!hostHome) return nil;
-    return [@(hostHome) stringByAppendingPathComponent:@"Library/Application Support/Seal/BoxV2/symbolOffsetCache.plist"];
+    NSString* root = BoxStorageRootPath();
+    if(!root) return nil;
+    return [root stringByAppendingPathComponent:@"symbolOffsetCache.plist"];
 }
 
 static NSMutableDictionary* boxLoadSymbolOffsetCache(void) {

@@ -145,10 +145,14 @@ actor BoxImportLibrary {
     }
 
     static func live() -> BoxImportLibrary {
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        // Versioned root. Pre-BoxV2 directories are detected and reported
-        // (see listing()), never silently interpreted or deleted.
-        return BoxImportLibrary(root: support.appendingPathComponent("Seal/BoxV2/Library", isDirectory: true))
+        // App Group root (BoxStorage): the LiveProcess extension cannot
+        // mmap guest code from host-private Application Support, so the
+        // whole library lives in the shared container. Legacy
+        // host-private data is migrated per-entry first; pre-BoxV2
+        // directories are still only detected and reported.
+        BoxStorage.migrateLegacyDataIfNeeded()
+        return BoxImportLibrary(root: BoxStorage.rootURL
+            .appendingPathComponent("Library", isDirectory: true))
     }
 
     func list() throws -> [BoxImportedApp] {
@@ -221,7 +225,9 @@ actor BoxImportLibrary {
     /// Seal/BoxLibrary). Reported to the user; migration is explicit and
     /// copy-only, the source is always retained.
     private func legacyDirectoryNames() -> [String] {
-        let sealDirectory = root.deletingLastPathComponent().deletingLastPathComponent()
+        // Pre-BoxV2 data only ever lived next to the legacy host-private
+        // root; the App Group root has no such siblings.
+        let sealDirectory = BoxStorage.legacyRootURL.deletingLastPathComponent()
         return ["Box", "BoxV1", "BoxLibrary"].filter { name in
             let candidate = sealDirectory.appendingPathComponent(name, isDirectory: true)
             guard let values = try? candidate.resourceValues(
@@ -240,7 +246,9 @@ actor BoxImportLibrary {
     /// modified or deleted. Returns how many apps were migrated.
     func migrateLegacyApps() throws -> Int {
         try ensureRoot()
-        let sealDirectory = root.deletingLastPathComponent().deletingLastPathComponent()
+        // Pre-BoxV2 data only ever lived next to the legacy host-private
+        // root; the App Group root has no such siblings.
+        let sealDirectory = BoxStorage.legacyRootURL.deletingLastPathComponent()
         var migrated = 0
         for name in legacyDirectoryNames() {
             let candidate = sealDirectory.appendingPathComponent(name, isDirectory: true)

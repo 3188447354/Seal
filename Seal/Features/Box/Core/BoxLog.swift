@@ -4,7 +4,7 @@ import Darwin
 #endif
 
 /// Box 专属日志：单独一份文件，不混进 Seal 主日志。
-/// 路径 ~/Library/Application Support/Seal/BoxV2/box.log，宿主、客进程
+/// 路径 App Group 容器 Seal/BoxV2/box.log（BoxStorage），宿主、客进程
 /// （LiveProcess 扩展/经典模式）、TweakLoader 都往同一文件追加，每行实时
 /// 写盘（synchronize），崩了不丢尾巴。Box 页内可查看/分享导出。
 ///
@@ -14,8 +14,7 @@ import Darwin
 /// 轮转窗口内可能丢极少数行。
 enum BoxLog {
     static var fileURL: URL {
-        URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true)
-            .appendingPathComponent("Library/Application Support/Seal/BoxV2/box.log")
+        BoxStorage.rootURL.appendingPathComponent("box.log")
     }
 
     private static let lock = NSLock()
