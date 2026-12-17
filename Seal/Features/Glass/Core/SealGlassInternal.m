@@ -14,8 +14,8 @@
 
 #import <objc/message.h>
 #import <dlfcn.h>
-// iPhoneOS SDK 不带 xpc/xpc.h（只有 macOS SDK 有），手写最小声明。
-typedef void *xpc_object_t;
+// iPhoneOS SDK 不带 xpc/xpc.h（只有 macOS SDK 有）；xpc_object_t 已由
+// Foundation 定义，只手写函数声明。
 xpc_object_t xpc_string_create(const char *);
 #import <sys/stat.h>
 #import <fcntl.h>
