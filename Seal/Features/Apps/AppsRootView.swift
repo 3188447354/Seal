@@ -87,7 +87,10 @@ struct AppsRootView: View {
     @State private var deferredAddAccount = false
     @State private var deferredInstalledIPAImport = false
 
-    private var pageWithLifecycle: some View {
+    // 以下三段原为一条修饰符链（启动 task + 6 个 onChange），拆成多个
+    // computed property 让编译器分段类型检查，防同类 unable to type-check
+    // expression in reasonable time 超时；修饰符顺序与闭包不变。
+    private var pageWithLaunchTask: some View {
         pageWithSheets
         .task {
             // 先启动路由监听，避免冷启动建通道期间切换 Wi-Fi/VPN 时漏掉变化；监听和首屏读取互不等待。
@@ -125,6 +128,10 @@ struct AppsRootView: View {
                 viewModel.resumeInterruptedInstallations()
             }
         }
+    }
+
+    private var pageWithLifecycleStage1: some View {
+        pageWithLaunchTask
         .onChange(of: isActiveTab ? firstRunFocus?.step : nil, initial: true) { _, step in
             switch step {
             case .renewSeal: mode = .installed
@@ -136,6 +143,10 @@ struct AppsRootView: View {
             if show { mode = .installed }
         }
         .onChange(of: signingWidgetAppID, initial: true) { _, _ in openSigningWidgetApp() }
+    }
+
+    private var pageWithLifecycle: some View {
+        pageWithLifecycleStage1
         .onChange(of: isActiveTab) { _, _ in openSigningWidgetApp() }
         .onChange(of: sheetArbiter.isIdle) { _, _ in openSigningWidgetApp() }
         .onChange(of: scenePhase) { phase in
@@ -178,196 +189,210 @@ struct AppsRootView: View {
         }
     }
 
-    private var pageWithChangeHandlers: some View {
-        pageWithLifecycle
-            .onChange(of: viewModel.isBatchRefreshSheetPresented) { isPresented in
-                guard isPresented else { return }
-                // 普通结果不打断更新提示；通知点击是明确的“打开这轮结果”请求，
-                // 由根层主动收起更新提示后再交接。
-                guard (sheetArbiter.current != .appUpdate && sheetArbiter.current != .announcement)
-                        || BackgroundRenewalNotificationRoute.hasPendingTap else { return }
-                // 批量抽屉（进行中或结果）请求呈现：先过仲裁。台上无人直接上台；
-                // 有别的抽屉在场时只关那一张、登记待呈现，等它的关闭完成事件
-                // 再上台 —— 不再无条件强清全部抽屉状态（旧补丁会把无关状态一起清掉，
-                // 且关与开同帧发生仍可能抢层）。
-                if sheetArbiter.request(.batchResult) == .dismissCurrentThenPresentPending {
-                    switch sheetArbiter.current {
-                    case .operation, .appUpdate, .announcement, .appearance:
-                        // 不取消正在运行的签名/续签；根层会处理更新和外观抽屉。
-                        break
-                    default:
-                        dismissCurrentArbitratedSheet()
-                    }
-                }
-            }
-            .onChange(of: viewModel.hasPendingBatchResultAwaitingPresentation) { isAwaiting in
-                // 持久化结果已被登记待呈现（冷/暖启动的 load、Seal 结算改写载荷
-                // 都会走到这里）：若宿主已就绪且 App 在前台，立即经呈现层 flush，
-                // 不必等下一次 scenePhase / 通知事件。
-                guard isAwaiting else { return }
-                requestSettledBackgroundBatchResultPresentation()
-            }
-            .onChange(of: viewModel.selectedOperationApp) { app in
-                // 操作抽屉的呈现请求来自 ViewModel 多个入口（列表点按、续签点火、
-                // 自动续跑）：统一在这里向仲裁登记。台上是批量结果时它只登记为
-                // 待呈现 —— 绑定层门禁挡住它抢层，等结果抽屉关闭完成后再上台；
-                // 刻意不去关结果抽屉：关它等于把未被用户看过的结果按「已关闭」
-                // 结算（清载荷），新操作不配替用户消费结果。
-                guard app != nil else {
-                    sheetArbiter.cancelPending(.operation)
-                    return
-                }
-                // 更新提示在前台时不在它后面排入操作抽屉；自动化结果仍由业务状态保存，
-                // 取消更新后不会出现第二张抽屉紧接着弹出的情况。
-                guard sheetArbiter.current != .appUpdate else { return }
-                if sheetArbiter.request(.operation) == .dismissCurrentThenPresentPending,
-                   sheetArbiter.current != .batchResult {
-                    dismissCurrentArbitratedSheet()
-                }
-            }
-            .onChange(of: sheetArbiter.pending) { pending in
-                // 根层抽屉（更新 / 外观）在仲裁里登记待呈现且台上是本页抽屉时，
-                // 由本页负责关掉自己那张，等关闭完成事件把台面让给根层。
-                // 只认根层两种待呈现：本页内部的交接（续签点火、批量结果）
-                // 各有自己的关抽屉路径，不在这里重复触发。批量结果在场时
-                // 根层请求在认领侧就已被拦下（不会登记为待呈现），这里再
-                // 兜一层：绝不替用户关掉还没看过的结果抽屉。
-                guard pending == .appUpdate || pending == .appearance,
-                      sheetArbiter.current != .batchResult else { return }
-                switch sheetArbiter.current {
-                case .operation, .installedAction, .detail:
-                    dismissCurrentArbitratedSheet()
-                default:
-                    break
-                }
-            }
-            .onChange(of: hasPendingBackgroundRenewalNotificationTap) { hasPendingTap in
-                // 通知 delegate 只写持久化标记、不触碰 UIKit/SwiftUI；由前台场景观察
-                // 标记，再在 scenePhase 稳定后呈现结果，避免通知回调重入场景恢复事务。
-                guard hasPendingTap else { return }
-                requestSettledBackgroundBatchResultPresentation()
-            }
-            .onChange(of: backgroundRenewalNotificationTapRevision) { _, _ in
-                requestSettledBackgroundBatchResultPresentation()
-            }
-            .onChange(of: sheetArbiter.current) { current in
-                if current == nil || current == .batchResult {
-                    requestSettledBackgroundBatchResultPresentation()
-                }
-            }
-    }
-
     var body: some View {
         NavigationStack {
-            pageWithChangeHandlers
-            .onChange(of: isActiveTab) { _, isActive in
-                // 根层从“我的”切回“应用”后重试；前一次若在后台或 tab 不可见时到达，
-                // 通知标记仍保留，直到结果抽屉实际出现才清除。
-                guard isActive else {
-                    cancelPendingIPAShare()
-                    if !isDeletingPendingApps { endPendingAppSelection() }
-                    return
-                }
-                requestSettledBackgroundBatchResultPresentation()
-            }
-            .onChange(of: mode) { _, newMode in
-                if newMode != .unsigned {
-                    cancelPendingIPAShare()
-                    if !isDeletingPendingApps { endPendingAppSelection() }
-                }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-                Task { @MainActor in
-                    // The shortcut can finish in another process. Re-read its
-                    // persisted result after SwiftUI has resumed this scene.
-                    await Task.yield()
-                    requestSettledBackgroundBatchResultPresentation()
-                }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: .sealRenewalCompleted)) { _ in
-                requestSettledBackgroundBatchResultPresentation()
-            }
-            // 真正要导入时才切到待签名页：
-            // 2026-10-09 重设计：覆盖更新（含 Seal 自更新）也进待签名页，不再留在已安装页。
-            .onChange(of: viewModel.isImportSheetPresented) { isPresented in
-                if isPresented {
-                    withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) { mode = .unsigned }
-                } else {
-                    requestSettledBackgroundBatchResultPresentation()
-                }
-            }
-            .onChange(of: viewModel.isImporterPresented) { isPresented in
-                if isPresented == false { requestSettledBackgroundBatchResultPresentation() }
-            }
-            .onChange(of: viewModel.hasImportTransfer) { _, inProgress in
-                if !inProgress { requestSettledBackgroundBatchResultPresentation() }
-            }
-            .onChange(of: viewModel.accountSelectionApp) { app in
-                if app == nil { requestSettledBackgroundBatchResultPresentation() }
-            }
-            .onChange(of: viewModel.alertFailure) { failure in
-                if failure == nil { requestSettledBackgroundBatchResultPresentation() }
-            }
-            .onChange(of: isActiveTab && opensPendingApps, initial: true) { _, shouldOpen in
-                guard shouldOpen else { return }
-                mode = .unsigned
-                opensPendingApps = false
-            }
-            .onChange(of: viewModel.importCompletionCount) { _ in
-                withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
-                    mode = viewModel.lastImportCompletedInstalledApp ? .installed : .unsigned
-                }
-            }
-            .onAppear {
-                isResultPresentationHostReady = true
-                requestSettledBackgroundBatchResultPresentation()
-                refreshGlassTargets()
-            }
-            .onChange(of: viewModel.installedApps.map(\.id)) { _, _ in
-                refreshGlassTargets()
-            }
-            .task(id: scenePhase == .active && isActiveTab) {
-                restoreLinkDownloadOnForeground()
-                await observeForegroundRenewalResult()
-            }
-            .onReceive(NotificationCenter.default.publisher(for: .sealSelfRecordUpdated)) { _ in
-                // 自安装重启后，记录与证书派生状态必须同一轮发布。
-                // 首屏对账期间的通知由启动流程统一处理，避免并发 load 抢先展示旧记录。
-                guard hasStartedInitialAppLoad else { return }
-                Task {
-                    await viewModel.reloadSelfRecordSnapshot()
-                    await viewModel.load(force: true)
-                }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: .sealLocalOTADeliveryFinished)) { _ in
-                viewModel.recheckLocalOTAInstallations()
-            }
-            .onReceive(NotificationCenter.default.publisher(for: .sealInstalledRecordRecoveryRequested)) { _ in
-                Task { await viewModel.requestInstalledRecordRecoveryAfterInstallSettlement() }
-            }
+            pageWithObservers
         }
         .sealScreenBackground()
     }
 
-    private var pageWithImporterSheets: some View {
+    // 以下六段原为 body 里 pageWithLifecycle 后的 24 个 onChange/onReceive/
+    // onAppear/task 单表达式修饰符链，整链触发编译器类型检查超时
+    // （unable to type-check expression in reasonable time）。按原顺序每段
+    // 4 个拆成 computed property，顺序与闭包内容不变；新增观察者加到
+    // 最后一段，超过 4 个再拆新段，不要把链重新接长。
+    private var pageWithObserversStage1: some View {
+        pageWithLifecycle
+        .onChange(of: viewModel.isBatchRefreshSheetPresented) { isPresented in
+            guard isPresented else { return }
+            // 普通结果不打断更新提示；通知点击是明确的“打开这轮结果”请求，
+            // 由根层主动收起更新提示后再交接。
+            guard (sheetArbiter.current != .appUpdate && sheetArbiter.current != .announcement)
+                    || BackgroundRenewalNotificationRoute.hasPendingTap else { return }
+            // 批量抽屉（进行中或结果）请求呈现：先过仲裁。台上无人直接上台；
+            // 有别的抽屉在场时只关那一张、登记待呈现，等它的关闭完成事件
+            // 再上台 —— 不再无条件强清全部抽屉状态（旧补丁会把无关状态一起清掉，
+            // 且关与开同帧发生仍可能抢层）。
+            if sheetArbiter.request(.batchResult) == .dismissCurrentThenPresentPending {
+                switch sheetArbiter.current {
+                case .operation, .appUpdate, .announcement, .appearance:
+                    // 不取消正在运行的签名/续签；根层会处理更新和外观抽屉。
+                    break
+                default:
+                    dismissCurrentArbitratedSheet()
+                }
+            }
+        }
+        .onChange(of: viewModel.hasPendingBatchResultAwaitingPresentation) { isAwaiting in
+            // 持久化结果已被登记待呈现（冷/暖启动的 load、Seal 结算改写载荷
+            // 都会走到这里）：若宿主已就绪且 App 在前台，立即经呈现层 flush，
+            // 不必等下一次 scenePhase / 通知事件。
+            guard isAwaiting else { return }
+            requestSettledBackgroundBatchResultPresentation()
+        }
+        .onChange(of: viewModel.selectedOperationApp) { app in
+            // 操作抽屉的呈现请求来自 ViewModel 多个入口（列表点按、续签点火、
+            // 自动续跑）：统一在这里向仲裁登记。台上是批量结果时它只登记为
+            // 待呈现 —— 绑定层门禁挡住它抢层，等结果抽屉关闭完成后再上台；
+            // 刻意不去关结果抽屉：关它等于把未被用户看过的结果按「已关闭」
+            // 结算（清载荷），新操作不配替用户消费结果。
+            guard app != nil else {
+                sheetArbiter.cancelPending(.operation)
+                return
+            }
+            // 更新提示在前台时不在它后面排入操作抽屉；自动化结果仍由业务状态保存，
+            // 取消更新后不会出现第二张抽屉紧接着弹出的情况。
+            guard sheetArbiter.current != .appUpdate else { return }
+            if sheetArbiter.request(.operation) == .dismissCurrentThenPresentPending,
+               sheetArbiter.current != .batchResult {
+                dismissCurrentArbitratedSheet()
+            }
+        }
+        .onChange(of: sheetArbiter.pending) { pending in
+            // 根层抽屉（更新 / 外观）在仲裁里登记待呈现且台上是本页抽屉时，
+            // 由本页负责关掉自己那张，等关闭完成事件把台面让给根层。
+            // 只认根层两种待呈现：本页内部的交接（续签点火、批量结果）
+            // 各有自己的关抽屉路径，不在这里重复触发。批量结果在场时
+            // 根层请求在认领侧就已被拦下（不会登记为待呈现），这里再
+            // 兜一层：绝不替用户关掉还没看过的结果抽屉。
+            guard pending == .appUpdate || pending == .appearance,
+                  sheetArbiter.current != .batchResult else { return }
+            switch sheetArbiter.current {
+            case .operation, .installedAction, .detail:
+                dismissCurrentArbitratedSheet()
+            default:
+                break
+            }
+        }
+    }
+
+    private var pageWithObserversStage2: some View {
+        pageWithObserversStage1
+        .onChange(of: hasPendingBackgroundRenewalNotificationTap) { hasPendingTap in
+            // 通知 delegate 只写持久化标记、不触碰 UIKit/SwiftUI；由前台场景观察
+            // 标记，再在 scenePhase 稳定后呈现结果，避免通知回调重入场景恢复事务。
+            guard hasPendingTap else { return }
+            requestSettledBackgroundBatchResultPresentation()
+        }
+        .onChange(of: backgroundRenewalNotificationTapRevision) { _, _ in
+            requestSettledBackgroundBatchResultPresentation()
+        }
+        .onChange(of: sheetArbiter.current) { current in
+            if current == nil || current == .batchResult {
+                requestSettledBackgroundBatchResultPresentation()
+            }
+        }
+        .onChange(of: isActiveTab) { _, isActive in
+            // 根层从“我的”切回“应用”后重试；前一次若在后台或 tab 不可见时到达，
+            // 通知标记仍保留，直到结果抽屉实际出现才清除。
+            guard isActive else {
+                cancelPendingIPAShare()
+                if !isDeletingPendingApps { endPendingAppSelection() }
+                return
+            }
+            requestSettledBackgroundBatchResultPresentation()
+        }
+    }
+
+    private var pageWithObserversStage3: some View {
+        pageWithObserversStage2
+        .onChange(of: mode) { _, newMode in
+            if newMode != .unsigned {
+                cancelPendingIPAShare()
+                if !isDeletingPendingApps { endPendingAppSelection() }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
+            Task { @MainActor in
+                // The shortcut can finish in another process. Re-read its
+                // persisted result after SwiftUI has resumed this scene.
+                await Task.yield()
+                requestSettledBackgroundBatchResultPresentation()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .sealRenewalCompleted)) { _ in
+            requestSettledBackgroundBatchResultPresentation()
+        }
+        // 真正要导入时才切到待签名页：
+        // 2026-10-09 重设计：覆盖更新（含 Seal 自更新）也进待签名页，不再留在已安装页。
+        .onChange(of: viewModel.isImportSheetPresented) { isPresented in
+            if isPresented {
+                withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) { mode = .unsigned }
+            } else {
+                requestSettledBackgroundBatchResultPresentation()
+            }
+        }
+    }
+
+    private var pageWithObserversStage4: some View {
+        pageWithObserversStage3
+        .onChange(of: viewModel.isImporterPresented) { isPresented in
+            if isPresented == false { requestSettledBackgroundBatchResultPresentation() }
+        }
+        .onChange(of: viewModel.hasImportTransfer) { _, inProgress in
+            if !inProgress { requestSettledBackgroundBatchResultPresentation() }
+        }
+        .onChange(of: viewModel.accountSelectionApp) { app in
+            if app == nil { requestSettledBackgroundBatchResultPresentation() }
+        }
+        .onChange(of: viewModel.alertFailure) { failure in
+            if failure == nil { requestSettledBackgroundBatchResultPresentation() }
+        }
+    }
+
+    private var pageWithObserversStage5: some View {
+        pageWithObserversStage4
+        .onChange(of: isActiveTab && opensPendingApps, initial: true) { _, shouldOpen in
+            guard shouldOpen else { return }
+            mode = .unsigned
+            opensPendingApps = false
+        }
+        .onChange(of: viewModel.importCompletionCount) { _ in
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) {
+                mode = viewModel.lastImportCompletedInstalledApp ? .installed : .unsigned
+            }
+        }
+        .onAppear {
+            isResultPresentationHostReady = true
+            requestSettledBackgroundBatchResultPresentation()
+            refreshGlassTargets()
+        }
+        .onChange(of: viewModel.installedApps.map(\.id)) { _, _ in
+            refreshGlassTargets()
+        }
+    }
+
+    private var pageWithObservers: some View {
+        pageWithObserversStage5
+        .task(id: scenePhase == .active && isActiveTab) {
+            restoreLinkDownloadOnForeground()
+            await observeForegroundRenewalResult()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .sealSelfRecordUpdated)) { _ in
+            // 自安装重启后，记录与证书派生状态必须同一轮发布。
+            // 首屏对账期间的通知由启动流程统一处理，避免并发 load 抢先展示旧记录。
+            guard hasStartedInitialAppLoad else { return }
+            Task {
+                await viewModel.reloadSelfRecordSnapshot()
+                await viewModel.load(force: true)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .sealLocalOTADeliveryFinished)) { _ in
+            viewModel.recheckLocalOTAInstallations()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .sealInstalledRecordRecoveryRequested)) { _ in
+            Task { await viewModel.requestInstalledRecordRecoveryAfterInstallSettlement() }
+        }
+    }
+
+    // 以下五段原为一条修饰符链（布局修饰符 + 9 个 sheet + 4 个 alert），整链
+    // 触发编译器类型检查超时（unable to type-check expression in
+    // reasonable time）。按原顺序拆成 computed property，顺序与闭包
+    // 内容不变；新增 sheet/alert 加到最后一段，每段保持不超过 4 个。
+    private var pageContent: some View {
         VStack(alignment: .leading, spacing: SealLayout.rootPageSpacing) {
             header
-            if isPreparingPendingShare {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text(isCancellingPendingShare ? "正在取消" : pendingShareStatus)
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(Color.sealTextSecondary)
-                    Spacer()
-                    Button("取消", action: cancelPendingIPAShare)
-                        .font(.footnote.weight(.semibold))
-                        .disabled(isCancellingPendingShare)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
-                .sealListCard(cornerRadius: SealLayout.appListCardRadius)
-            }
+            pendingShareBanner
             firstRunCard
             modeTabs
                 .allowsHitTesting(!isSelectingPendingApps)
@@ -385,6 +410,30 @@ struct AppsRootView: View {
         }
         .toolbar(.hidden, for: .navigationBar)
         .background { importerPresentation }
+    }
+
+    @ViewBuilder
+    private var pendingShareBanner: some View {
+        if isPreparingPendingShare {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                Text(isCancellingPendingShare ? "正在取消" : pendingShareStatus)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(Color.sealTextSecondary)
+                Spacer()
+                Button("取消", action: cancelPendingIPAShare)
+                    .font(.footnote.weight(.semibold))
+                    .disabled(isCancellingPendingShare)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .sealListCard(cornerRadius: SealLayout.appListCardRadius)
+        }
+    }
+
+    private var pageWithSheetsStage1: some View {
+        pageContent
         .sheet(isPresented: $isAddingRenewalShortcut, onDismiss: onPageModalDismissed) {
             AutomaticRenewalShortcutImportView()
                 .ignoresSafeArea()
@@ -404,34 +453,12 @@ struct AppsRootView: View {
                 onPageModalDismissed()
             }
         }) {
-            if let draft = viewModel.sheetDraft {
-                ImportConfirmationView(
-                    draft: draft,
-                    replacementCandidate: viewModel.importReplacementCandidate,
-                    inheritedIconData: viewModel.importReplacementCandidate.flatMap { candidate in
-                        candidate.preferredIconRelativePath == nil ? nil : viewModel.iconData[candidate.id]
-                    },
-                    isCommitting: viewModel.phase == .committing,
-                    failure: viewModel.sheetFailure,
-                    onCancel: { viewModel.isImportSheetPresented = false },
-                    onDismissProgress: { viewModel.dismissImportProgress() },
-                    onPrimaryAction: {
-                        Task {
-                            await viewModel.performImportPrimaryAction()
-                        }
-                    },
-                    onCreateCopy: { Task { await viewModel.confirmImportAsNewRecord() } },
-                    onIconSelected: { data in viewModel.selectImportIcon(data) },
-                    onNameSelected: { name in viewModel.pendingImportDisplayName = name }
-                )
-                .presentationDragIndicator(.hidden)
-                .onAppear { viewModel.pickedImportSheetDidAppear() }
-            }
+            importSheetContent
         }
     }
 
-    private var pageWithImportSheets: some View {
-        pageWithImporterSheets
+    private var pageWithSheetsStage2: some View {
+        pageWithSheetsStage1
         .alert("该版本已安装", isPresented: Binding(
             get: { viewModel.alreadyInstalledDraft != nil },
             set: { if !$0 { viewModel.alreadyInstalledDraft = nil } }
@@ -448,56 +475,11 @@ struct AppsRootView: View {
         } message: { draft in
             Text("\(draft.parsedIPA.name) v\(draft.parsedIPA.version) 已安装。请选择这次 IPA 的导入方式。")
         }
-    }
-
-    private var pageWithSheets: some View {
-        pageWithImportSheets
         .sheet(item: operationSheetItem, onDismiss: operationSheetDismissed) { app in
-            AppSigningSheet(
-                app: app,
-                viewModel: viewModel,
-                settingsViewModel: settingsViewModel,
-                onFinish: { _ in
-                    withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) { mode = .installed }
-                },
-                onDelete: {
-                    if app.replacesInstalledAppID != nil {
-                        Task { _ = await viewModel.delete(app) }
-                    } else {
-                        pendingDeleteApp = app
-                    }
-                }
-            )
-            .presentationContentInteraction(.scrolls)
-            .presentationDragIndicator(.hidden)
+            operationSheetContent(app)
         }
         .sheet(item: installedActionSheet, onDismiss: installedActionSheetDismissed) { app in
-            InstalledAppActionSheet(
-                app: app,
-                viewModel: viewModel,
-                settingsViewModel: settingsViewModel,
-                onRenew: {
-                    // 交接走仲裁：登记「操作抽屉待呈现」后只关当前抽屉，
-                    // 等它的关闭完成事件（installedActionSheetDismissed）
-                    // 才点火续签。不再硬等 250ms 猜关闭动画是否结束 ——
-                    // 旧写法既可能等不够（旧 item 重呈现一帧），也白慢一截。
-                    deferredRenewalApp = app
-                    _ = sheetArbiter.request(.operation)
-                    installedActionApp = nil
-                    detailApp = nil
-                },
-                onAddAccount: {
-                    deferredAddAccount = true
-                    installedActionApp = nil
-                    detailApp = nil
-                },
-                onImport: {
-                    deferredInstalledIPAImport = true
-                    installedActionApp = nil
-                }
-            )
-            .presentationContentInteraction(.scrolls)
-            .presentationDragIndicator(.hidden)
+            installedActionSheetContent(app)
         }
         .sheet(item: $viewModel.accountSelectionApp, onDismiss: onPageModalDismissed) { app in
             AccountSelectionView(
@@ -507,6 +489,10 @@ struct AppsRootView: View {
                 onSelect: { viewModel.selectAccount($0, for: app) }
             )
         }
+    }
+
+    private var pageWithSheetsStage3: some View {
+        pageWithSheetsStage2
         .sheet(item: batchRefreshSheet, onDismiss: batchSheetDismissed) { _ in
             BatchRefreshView(viewModel: viewModel, settingsViewModel: settingsViewModel)
                 .onAppear {
@@ -551,7 +537,14 @@ struct AppsRootView: View {
             Text(deleteAlertMessage)
         }
         .sensoryFeedback(.success, trigger: deleteSuccessTrigger)
-        .alert("液态玻璃", item: $pendingGlassToggle) { pending in
+    }
+
+    private var pageWithSheets: some View {
+        pageWithSheetsStage3
+        .alert("液态玻璃", isPresented: Binding(
+            get: { pendingGlassToggle != nil },
+            set: { if !$0 { pendingGlassToggle = nil } }
+        ), presenting: pendingGlassToggle) { pending in
             Button(pending.currentlyEnabled == true ? "关闭液态玻璃" : "开启液态玻璃") {
                 pendingGlassToggle = nil
                 performGlassToggle(pending)
@@ -565,6 +558,86 @@ struct AppsRootView: View {
         .alert(item: rootAlertFailure) { failure in
             standardAlert(failure)
         }
+    }
+
+    @ViewBuilder
+    private var importSheetContent: some View {
+            if let draft = viewModel.sheetDraft {
+                ImportConfirmationView(
+                    draft: draft,
+                    replacementCandidate: viewModel.importReplacementCandidate,
+                    inheritedIconData: viewModel.importReplacementCandidate.flatMap { candidate in
+                        candidate.preferredIconRelativePath == nil ? nil : viewModel.iconData[candidate.id]
+                    },
+                    isCommitting: viewModel.phase == .committing,
+                    failure: viewModel.sheetFailure,
+                    onCancel: { viewModel.isImportSheetPresented = false },
+                    onDismissProgress: { viewModel.dismissImportProgress() },
+                    onPrimaryAction: {
+                        Task {
+                            await viewModel.performImportPrimaryAction()
+                        }
+                    },
+                    onCreateCopy: { Task { await viewModel.confirmImportAsNewRecord() } },
+                    onIconSelected: { data in viewModel.selectImportIcon(data) },
+                    onNameSelected: { name in viewModel.pendingImportDisplayName = name }
+                )
+                .presentationDragIndicator(.hidden)
+                .onAppear { viewModel.pickedImportSheetDidAppear() }
+            }
+    }
+
+    @ViewBuilder
+    private func operationSheetContent(_ app: AppRecord) -> some View {
+            AppSigningSheet(
+                app: app,
+                viewModel: viewModel,
+                settingsViewModel: settingsViewModel,
+                onFinish: { _ in
+                    withAnimation(.spring(response: 0.32, dampingFraction: 0.86)) { mode = .installed }
+                },
+                onDelete: {
+                    if app.replacesInstalledAppID != nil {
+                        Task { _ = await viewModel.delete(app) }
+                    } else {
+                        pendingDeleteApp = app
+                    }
+                }
+            )
+            .presentationContentInteraction(.scrolls)
+            .presentationDragIndicator(.hidden)
+        
+    }
+
+    @ViewBuilder
+    private func installedActionSheetContent(_ app: AppRecord) -> some View {
+            InstalledAppActionSheet(
+                app: app,
+                viewModel: viewModel,
+                settingsViewModel: settingsViewModel,
+                onRenew: {
+                    // 交接走仲裁：登记「操作抽屉待呈现」后只关当前抽屉，
+                    // 等它的关闭完成事件（installedActionSheetDismissed）
+                    // 才点火续签。不再硬等 250ms 猜关闭动画是否结束 ——
+                    // 旧写法既可能等不够（旧 item 重呈现一帧），也白慢一截。
+                    deferredRenewalApp = app
+                    _ = sheetArbiter.request(.operation)
+                    installedActionApp = nil
+                    detailApp = nil
+                },
+                onAddAccount: {
+                    deferredAddAccount = true
+                    installedActionApp = nil
+                    detailApp = nil
+                },
+                onImport: {
+                    deferredInstalledIPAImport = true
+                    installedActionApp = nil
+                }
+            )
+            .presentationContentInteraction(.scrolls)
+            .presentationDragIndicator(.hidden)
+        
     }
 
     private var importerPresentation: some View {
