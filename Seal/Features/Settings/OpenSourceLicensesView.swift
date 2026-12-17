@@ -271,7 +271,10 @@ private enum OpenSourceLicenseCatalog {
             detail: "适用于以下组件。",
             licenseResource: "GPL-3.0",
             components: [
-                .init(name: "SideSign", source: "https://github.com/SideStore/SideSign")
+                .init(name: "SideSign", source: "https://github.com/SideStore/SideSign"),
+                .init(name: "WCLab", source: "https://github.com/huami1314/WCLab", note: "液态玻璃核心移植来源（hotd0g 通道、微信实验缓存引擎）。"),
+                .init(name: "hotd0g", source: "https://github.com/lostfnm/hotd0g", note: "液态玻璃通道原始实现。"),
+                .init(name: "GlassForSlabs", source: "https://github.com/VincentGan260/GlassForSlabs", note: "QQ 液态玻璃配置读写移植来源。")
             ]
         ),
         .init(

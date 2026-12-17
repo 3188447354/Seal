@@ -44,6 +44,14 @@ struct AppsRootView: View {
     @State private var pagerProgress = CaterpillarTabsProgress(value: 1)
     @State private var detailApp: AppRecord?
     @State private var pendingDeleteApp: AppRecord?
+    /// 液态玻璃（仅微信/QQ 指定名单）：App Store 版探测行、已知开关状态缓存、
+    /// 待确认的开关动作。状态未知时菜单先显示「开启液态玻璃」，点后 inspect
+    /// 再在确认框里报真实状态，不卡长按菜单。
+    @State private var glassAppStoreTargets: [SealGlassTarget] = []
+    @State private var glassEnabledByBundleIdentifier: [String: Bool] = [:]
+    @State private var pendingGlassToggle: PendingGlassToggle?
+    @State private var isGlassOperationInFlight = false
+    @State private var isGlassRefreshInFlight = false
     @Binding var isSelectingPendingApps: Bool
     @Binding var opensPendingApps: Bool
     @Binding var signingWidgetAppID: String?
@@ -133,6 +141,7 @@ struct AppsRootView: View {
         .onChange(of: scenePhase) { phase in
             guard phase == .active else { return }
             requestSettledBackgroundBatchResultPresentation()
+            refreshGlassTargets()
             guard hasStartedInitialAppLoad else { return }
             viewModel.recheckLocalOTAInstallations()
             viewModel.scheduleAutomaticStorageCleanup()
@@ -308,6 +317,10 @@ struct AppsRootView: View {
             .onAppear {
                 isResultPresentationHostReady = true
                 requestSettledBackgroundBatchResultPresentation()
+                refreshGlassTargets()
+            }
+            .onChange(of: viewModel.installedApps.map(\.id)) { _, _ in
+                refreshGlassTargets()
             }
             .task(id: scenePhase == .active && isActiveTab) {
                 restoreLinkDownloadOnForeground()
@@ -526,6 +539,17 @@ struct AppsRootView: View {
             Text(deleteAlertMessage)
         }
         .sensoryFeedback(.success, trigger: deleteSuccessTrigger)
+        .alert("液态玻璃", item: $pendingGlassToggle) { pending in
+            Button(pending.currentlyEnabled == true ? "关闭液态玻璃" : "开启液态玻璃") {
+                pendingGlassToggle = nil
+                performGlassToggle(pending)
+            }
+            Button("取消", role: .cancel) {
+                pendingGlassToggle = nil
+            }
+        } message: { pending in
+            Text(glassConfirmationMessage(pending))
+        }
         .alert(item: rootAlertFailure) { failure in
             standardAlert(failure)
         }
@@ -1066,7 +1090,7 @@ struct AppsRootView: View {
             }
             .frame(maxWidth: .infinity, minHeight: 116)
             .sealListCard(cornerRadius: 18)
-        } else if apps.isEmpty {
+        } else if apps.isEmpty, pageMode != .installed || glassAppStoreTargets.isEmpty {
             emptyState(pageMode)
         } else {
             LazyVStack(spacing: 0) {
@@ -1104,6 +1128,11 @@ struct AppsRootView: View {
                                 ? .isSelected : []
                         )
                         .contextMenu {
+                            if pageMode == .installed, let glassTarget = SealGlassPolicy.target(forRecord: app) {
+                                Button(glassMenuTitle(for: glassTarget)) {
+                                    requestGlassToggle(glassTarget)
+                                }
+                            }
                             if pageMode == .installed {
                                 Button("查看详情") {
                                     if sheetArbiter.request(.detail) == .present(.detail) {
@@ -1145,8 +1174,28 @@ struct AppsRootView: View {
                             }
                         }
 
-                        if app.id != apps.last?.id {
+                        if app.id != apps.last?.id || (pageMode == .installed && glassAppStoreTargets.isEmpty == false) {
                             SealAppListDivider()
+                        }
+                    }
+                }
+                if pageMode == .installed {
+                    ForEach(Array(glassAppStoreTargets.enumerated()), id: \.element.id) { index, target in
+                        VStack(spacing: 0) {
+                            Button {
+                                requestGlassToggle(target)
+                            } label: {
+                                glassAppStoreRow(target)
+                            }
+                            .buttonStyle(.plain)
+                            .contextMenu {
+                                Button(glassMenuTitle(for: target)) {
+                                    requestGlassToggle(target)
+                                }
+                            }
+                            if index != glassAppStoreTargets.count - 1 {
+                                SealAppListDivider()
+                            }
                         }
                     }
                 }
@@ -1504,6 +1553,120 @@ struct AppsRootView: View {
         )
     }
 
+    // MARK: - 液态玻璃（仅微信/QQ 指定名单）
+
+    private func glassMenuTitle(for target: SealGlassTarget) -> String {
+        glassEnabledByBundleIdentifier[target.bundleIdentifier] == true
+            ? "关闭液态玻璃"
+            : "开启液态玻璃"
+    }
+
+    private func glassConfirmationMessage(_ pending: PendingGlassToggle) -> String {
+        let name = pending.target.displayName
+        let stateLine: String
+        switch pending.currentlyEnabled {
+        case .some(true): stateLine = "\(name)当前已开启液态玻璃。"
+        case .some(false): stateLine = "\(name)当前未开启液态玻璃。"
+        case .none: stateLine = "未能确认\(name)当前的液态玻璃状态。"
+        }
+        let action = pending.currentlyEnabled == true ? "关闭" : "开启"
+        return "\(stateLine)\n\(action)前请完全退出\(name)（上滑关闭，不要只切到后台）。写入前会备份原设置，关闭液态玻璃即可还原。"
+    }
+
+    /// 长按菜单点选后先 inspect 报真实状态，再弹确认框；
+    /// inspect 失败直接走失败弹窗，不弹一个注定失败的确认框。
+    private func requestGlassToggle(_ target: SealGlassTarget) {
+        guard isGlassOperationInFlight == false, pendingGlassToggle == nil else { return }
+        isGlassOperationInFlight = true
+        Task { @MainActor in
+            defer { isGlassOperationInFlight = false }
+            switch await SealGlassService.inspect(target: target) {
+            case .success(let enabled):
+                if let enabled {
+                    glassEnabledByBundleIdentifier[target.bundleIdentifier] = enabled
+                }
+                pendingGlassToggle = PendingGlassToggle(
+                    target: target,
+                    currentlyEnabled: enabled
+                        ?? glassEnabledByBundleIdentifier[target.bundleIdentifier]
+                )
+            case .failure(let failure):
+                viewModel.alertFailure = failure
+            }
+        }
+    }
+
+    private func performGlassToggle(_ pending: PendingGlassToggle) {
+        guard isGlassOperationInFlight == false else { return }
+        let enabling = pending.currentlyEnabled != true
+        isGlassOperationInFlight = true
+        Task { @MainActor in
+            defer { isGlassOperationInFlight = false }
+            switch await SealGlassService.setEnabled(enabling, target: pending.target) {
+            case .success:
+                glassEnabledByBundleIdentifier[pending.target.bundleIdentifier] = enabling
+            case .failure(let failure):
+                viewModel.alertFailure = failure
+            }
+        }
+    }
+
+    /// 探测 App Store 版微信/QQ 并刷新已知开关状态。只碰指定名单；
+    /// inspect 在后台跑，失败只当状态未知，不打扰用户。
+    private func refreshGlassTargets() {
+        let probedKinds = Set(SealGlassPolicy.designatedKinds.filter { kind in
+            guard let url = URL(string: "\(kind.probeScheme)://") else { return false }
+            return UIApplication.shared.canOpenURL(url)
+        })
+        glassAppStoreTargets = SealGlassPolicy.appStoreTargets(
+            probedKinds: probedKinds,
+            installedRecords: viewModel.installedApps
+        )
+        let targets = viewModel.installedApps.compactMap { SealGlassPolicy.target(forRecord: $0) }
+            + glassAppStoreTargets
+        guard targets.isEmpty == false, isGlassRefreshInFlight == false else { return }
+        isGlassRefreshInFlight = true
+        Task { @MainActor in
+            defer { isGlassRefreshInFlight = false }
+            for target in targets {
+                if case .success(let enabled) = await SealGlassService.inspect(target: target),
+                   let enabled {
+                    glassEnabledByBundleIdentifier[target.bundleIdentifier] = enabled
+                }
+            }
+        }
+    }
+
+    private func glassAppStoreRow(_ target: SealGlassTarget) -> some View {
+        SealAppListRow {
+            AppIconFallbackView(title: target.displayName)
+        } content: {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                SealAppListRowTitle(title: target.displayName)
+                Text("App Store")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(Color.sealTextSecondary)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+            }
+            Text(target.bundleIdentifier)
+                .font(.system(.caption, design: .monospaced))
+                .foregroundStyle(Color.sealTextSecondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.85)
+                .truncationMode(.middle)
+        } accessory: {
+            Text("App Store 来源")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Color.sealTextSecondary)
+                .singleLine()
+                .frame(minWidth: 70, alignment: .trailing)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(target.displayName)，App Store 来源，\(target.bundleIdentifier)")
+        .accessibilityIdentifier("glass-app-store-row")
+    }
+
     private var deleteAlertTitle: String {
         if isShowingPendingDeleteConfirmation { return "删除所选的 \(effectivePendingSelection.count) 项？" }
         return pendingDeleteApp?.belongsInInstalledList == true ? "删除记录？" : "移除 IPA？"
@@ -1591,6 +1754,14 @@ struct AppsRootView: View {
     }
 
 
+}
+
+/// 待确认的液态玻璃开关动作：目标 + inspect 到的当前状态（nil 为未知）。
+private struct PendingGlassToggle: Identifiable {
+    let target: SealGlassTarget
+    let currentlyEnabled: Bool?
+
+    var id: String { target.bundleIdentifier }
 }
 
 struct SealLocalFilePicker: UIViewControllerRepresentable {

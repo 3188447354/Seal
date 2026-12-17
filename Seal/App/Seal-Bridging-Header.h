@@ -7,3 +7,4 @@
 // 但声明同在一个头里，Swift 侧看见也无害——不另拆头文件制造第二份声明。
 #import "BoxRuntimeBootstrap.h"
 #import "BoxGuestSceneViewController.h"
+#import "SealGlassCore.h"

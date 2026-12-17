@@ -628,6 +628,175 @@
     {
       "actions": [
         {
+          "title": "确认系统版本后重试"
+        },
+        {
+          "title": "仍失败时等待 Seal 更新适配"
+        }
+      ],
+      "code": "SEAL-GLASS-001",
+      "confidence": "conditional",
+      "kind": "failure",
+      "notEvidenceOf": [
+        "不能据此认定微信/QQ 本身损坏。",
+        "不能据此认定 Seal 签名无效。"
+      ],
+      "source": [
+        "Seal/Features/Glass/SealGlassPolicy.swift:failure",
+        "Seal/Features/Glass/SealGlassService.swift"
+      ],
+      "summary": "当前系统上液态玻璃通道不可用，可能是系统已修复该入口，微信/QQ 无法开启或关闭液态玻璃。"
+    },
+    {
+      "actions": [
+        {
+          "title": "检查 Seal 的安装签名形态"
+        },
+        {
+          "title": "必要时重新签名安装 Seal 后重试"
+        }
+      ],
+      "code": "SEAL-GLASS-002",
+      "confidence": "conditional",
+      "kind": "failure",
+      "notEvidenceOf": [
+        "不能据此认定微信/QQ 版本太旧。"
+      ],
+      "source": [
+        "Seal/Features/Glass/SealGlassPolicy.swift:failure",
+        "Seal/Features/Glass/SealGlassService.swift"
+      ],
+      "summary": "Seal 当前的签名形态不支持液态玻璃通道（通配符 application-identifier），无法写入微信/QQ 的液态玻璃设置。"
+    },
+    {
+      "actions": [
+        {
+          "title": "先选择一个文件夹（或 iCloud 云盘中的文件夹）作为载体"
+        },
+        {
+          "title": "设置后完全退出微信/QQ 再重试"
+        }
+      ],
+      "code": "SEAL-GLASS-003",
+      "confidence": "conditional",
+      "kind": "failure",
+      "notEvidenceOf": [
+        "不能据此认定微信/QQ 未登录。"
+      ],
+      "source": [
+        "Seal/Features/Glass/SealGlassPolicy.swift:failure",
+        "Seal/Features/Glass/SealGlassService.swift"
+      ],
+      "summary": "载体文件夹尚未设置，Seal 无法把液态玻璃设置写进微信/QQ。"
+    },
+    {
+      "actions": [
+        {
+          "title": "打开微信/QQ 登录并使用一会儿"
+        },
+        {
+          "title": "完全退出微信/QQ 后重试"
+        }
+      ],
+      "code": "SEAL-GLASS-004",
+      "confidence": "conditional",
+      "kind": "failure",
+      "notEvidenceOf": [
+        "不能据此认定液态玻璃通道已被系统修复。"
+      ],
+      "source": [
+        "Seal/Features/Glass/SealGlassPolicy.swift:failure",
+        "Seal/Features/Glass/SealGlassService.swift"
+      ],
+      "summary": "在微信/QQ 里找不到实验开关缓存，通常是尚未登录，或登录后还没生成缓存。"
+    },
+    {
+      "actions": [
+        {
+          "title": "先更新微信/QQ 或系统"
+        },
+        {
+          "title": "更新后完全退出微信/QQ 再重试"
+        }
+      ],
+      "code": "SEAL-GLASS-005",
+      "confidence": "conditional",
+      "kind": "failure",
+      "notEvidenceOf": [
+        "不能据此认定通道或签名有问题。"
+      ],
+      "source": [
+        "Seal/Features/Glass/SealGlassPolicy.swift:failure",
+        "Seal/Features/Glass/SealGlassService.swift"
+      ],
+      "summary": "微信/QQ 或系统版本太旧，不支持液态玻璃（微信需 8.0.81+、QQ 需 9.3.95+、系统需 iOS 27+）。"
+    },
+    {
+      "actions": [
+        {
+          "title": "完全退出微信/QQ（上滑关闭，不要只切到后台）"
+        },
+        {
+          "title": "退出后重试"
+        }
+      ],
+      "code": "SEAL-GLASS-006",
+      "confidence": "conditional",
+      "kind": "failure",
+      "notEvidenceOf": [
+        "不能据此认定写入已部分生效。"
+      ],
+      "source": [
+        "Seal/Features/Glass/SealGlassPolicy.swift:failure",
+        "Seal/Features/Glass/SealGlassService.swift"
+      ],
+      "summary": "微信/QQ 还在运行，液态玻璃设置不能在运行中写入。"
+    },
+    {
+      "actions": [
+        {
+          "title": "确认微信/QQ 已安装并至少打开过一次"
+        },
+        {
+          "title": "完全退出微信/QQ 后重试"
+        }
+      ],
+      "code": "SEAL-GLASS-007",
+      "confidence": "conditional",
+      "kind": "failure",
+      "notEvidenceOf": [
+        "不能据此认定微信/QQ 未安装。"
+      ],
+      "source": [
+        "Seal/Features/Glass/SealGlassPolicy.swift:failure",
+        "Seal/Features/Glass/SealGlassService.swift"
+      ],
+      "summary": "找不到微信/QQ 的数据容器，无法开启或关闭液态玻璃。"
+    },
+    {
+      "actions": [
+        {
+          "title": "完全退出微信/QQ 后重试"
+        },
+        {
+          "title": "仍失败时把日志发给作者 MJorb"
+        }
+      ],
+      "code": "SEAL-GLASS-008",
+      "confidence": "conditional",
+      "kind": "failure",
+      "notEvidenceOf": [
+        "不能据此认定微信/QQ 数据损坏。"
+      ],
+      "source": [
+        "Seal/Features/Glass/SealGlassPolicy.swift:failure",
+        "Seal/Features/Glass/SealGlassService.swift"
+      ],
+      "summary": "开启或关闭微信/QQ 液态玻璃失败，未能归类到已知原因。"
+    },
+    {
+      "actions": [
+        {
           "title": "稍后刷新「已安装」列表查看结果"
         }
       ],

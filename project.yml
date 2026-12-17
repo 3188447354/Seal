@@ -143,6 +143,11 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         SealOriginalBundleIdentifier: com.mjorb.seal
+        # 液态玻璃指定名单探测：只查微信/QQ 是否装了 App Store 版，
+        # 与 SealGlassAppKind.probeScheme 一致（守卫 R149 钉住）。
+        LSApplicationQueriesSchemes:
+          - weixin
+          - mqq
         CFBundleURLTypes:
           - CFBundleURLName: com.mjorb.seal
             CFBundleURLSchemes:
@@ -249,6 +254,8 @@ targets:
           - -u
           - _BoxReturnToHost
           - -Wl,-export_dynamic
+          # 液态玻璃 QQ MMKV 配置的 CRC32（SealGlassQQStore）用 zlib。
+          - -lz
       configs:
         Debug:
           # 本地 Xcode Run 更新当前 Team 对应的安装身份；Release 保持规范 ID，

@@ -90,6 +90,11 @@
 	<string>Seal 需要访问相册以保存赞赏码图片。</string>
 	<key>NSSupportsLiveActivities</key>
 	<true/>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>weixin</string>
+		<string>mqq</string>
+	</array>
 	<key>SealOriginalBundleIdentifier</key>
 	<string>com.mjorb.seal</string>
 	<key>UIBackgroundModes</key>

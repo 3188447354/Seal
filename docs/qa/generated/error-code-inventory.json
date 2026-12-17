@@ -6124,6 +6124,174 @@
         "failure_emission_candidate": 1
       }
     },
+    "SEAL-GLASS-001": {
+      "auditStatus": "reference_only",
+      "identifierKinds": {
+        "standard_error_code": 1
+      },
+      "locations": [
+        {
+          "identifierKind": "standard_error_code",
+          "line": 94,
+          "path": "Seal/Features/Glass/SealGlassPolicy.swift",
+          "role": "executable_reference",
+          "semanticFields": [],
+          "semanticValues": {},
+          "source": "case .channelUnavailable: \"SEAL-GLASS-001\""
+        }
+      ],
+      "occurrenceCount": 1,
+      "roles": {
+        "executable_reference": 1
+      }
+    },
+    "SEAL-GLASS-002": {
+      "auditStatus": "reference_only",
+      "identifierKinds": {
+        "standard_error_code": 1
+      },
+      "locations": [
+        {
+          "identifierKind": "standard_error_code",
+          "line": 95,
+          "path": "Seal/Features/Glass/SealGlassPolicy.swift",
+          "role": "executable_reference",
+          "semanticFields": [],
+          "semanticValues": {},
+          "source": "case .unsupportedSigningForm: \"SEAL-GLASS-002\""
+        }
+      ],
+      "occurrenceCount": 1,
+      "roles": {
+        "executable_reference": 1
+      }
+    },
+    "SEAL-GLASS-003": {
+      "auditStatus": "reference_only",
+      "identifierKinds": {
+        "standard_error_code": 1
+      },
+      "locations": [
+        {
+          "identifierKind": "standard_error_code",
+          "line": 96,
+          "path": "Seal/Features/Glass/SealGlassPolicy.swift",
+          "role": "executable_reference",
+          "semanticFields": [],
+          "semanticValues": {},
+          "source": "case .carrierNotSet: \"SEAL-GLASS-003\""
+        }
+      ],
+      "occurrenceCount": 1,
+      "roles": {
+        "executable_reference": 1
+      }
+    },
+    "SEAL-GLASS-004": {
+      "auditStatus": "reference_only",
+      "identifierKinds": {
+        "standard_error_code": 1
+      },
+      "locations": [
+        {
+          "identifierKind": "standard_error_code",
+          "line": 97,
+          "path": "Seal/Features/Glass/SealGlassPolicy.swift",
+          "role": "executable_reference",
+          "semanticFields": [],
+          "semanticValues": {},
+          "source": "case .experimentCacheNotFound: \"SEAL-GLASS-004\""
+        }
+      ],
+      "occurrenceCount": 1,
+      "roles": {
+        "executable_reference": 1
+      }
+    },
+    "SEAL-GLASS-005": {
+      "auditStatus": "reference_only",
+      "identifierKinds": {
+        "standard_error_code": 1
+      },
+      "locations": [
+        {
+          "identifierKind": "standard_error_code",
+          "line": 98,
+          "path": "Seal/Features/Glass/SealGlassPolicy.swift",
+          "role": "executable_reference",
+          "semanticFields": [],
+          "semanticValues": {},
+          "source": "case .versionTooOld: \"SEAL-GLASS-005\""
+        }
+      ],
+      "occurrenceCount": 1,
+      "roles": {
+        "executable_reference": 1
+      }
+    },
+    "SEAL-GLASS-006": {
+      "auditStatus": "reference_only",
+      "identifierKinds": {
+        "standard_error_code": 1
+      },
+      "locations": [
+        {
+          "identifierKind": "standard_error_code",
+          "line": 99,
+          "path": "Seal/Features/Glass/SealGlassPolicy.swift",
+          "role": "executable_reference",
+          "semanticFields": [],
+          "semanticValues": {},
+          "source": "case .targetRunning: \"SEAL-GLASS-006\""
+        }
+      ],
+      "occurrenceCount": 1,
+      "roles": {
+        "executable_reference": 1
+      }
+    },
+    "SEAL-GLASS-007": {
+      "auditStatus": "reference_only",
+      "identifierKinds": {
+        "standard_error_code": 1
+      },
+      "locations": [
+        {
+          "identifierKind": "standard_error_code",
+          "line": 100,
+          "path": "Seal/Features/Glass/SealGlassPolicy.swift",
+          "role": "executable_reference",
+          "semanticFields": [],
+          "semanticValues": {},
+          "source": "case .containerNotFound: \"SEAL-GLASS-007\""
+        }
+      ],
+      "occurrenceCount": 1,
+      "roles": {
+        "executable_reference": 1
+      }
+    },
+    "SEAL-GLASS-008": {
+      "auditStatus": "reference_only",
+      "identifierKinds": {
+        "standard_error_code": 1
+      },
+      "locations": [
+        {
+          "identifierKind": "standard_error_code",
+          "line": 101,
+          "path": "Seal/Features/Glass/SealGlassPolicy.swift",
+          "role": "executable_reference",
+          "semanticFields": [],
+          "semanticValues": {},
+          "source": "case .unknown: \"SEAL-GLASS-008\""
+        }
+      ],
+      "occurrenceCount": 1,
+      "roles": {
+        "executable_reference": 1
+      }
+    },
     "SEAL-HISTORY-001": {
       "auditStatus": "reference_only",
       "identifierKinds": {
@@ -10086,7 +10254,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 553,
+          "line": 577,
           "path": "Seal/Features/Apps/AppsRootView.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -16906,7 +17074,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 981,
+          "line": 1005,
           "path": "Seal/Features/Apps/AppsRootView.swift",
           "role": "structured_failure_emission",
           "semanticFields": [],
@@ -18521,18 +18689,18 @@
       "contracted": 80,
       "diagnostic_only": 12,
       "mixed": 7,
-      "reference_only": 330,
+      "reference_only": 338,
       "unreviewed": 105
     },
     "identifierKinds": {
       "diagnostic_tag": 79,
       "legacy_error_identifier": 10,
-      "standard_error_code": 1079
+      "standard_error_code": 1087
     },
-    "occurrences": 1168,
+    "occurrences": 1176,
     "roles": {
       "comment_reference": 144,
-      "executable_reference": 241,
+      "executable_reference": 249,
       "failure_emission_candidate": 277,
       "internal_event_or_log": 269,
       "structured_failure_emission": 237
@@ -18542,6 +18710,6 @@
       "withExplicitSemantics": 106,
       "withoutExplicitSemantics": 131
     },
-    "uniqueIdentifiers": 537
+    "uniqueIdentifiers": 545
   }
 }

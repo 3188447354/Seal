@@ -1,3 +1,10 @@
+# 2026-12-17｜微信/QQ 液态玻璃 Swift 层与 UI 入口（1.1.10）
+
+现象：MJ 定范围只做微信（com.tencent.xin 含 Seal 签多开）与 QQ（com.tencent.mqq 含多开）液态玻璃开关，其他应用不显示、不读、不碰；ObjC 核心由另一路移植在 Seal/Features/Glass/Core/，本轮做 Swift 判据/服务/UI/测试/文档。
+根因：无既有入口——已安装列表只有 Seal 签记录，App Store 版微信/QQ 不出现；也没有指定名单判据、版本门槛与 diagnostic 分类，核心层失败无从映射成用户文案。
+修复：新增 SealGlassPolicy 纯判据层（指定名单写死、original 精确匹配 + mapped/preferred 前缀兜底恢复记录、微信 8.0.81/QQ 9.3.95/iOS 27 门槛、App Store 版版本未知不假装判、diagnostic 关键词分类）；SealGlassService 异步调 SealGlassCore（detached 不堵 UI、目标运行中按进程名先拦、失败映射 SEAL-GLASS-001~008 并区分通道不可用/通配符签名/carrier 未设置/未登录无缓存/版本太旧/运行中/容器缺失/未知）；AppsRootView 已安装列表长按菜单加「开启/关闭液态玻璃」（状态后台 inspect 缓存、菜单不卡、点后确认框报真实状态并说明完全退出与备份还原、失败走 viewModel.alertFailure），App Store 版微信/QQ 经 weixin://、mqq:// 探测（project.yml + Info.plist 加 LSApplicationQueriesSchemes）且无同 ID 记录时加指定应用行（标 App Store 来源）；署名 WCLab/hotd0g/GlassForSlabs 进 GPL-3.0 组与 ThirdPartyNotices；错误码登记 docs/error-catalog/glass.json 并再生 help-index 与 error-code-inventory；守卫新增 R149 三断言 + 三变异；版本升 1.1.10。涉及文件：Seal/Features/Glass/SealGlassPolicy.swift、SealGlassService.swift、Seal/Features/Apps/AppsRootView.swift、SealTests/Glass/SealGlassPolicyTests.swift、project.yml、Seal/Resources/Info.plist、Seal/Features/Settings/OpenSourceLicensesView.swift、Seal/Resources/ThirdPartyNotices.txt、docs/error-catalog/glass.json 及 generated、docs/qa/generated/error-code-inventory.json、Scripts/verify-release-safety.py、Config/Version.xcconfig、RELEASE_NOTES.md。
+验证：error_catalog validate 通过（55 条）并再生 help-index；error_code_inventory 再生（545 码/1176 处，含 1.1.9 遗留的 SEAL-BOX-504 注释引用漂移一并同步）；R149 三断言本地等价复算全过、三变异均被判别；plist/YAML 解析与括号平衡静态检查通过。本地工作树缺 Vendor/Minimuxer，守卫 violations 全量跑不了（首个 load 即缺文件），只验了 R149 本体；本地无 Swift 编译器，未编译未真机，SealGlassCore 接口按契约与 Core 头文件核对（isProcessRunning 传进程名 WeChat/QQ），待 CI 编译与真机验长按开/关、App Store 版行、运行中拦截与各失败文案。未推送、未出 IPA。
+
 # 2026-12-16｜Box 1.1.8 客启动必报 SEAL-BOX-504（entitlements 无槽位误判）
 
 现象：MJ 真机 1.1.8 box.log 先 SEAL-BOX-501（本机无同证书，登录/导入后消失），之后两个不同客连续 5 次 SEAL-BOX-504，客打不开；1.1.1 时客能打开。

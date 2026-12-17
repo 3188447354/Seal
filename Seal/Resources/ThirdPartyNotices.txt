@@ -26,6 +26,12 @@ https://github.com/apple/swift-asn1
 GPL-3.0
 SideSign
 https://github.com/SideStore/SideSign
+WCLab — Liquid Glass core (hotd0g channel, WeChat experiment cache engine), adapted for Seal.
+https://github.com/huami1314/WCLab
+hotd0g — original channel implementation.
+https://github.com/lostfnm/hotd0g
+GlassForSlabs — QQ Liquid Glass configuration read/write, adapted for Seal.
+https://github.com/VincentGan260/GlassForSlabs
 
 AGPL-3.0
 LiveContainer — LCAppInfo.m metadata accessors, adapted for Seal.

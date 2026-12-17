@@ -8075,6 +8075,40 @@ def violations(load=read):
           "`CMAKE_OSX_DEPLOYMENT_TARGET` 不够，必须验**产物机器码**；"
           "否则「声明了 17.4、却编出带 LSE 的库」这类事故会原样重演")
 
+    # ── R149：2026-12-17 微信/QQ 液态玻璃（指定名单定死）──
+    # 范围只认微信/QQ（含 Seal 签多开）：名单、版本门槛、长按入口、
+    # URL scheme 探测声明、错误码与 GPL 署名缺一不可，防悄悄扩围或漏登记。
+    r149_policy = strip_comments(load("Seal/Features/Glass/SealGlassPolicy.swift"))
+    r149_service = strip_comments(load("Seal/Features/Glass/SealGlassService.swift"))
+    r149_apps = strip_comments(load("Seal/Features/Apps/AppsRootView.swift"))
+    r149_project = load("project.yml")
+    r149_catalog = load("docs/error-catalog/glass.json")
+    check('case .weChat: "com.tencent.xin"' in r149_policy
+          and 'case .qq: "com.tencent.mqq"' in r149_policy
+          and 'case .weChat: "8.0.81"' in r149_policy
+          and 'case .qq: "9.3.95"' in r149_policy
+          and "static let minimumSystemMajorVersion = 27" in r149_policy
+          and "SealGlassCore.isProcessRunning(target.kind.processName)" in r149_service,
+          "R149①: 液态玻璃指定名单必须写死微信/QQ、版本门槛 8.0.81/9.3.95/iOS 27，"
+          "且写入前必须按进程名拦运行中目标 ✗ —— 扩围到其他应用或漏拦运行中都会写坏目标数据")
+    check("Button(glassMenuTitle(for: glassTarget))" in r149_apps
+          and "SealGlassPolicy.target(forRecord: app)" in r149_apps
+          and "glassAppStoreRow(target)" in r149_apps
+          and "LSApplicationQueriesSchemes" in r149_project
+          and "- weixin" in r149_project
+          and "- mqq" in r149_project,
+          "R149②: 已安装列表必须有微信/QQ 长按液态玻璃入口与 App Store 版行，"
+          "且 project.yml 必须声明 weixin/mqq 探测 scheme ✗ —— 缺声明 canOpenURL 恒假、"
+          "App Store 版行永远不出现")
+    check(all(f'"code": "SEAL-GLASS-00{index}"' in r149_catalog for index in range(1, 9))
+          and all(f'"SEAL-GLASS-00{index}"' in r149_policy for index in range(1, 9))
+          and "huami1314/WCLab" in load("Seal/Features/Settings/OpenSourceLicensesView.swift")
+          and "lostfnm/hotd0g" in load("Seal/Features/Settings/OpenSourceLicensesView.swift")
+          and "VincentGan260/GlassForSlabs" in load("Seal/Resources/ThirdPartyNotices.txt"),
+          "R149③: SEAL-GLASS-001~008 必须在判据层与错误目录双登记，"
+          "且 WCLab/hotd0g/GlassForSlabs GPL 署名必须齐全 ✗ —— 漏登记错误码会让"
+          "弹窗无据可查，漏署名违反 GPL")
+
     handoff_failures = HANDOFF_GUARD["violations"](load)
     checks += 6
     failures.extend(handoff_failures)
@@ -11346,6 +11380,23 @@ def main():
          "await appsViewModel.importSelfUpdateFile(url)",
          "await appsViewModel.importSelectedFile(url, autoOpenSigning: true)",
          "R148②:"),
+
+        # ── R149：微信/QQ 液态玻璃 ──
+        # 指定名单被改名/扩围 ⇒ R149① 报红。
+        ("Seal/Features/Glass/SealGlassPolicy.swift",
+         'case .weChat: "com.tencent.xin"',
+         'case .weChat: "com.tencent.xin2"',
+         "R149①:"),
+        # 长按液态玻璃入口被摘掉 ⇒ R149② 报红。
+        ("Seal/Features/Apps/AppsRootView.swift",
+         "Button(glassMenuTitle(for: glassTarget))",
+         "Button(glassMenuTitle(for: glassTarget) + \"\")",
+         "R149②:"),
+        # 错误码登记被改号 ⇒ R149③ 报红。
+        ("docs/error-catalog/glass.json",
+         '"code": "SEAL-GLASS-001"',
+         '"code": "SEAL-GLASS-101"',
+         "R149③:"),
 
         # ── R113：导入按钮真液态玻璃 ──
         # ① 退回手贴 glassEffect（假玻璃又回来了）⇒ R113① 报红。
