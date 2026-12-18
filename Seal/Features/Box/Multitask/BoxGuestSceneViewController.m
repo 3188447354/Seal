@@ -87,10 +87,10 @@ static void BoxAppendLogLine(NSString *path, NSString *entry) {
 
 @implementation BoxGuestSceneViewController
 
-// The side dock owns the left screen edge; defer the system edge
+// The side dock owns both screen edges; defer the system edge
 // gesture there so it cannot steal the dock's pull-out pan.
 - (UIRectEdge)preferredScreenEdgesDeferringSystemGestures {
-    return UIRectEdgeLeft;
+    return UIRectEdgeLeft | UIRectEdgeRight;
 }
 
 + (void)boxLog:(NSString *)line {

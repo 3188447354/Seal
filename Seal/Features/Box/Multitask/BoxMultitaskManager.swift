@@ -556,6 +556,7 @@ final class BoxMultitaskManager: NSObject, ObservableObject {
                 snapshot.frame = window.bounds
                 snapshot.autoresizingMask = [.flexibleWidth, .flexibleHeight]
                 snapshot.isOpaque = true
+                snapshot.isUserInteractionEnabled = false
                 snapshot.backgroundColor = .black
                 window.addSubview(snapshot)
                 switchSnapshot?.removeFromSuperview()
