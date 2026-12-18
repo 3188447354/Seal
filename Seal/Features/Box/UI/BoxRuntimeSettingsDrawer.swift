@@ -15,15 +15,9 @@ struct BoxRuntimeSettingsDrawer: View {
             VStack(spacing: 14) {
                 SealAppOperationCard {
                     choiceRow(.mode)
-                    divider
-                    choiceRow(.renderer)
-                    divider
-                    choiceRow(.architecture)
                 }
 
                 SealAppOperationCard {
-                    toggleRow(.jit)
-                    divider
                     toggleRow(.diagnostics)
                     divider
                     toggleRow(.crashCapture)
@@ -155,19 +149,13 @@ struct BoxRuntimeSettingsDrawer: View {
             BoxRuntimeSettingsDrawer(
                 presentation: .init(
                     choices: [
-                        .mode: .init(currentID: "process", options: [
-                            .init(id: "process", title: "独立进程"),
-                            .init(id: "auto", title: "自动")
-                        ]),
-                        .renderer: .init(currentID: "native", options: [
-                            .init(id: "native", title: "原生")
-                        ]),
-                        .architecture: .init(currentID: "auto", options: [
-                            .init(id: "auto", title: "自动")
+                        .mode: .init(currentID: "multitask", options: [
+                            .init(id: "multitask", title: "多任务"),
+                            .init(id: "classic", title: "经典")
                         ])
                     ],
-                    toggles: [.jit: true, .diagnostics: false, .crashCapture: true, .background: true],
-                    editableChoices: [.mode, .renderer, .architecture],
+                    toggles: [.diagnostics: false, .crashCapture: true, .background: true],
+                    editableChoices: [.mode],
                     editableToggles: Set(BoxRuntimeToggleField.allCases),
                     isolationTitle: "当前容器", permissionsTitle: "系统默认", isRunning: false
                 ),

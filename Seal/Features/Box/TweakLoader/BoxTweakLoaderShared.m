@@ -69,7 +69,7 @@ static NSString *BoxEnvString(const char *name) {
 // captured host home. Return-to-host steps must land in the host log:
 // on device the classic return produced no log lines at all, so which
 // return path ran (host symbol vs fallback) was unknowable.
-static void BoxTweakLog(NSString *line) {
+void BoxTweakLog(NSString *line) {
     NSString *root = BoxEnvString("BOX_ROOT_PATH");
     if (!root.length) {
         NSString *hostHome = BoxEnvString("BOX_HOST_HOME");

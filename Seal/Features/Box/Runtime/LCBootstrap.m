@@ -47,6 +47,27 @@ NSDictionary *boxGuestContainerInfo;
 NSString *boxGuestAppIdValue;
 NSString *boxLaunchURLValue;
 
+static void BoxReturnLog(NSString *line);
+static NSUncaughtExceptionHandler *boxGuestExceptionHandler;
+static BOOL boxCrashCaptureEnabled = YES;
+static void BoxCrashCaptureHandler(NSException *exception) {
+    BoxReturnLog([NSString stringWithFormat:
+        @"guest crash captured name=%@ reason=%@ stack=%@",
+        exception.name, exception.reason,
+        [exception.callStackSymbols componentsJoinedByString:@" | "]]);
+    if (boxGuestExceptionHandler) {
+        boxGuestExceptionHandler(exception);
+    }
+}
+static void BoxHookSetUncaughtExceptionHandler(NSUncaughtExceptionHandler *handler) {
+    // Crash capture on: chain the guest handler behind the recorder.
+    // Off: guest handler is ignored (previous behaviour).
+    boxGuestExceptionHandler = boxCrashCaptureEnabled ? handler : nil;
+    if (boxCrashCaptureEnabled) {
+        NSSetUncaughtExceptionHandler(BoxCrashCaptureHandler);
+    }
+}
+
 // Defined in Tweaks/NSUserDefaults.m; see the comment there.
 extern _Thread_local bool boxHostPrefsBypass;
 
@@ -778,8 +799,30 @@ static NSString *invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     // Guest extensions (helperProcessesSupport/LivePlugIn) and the
     // LiveProcess NSURLSession hook are phase 2; not installed here.
 
-    // Ignore setting handler from guest app
-    litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, NSSetUncaughtExceptionHandler, hook_do_nothing, nil);
+    // Runtime settings (host-mirrored into LCContainerInfo):
+    // diagnostics gates detailed guest box.log lines + plugin
+    // injection detail; crash capture chains the guest exception
+    // handler behind a box.log recorder instead of ignoring it.
+    {
+        id crashValue = boxGuestContainerInfo[@"boxCrashCapture"];
+        boxCrashCaptureEnabled = [crashValue isKindOfClass:NSNumber.class]
+            ? [crashValue boolValue] : YES;
+        BOOL diagnostics = BoxPlistBool(boxGuestContainerInfo, @"boxDiagnostics");
+        if (diagnostics) {
+            setenv("BOX_DIAGNOSTICS", "1", 1);
+            BoxReturnLog([NSString stringWithFormat:
+                @"guest diagnostics on bundle=%@ crashCapture=%d liveprocess=%d",
+                boxGuestAppIdValue, boxCrashCaptureEnabled,
+                getenv("BOX_LIVEPROCESS") != NULL]);
+        } else {
+            unsetenv("BOX_DIAGNOSTICS");
+        }
+        if (boxCrashCaptureEnabled) {
+            NSSetUncaughtExceptionHandler(BoxCrashCaptureHandler);
+        }
+    }
+    litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, NSSetUncaughtExceptionHandler,
+                           BoxHookSetUncaughtExceptionHandler, nil);
 
     DyldHooksInit(BoxPlistBool(boxGuestAppInfo, @"hideLiveContainer"), false,
                   BoxPlistUnsigned(boxGuestAppInfo, @"spoofSDKVersion"));

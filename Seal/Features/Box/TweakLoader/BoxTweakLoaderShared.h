@@ -38,6 +38,10 @@
 //
 
 #import <Foundation/Foundation.h>
+
+/// box.log writer (flock append, redacted); plugin injection results
+/// and return-to-host steps land in the host-visible log.
+void BoxTweakLog(NSString *line);
 #include <objc/runtime.h>
 
 #define BoxPrivClass(name) ((Class)objc_lookUpClass(#name))

@@ -20,6 +20,9 @@ struct BoxLibraryHomeView: View {
     @State private var noticeQueue: [String] = []
     @State private var isLoading = true
     @State private var showingLog = false
+    @State private var settingsVersion = 0
+    @State private var pluginVersion = 0
+    @State private var pluginCounts: [UUID: Int] = [:]
     @State private var pendingLaunch: BoxLaunchURLRequest?
 
     private var busy: Bool { progress != nil || launchTask != nil || containerWork }
@@ -37,12 +40,17 @@ struct BoxLibraryHomeView: View {
     }
 
     private var rowModels: [BoxAppRowModel] {
+        _ = settingsVersion
+        _ = pluginVersion
         let healthy = records.map { record in
             BoxAppRowModel(
                 id: record.id, name: record.name, version: record.version,
                 bundleIdentifier: record.bundleIdentifier, iconData: record.iconData,
                 packageSize: record.size, usesCustomIcon: nil,
                 containerPresentation: containerSnapshots[record.id],
+                runtimeSettingsPresentation: BoxRuntimeSettingsStore.presentation(
+                    appID: record.id, isRunning: isRunning(record.id)),
+                pluginCount: pluginCounts[record.id] ?? 0,
                 isRunning: isRunning(record.id)
             )
         }
@@ -163,6 +171,43 @@ struct BoxLibraryHomeView: View {
                         await refreshLibrary()
                     } catch { enqueueNotice(message(for: error)) }
                 }
+            },
+            onRuntimeSettingsAction: { app, action in
+                let settings = BoxRuntimeSettingsStore.apply(action, appID: app.id)
+                settingsVersion += 1
+                Task {
+                    try? await library.updateGuestRuntimeFlags(
+                        appID: app.id, diagnostics: settings.diagnostics,
+                        crashCapture: settings.crashCapture)
+                }
+            },
+            pluginHandlers: { app in
+                BoxPluginHandlers(
+                    load: { await library.plugins(appID: app.id) },
+                    importPlugin: { url in try await library.importPlugin(appID: app.id, from: url) },
+                    toggle: { plugin, enabled in
+                        try await library.setPlugin(appID: app.id, name: plugin.name, enabled: enabled)
+                    },
+                    delete: { plugin in try await library.deletePlugin(appID: app.id, name: plugin.name) },
+                    onChanged: { pluginVersion += 1; Task { await refreshPluginCounts() } })
+            },
+            onNameSave: { app, name in
+                do {
+                    let updated = try await library.renameApp(appID: app.id, name: name)
+                    if let index = records.firstIndex(where: { $0.id == app.id }) {
+                        records[index] = updated
+                    }
+                    return true
+                } catch { return false }
+            },
+            onIconSave: { app, data in
+                do {
+                    let updated = try await library.setAppIcon(appID: app.id, iconData: data)
+                    if let index = records.firstIndex(where: { $0.id == app.id }) {
+                        records[index] = updated
+                    }
+                    return true
+                } catch { return false }
             },
             onShowLog: { showingLog = true },
             onAppManage: { app in
@@ -424,10 +469,24 @@ struct BoxLibraryHomeView: View {
             }
             let liveIDs = Set(records.map(\.id))
             containerSnapshots = snapshots.filter { liveIDs.contains($0.key) }
+            var counts: [UUID: Int] = [:]
+            for record in records {
+                counts[record.id] = await library.plugins(appID: record.id).count
+            }
+            pluginCounts = counts
             if let firstError {
                 enqueueNotice(message(for: firstError))
             }
         } catch { enqueueNotice(message(for: error)) }
+    }
+
+    @MainActor
+    private func refreshPluginCounts() async {
+        var counts: [UUID: Int] = [:]
+        for record in records {
+            counts[record.id] = await library.plugins(appID: record.id).count
+        }
+        pluginCounts = counts
     }
 
     @MainActor

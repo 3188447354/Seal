@@ -1027,6 +1027,144 @@ actor BoxImportLibrary {
         return try BoxLaunchEnvironment.initialize(appID: appID, containerID: index.activeID, libraryRoot: root)
     }
 
+    /// Rename / custom icon: rewrite Record.json atomically and
+    /// refresh the known-record cache; nil icon restores original by
+    /// re-parsing Original.ipa.
+    func renameApp(appID: UUID, name: String) throws -> BoxImportedApp {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { throw BoxImportError.invalidFile }
+        guard let record = try knownRecords[appID] ?? list().first(where: { $0.id == appID }) else {
+            throw BoxImportError.damagedRecord
+        }
+        let updated = BoxImportedApp(
+            id: record.id, name: String(trimmed.prefix(512)), version: record.version,
+            bundleIdentifier: record.bundleIdentifier, size: record.size,
+            iconData: record.iconData, sha256: record.sha256,
+            createdAt: record.createdAt, containerID: record.containerID,
+            warnings: record.warnings)
+        try writeRecord(updated)
+        BoxLog.write("app renamed app=\(appID)")
+        return updated
+    }
+
+    func setAppIcon(appID: UUID, iconData: Data?) throws -> BoxImportedApp {
+        guard let record = try knownRecords[appID] ?? list().first(where: { $0.id == appID }) else {
+            throw BoxImportError.damagedRecord
+        }
+        var icon = iconData
+        if let iconData {
+            guard iconData.count <= 1024 * 1024 else { throw BoxImportError.invalidFile }
+        } else {
+            let original = root.appendingPathComponent(appID.uuidString, isDirectory: true)
+                .appendingPathComponent("Original.ipa")
+            icon = (try? IPAParserService().parse(url: original))?.iconData
+                .flatMap { $0.count <= 1024 * 1024 ? $0 : nil }
+        }
+        let updated = BoxImportedApp(
+            id: record.id, name: record.name, version: record.version,
+            bundleIdentifier: record.bundleIdentifier, size: record.size,
+            iconData: icon, sha256: record.sha256,
+            createdAt: record.createdAt, containerID: record.containerID,
+            warnings: record.warnings)
+        try writeRecord(updated)
+        BoxLog.write("app icon updated app=\(appID) custom=\(iconData != nil)")
+        return updated
+    }
+
+    private func writeRecord(_ record: BoxImportedApp) throws {
+        let metadata = root.appendingPathComponent(record.id.uuidString, isDirectory: true)
+            .appendingPathComponent("Record.json")
+        try JSONEncoder().encode(record).write(to: metadata, options: .atomic)
+        try protector.protect(metadata)
+        knownRecords[record.id] = record
+    }
+
+    /// Mirror diagnostics/crash-capture into every container plist of
+    /// the app so the guest bootstrap reads the current values.
+    func updateGuestRuntimeFlags(appID: UUID, diagnostics: Bool,
+                                 crashCapture: Bool) throws {
+        guard let record = try knownRecords[appID] ?? list().first(where: { $0.id == appID }) else {
+            throw BoxImportError.damagedRecord
+        }
+        let store = containerStore(record)
+        let index = try store.load()
+        for entry in index.entries {
+            let directory = root.appendingPathComponent(record.id.uuidString, isDirectory: true)
+                .appendingPathComponent("Containers", isDirectory: true)
+                .appendingPathComponent(entry.id.uuidString, isDirectory: true)
+            try BoxLCContainerMetadata.updateRuntimeFlags(
+                directory: directory, diagnostics: diagnostics,
+                crashCapture: crashCapture)
+        }
+        BoxLog.write("runtime flags mirrored app=\(appID) diagnostics=\(diagnostics) crash=\(crashCapture)")
+    }
+
+    // MARK: - Per-guest plugins (Tweaks folder, TweakLoader injected)
+
+    private func tweaksDirectory(appID: UUID) -> URL {
+        root.appendingPathComponent(appID.uuidString, isDirectory: true)
+            .appendingPathComponent("Tweaks", isDirectory: true)
+    }
+
+    func plugins(appID: UUID) -> [BoxPlugin] {
+        let directory = tweaksDirectory(appID: appID)
+        let names = (try? files.contentsOfDirectory(atPath: directory.path)) ?? []
+        return names.compactMap { name -> BoxPlugin? in
+            if name == "TweakLoader.dylib" { return nil }
+            if name.hasSuffix(".dylib") {
+                return BoxPlugin(name: name, enabled: true)
+            }
+            if name.hasSuffix(".dylib.disabled") {
+                return BoxPlugin(name: String(name.dropLast(".disabled".count)),
+                                 enabled: false)
+            }
+            return nil
+        }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+
+    func importPlugin(appID: UUID, from source: URL) throws -> [BoxPlugin] {
+        let name = source.lastPathComponent
+        guard name.hasSuffix(".dylib"), name != "TweakLoader.dylib",
+              !name.contains("/") else { throw BoxImportError.invalidFile }
+        let directory = tweaksDirectory(appID: appID)
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
+        let destination = directory.appendingPathComponent(name)
+        let disabled = directory.appendingPathComponent(name + ".disabled")
+        for existing in [destination, disabled] where files.fileExists(atPath: existing.path) {
+            try files.removeItem(at: existing)
+        }
+        let scoped = source.startAccessingSecurityScopedResource()
+        defer { if scoped { source.stopAccessingSecurityScopedResource() } }
+        try files.copyItem(at: source, to: destination)
+        BoxLog.write("plugin imported app=\(appID) name=\(name)")
+        return plugins(appID: appID)
+    }
+
+    func setPlugin(appID: UUID, name: String, enabled: Bool) throws -> [BoxPlugin] {
+        let directory = tweaksDirectory(appID: appID)
+        let enabledURL = directory.appendingPathComponent(name)
+        let disabledURL = directory.appendingPathComponent(name + ".disabled")
+        if enabled, files.fileExists(atPath: disabledURL.path) {
+            try files.moveItem(at: disabledURL, to: enabledURL)
+        } else if !enabled, files.fileExists(atPath: enabledURL.path) {
+            try files.moveItem(at: enabledURL, to: disabledURL)
+        }
+        BoxLog.write("plugin \(enabled ? "enabled" : "disabled") app=\(appID) name=\(name)")
+        return plugins(appID: appID)
+    }
+
+    func deletePlugin(appID: UUID, name: String) throws -> [BoxPlugin] {
+        let directory = tweaksDirectory(appID: appID)
+        for candidate in [name, name + ".disabled"] {
+            let url = directory.appendingPathComponent(candidate)
+            if files.fileExists(atPath: url.path) {
+                try files.removeItem(at: url)
+            }
+        }
+        BoxLog.write("plugin deleted app=\(appID) name=\(name)")
+        return plugins(appID: appID)
+    }
+
     private func containerStore(_ record: BoxImportedApp) -> BoxContainerStore {
         BoxContainerStore(appDirectory: root.appendingPathComponent(record.id.uuidString, isDirectory: true), record: record)
     }

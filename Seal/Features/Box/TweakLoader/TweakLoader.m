@@ -52,9 +52,11 @@ static NSString *BoxLoadTweakAtURL(NSURL *url) {
     const char *error = dlerror();
     if (handle) {
         NSLog(@"Loaded tweak %@", tweak);
+        BoxTweakLog([NSString stringWithFormat:@"plugin injected name=%@ ok=1", tweak]);
         return nil;
     } else if (error) {
         NSLog(@"Error: %s", error);
+        BoxTweakLog([NSString stringWithFormat:@"plugin injected name=%@ ok=0 error=%s", tweak, error]);
         return @(error);
     } else {
         NSLog(@"Error: dlopen(%@): Unknown error because dlerror() returns NULL", tweak);
@@ -217,6 +219,9 @@ static void BoxTweakLoaderConstructor(void) {
         }
         if ([name hasSuffix:@".disabled"]) {
             NSLog(@"Skipping disabled global tweak %@", name);
+            if (getenv("BOX_DIAGNOSTICS")) {
+                BoxTweakLog([NSString stringWithFormat:@"plugin skipped disabled name=%@", name]);
+            }
             continue;
         }
         NSString *error = BoxLoadTweakAtURL(fileURL);

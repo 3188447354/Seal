@@ -50,6 +50,13 @@ final class BoxMultitaskManager: NSObject, ObservableObject {
     /// Closed guests whose process exit has not been observed yet.
     private var terminating: [UUID: BoxGuestSceneViewController] = [:]
     private var visibleContainerID: UUID?
+    /// Per-container background keep-alive (runtime setting): off
+    /// means returning home closes the guest instead of hiding it.
+    private var keepAliveByContainer: [UUID: Bool] = [:]
+
+    func setKeepAlive(containerID: UUID, keepAlive: Bool) {
+        keepAliveByContainer[containerID] = keepAlive
+    }
     private var desiredVisibleContainerID: UUID?
     private var presentationTransitionInFlight = false
     private var presentationTransitionGeneration = 0
@@ -585,6 +592,12 @@ final class BoxMultitaskManager: NSObject, ObservableObject {
     /// The guest process keeps running.
     func hideVisibleGuest() {
         fadeSwitchSnapshot()
+        if let visible = visibleContainerID ?? desiredVisibleContainerID,
+           keepAliveByContainer[visible] == false {
+            BoxLog.write("background keep-alive off, closing guest container=\(visible)")
+            close(containerID: visible)
+            return
+        }
         desiredVisibleContainerID = nil
         reconcilePresentation()
     }

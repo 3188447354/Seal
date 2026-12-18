@@ -25,6 +25,7 @@ struct BoxAppActionDrawer: View {
     var onContainerAction: ((BoxContainerAction, String?, URL?) async throws -> BoxContainerOperationResult)? = nil
 
     var onRuntimeSettingsAction: ((BoxRuntimeSettingsAction) -> Void)? = nil
+    var pluginHandlers: BoxPluginHandlers? = nil
     var onNameSave: ((String) async -> Bool)? = nil
     var onIconSave: ((Data?) async -> Bool)? = nil
 
@@ -39,6 +40,7 @@ struct BoxAppActionDrawer: View {
 
     @State private var showsContainers = false
     @State private var showsRuntimeSettings = false
+    @State private var showsPlugins = false
 
     @State private var unavailableTitle: String?
     @State private var confirmsRemoval = false
@@ -51,6 +53,15 @@ struct BoxAppActionDrawer: View {
                     onBack: { showsContainers = false },
                     onAction: onContainerAction
                 )
+            } else if showsPlugins, let pluginHandlers {
+                BoxPluginsDrawer(
+                    appName: app.name, isRunning: app.isRunning,
+                    load: pluginHandlers.load,
+                    onImport: pluginHandlers.importPlugin,
+                    onToggle: pluginHandlers.toggle,
+                    onDelete: pluginHandlers.delete,
+                    onBack: { showsPlugins = false },
+                    onChanged: pluginHandlers.onChanged)
             } else if showsRuntimeSettings {
                 BoxRuntimeSettingsDrawer(
                     presentation: app.runtimeSettingsPresentation,
@@ -200,7 +211,7 @@ struct BoxAppActionDrawer: View {
                         divider
                         actionRow(.runtime, value: app.displayedRuntimeModeTitle ?? "—")
                     }
-                    if let pluginCount = app.pluginCount, !app.isDamaged {
+                    if let pluginCount = app.pluginCount, pluginHandlers != nil, !app.isDamaged {
                         divider
                         actionRow(.plugins, value: "\(pluginCount) 个")
                     }
@@ -273,6 +284,7 @@ struct BoxAppActionDrawer: View {
             else if action == .icon { if !isSavingIcon { showsIconSelector = true } }
             else if action == .containers { showsContainers = true }
             else if action == .runtime { showsRuntimeSettings = true }
+            else if action == .plugins { showsPlugins = true }
             else if let onAction { onAction(action) }
             else { unavailableTitle = action.rawValue }
         } label: {
@@ -281,6 +293,15 @@ struct BoxAppActionDrawer: View {
         .buttonStyle(.plain)
         .accessibilityIdentifier("box-drawer-row-" + action.rawValue)
     }
+}
+
+/// Real plugin operations for one guest, supplied by the library owner.
+struct BoxPluginHandlers {
+    var load: () async -> [BoxPlugin]
+    var importPlugin: (URL) async throws -> [BoxPlugin]
+    var toggle: (BoxPlugin, Bool) async throws -> [BoxPlugin]
+    var delete: (BoxPlugin) async throws -> [BoxPlugin]
+    var onChanged: () -> Void = {}
 }
 
 #if DEBUG

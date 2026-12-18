@@ -12,13 +12,17 @@ enum BoxLCContainerMetadata {
                                          keychainGroupId: Int = -1,
                                          isolateAppGroup: Bool = false,
                                          spoofIdentifierForVendor: Bool = false,
-                                         spoofedIdentifier: String? = nil) throws -> Data {
+                                         spoofedIdentifier: String? = nil,
+                                         diagnostics: Bool = false,
+                                         crashCapture: Bool = true) throws -> Data {
         var infoDict: [String: Any] = [
             "appIdentifier" : appIdentifier,
             "name" : name,
             "keychainGroupId" : keychainGroupId,
             "isolateAppGroup" : isolateAppGroup,
-            "spoofIdentifierForVendor": spoofIdentifierForVendor
+            "spoofIdentifierForVendor": spoofIdentifierForVendor,
+            "boxDiagnostics": diagnostics,
+            "boxCrashCapture": crashCapture
         ]
         if let spoofedIdentifier {
             infoDict["spoofedIdentifierForVendor"] = spoofedIdentifier
@@ -43,6 +47,8 @@ enum BoxLCContainerMetadata {
         var isolateAppGroup = false
         var spoofIdentifierForVendor = false
         var spoofedIdentifier: String?
+        var diagnostics = false
+        var crashCapture = true
         var existingData: Data?
         if try FileManager.default.contentsOfDirectory(atPath: directory.path).contains(filename) {
             let existing = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
@@ -56,6 +62,8 @@ enum BoxLCContainerMetadata {
                 isolateAppGroup = (dict["isolateAppGroup"] as? NSNumber)?.boolValue ?? false
                 spoofIdentifierForVendor =
                     (dict["spoofIdentifierForVendor"] as? NSNumber)?.boolValue ?? false
+                diagnostics = (dict["boxDiagnostics"] as? NSNumber)?.boolValue ?? false
+                crashCapture = (dict["boxCrashCapture"] as? NSNumber)?.boolValue ?? true
                 if let spoofed = dict["spoofedIdentifierForVendor"] as? String,
                    !spoofed.isEmpty, spoofed.count <= 128 {
                     spoofedIdentifier = spoofed
@@ -67,8 +75,30 @@ enum BoxLCContainerMetadata {
             keychainGroupId: keychainGroupId,
             isolateAppGroup: isolateAppGroup,
             spoofIdentifierForVendor: spoofIdentifierForVendor,
-            spoofedIdentifier: spoofedIdentifier)
+            spoofedIdentifier: spoofedIdentifier,
+            diagnostics: diagnostics, crashCapture: crashCapture)
         if existingData == data { return }
+        try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+}
+
+
+extension BoxLCContainerMetadata {
+    /// Mirror host runtime-settings toggles into the container plist the
+    /// guest bootstrap reads; other fields preserved verbatim.
+    static func updateRuntimeFlags(directory: URL, diagnostics: Bool,
+                                   crashCapture: Bool) throws {
+        let url = directory.appendingPathComponent(filename)
+        var dict: [String: Any] = [:]
+        if let data = try? Data(contentsOf: url),
+           let plist = try? PropertyListSerialization.propertyList(from: data, format: nil),
+           let existing = plist as? [String: Any] {
+            dict = existing
+        }
+        dict["boxDiagnostics"] = diagnostics
+        dict["boxCrashCapture"] = crashCapture
+        let data = try PropertyListSerialization.data(
+            fromPropertyList: dict, format: .binary, options: 0)
         try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
 }

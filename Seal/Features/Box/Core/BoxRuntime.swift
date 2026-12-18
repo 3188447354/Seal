@@ -155,7 +155,8 @@ final class BoxRuntime: ObservableObject {
             // A guest-to-guest open-url can only be delivered by the
             // classic path today; multitask has no open-url channel, so
             // do not silently drop it there.
-            if openURL == nil {
+            let settings = BoxRuntimeSettingsStore.load(appID: ticket.appID)
+            if openURL == nil, settings.mode != "classic" {
                 BoxLog.write("launch app=\(ticket.appID) container=\(ticket.containerID), trying multitask")
                 let result = await BoxMultitaskManager.shared.launch(
                     appID: ticket.appID, containerID: ticket.containerID)
@@ -165,7 +166,12 @@ final class BoxRuntime: ObservableObject {
                     }
                     throw CancellationError()
                 }
-                if result == .started { return .running }
+                if result == .started {
+                    BoxMultitaskManager.shared.setKeepAlive(
+                        containerID: ticket.containerID,
+                        keepAlive: settings.backgroundKeepAlive)
+                    return .running
+                }
                 if result == .cancelled { return .cancelled }
                 // Multitask failed: record SEAL-BOX-512, consume any
                 // box.error the extension bootstrap left behind (it must

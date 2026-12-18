@@ -13,9 +13,9 @@ struct BoxAppRowModel: Identifiable, Equatable {
     var usesCustomIcon: Bool? = nil
     var activeContainerName: String? = nil
     var runtimeModeTitle: String? = nil
-    var pluginCount: Int? = nil
     var containerPresentation: BoxContainerPresentation? = nil
     var runtimeSettingsPresentation: BoxRuntimeSettingsPresentation? = nil
+    var pluginCount: Int? = nil
     var isRunning: Bool = false
     var isDamaged: Bool = false
 
@@ -51,14 +51,15 @@ struct BoxHomeView: View {
     var onLaunch: ((BoxAppRowModel) -> Void)? = nil
     var onAppAction: ((BoxAppRowModel, BoxAppDrawerAction) -> Void)? = nil
     var onContainerAction: ((BoxAppRowModel, BoxContainerAction, String?, URL?) async throws -> BoxContainerOperationResult)? = nil
+    var onCloseGuest: ((BoxAppRowModel) -> Void)? = nil
+    var onClearData: ((BoxAppRowModel) -> Void)? = nil
+    var onDeleteApp: ((BoxAppRowModel) -> Void)? = nil
     var onRuntimeSettingsAction: ((BoxAppRowModel, BoxRuntimeSettingsAction) -> Void)? = nil
+    var pluginHandlers: ((BoxAppRowModel) -> BoxPluginHandlers)? = nil
     var onNameSave: ((BoxAppRowModel, String) async -> Bool)? = nil
     var onIconSave: ((BoxAppRowModel, Data?) async -> Bool)? = nil
     var onShowLog: (() -> Void)? = nil
     var onAppManage: ((BoxAppRowModel) -> Void)? = nil
-    var onCloseGuest: ((BoxAppRowModel) -> Void)? = nil
-    var onClearData: ((BoxAppRowModel) -> Void)? = nil
-    var onDeleteApp: ((BoxAppRowModel) -> Void)? = nil
 
     @State private var query = ""
     @State private var selectedApp: BoxAppRowModel?
@@ -166,6 +167,7 @@ struct BoxHomeView: View {
                     } },
                     onContainerAction: onContainerAction.map { action in { operation, name, backup in try await action(app, operation, name, backup) } },
                     onRuntimeSettingsAction: onRuntimeSettingsAction.map { action in { action(app, $0) } },
+                    pluginHandlers: pluginHandlers?(app),
                     onNameSave: onNameSave.map { save in { name in await save(app, name) } },
                     onIconSave: onIconSave.map { save in { data in await save(app, data) } }
                 )
