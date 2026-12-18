@@ -49,6 +49,17 @@ final_checksum=""
 final_manifest="$output_dir/latest.json"
 public_base="${SEAL_PUBLIC_BASE_URL:-https://zs.mjorb.eu.cc}"
 
+# The renewal shortcut is a signed binary; on branches where it could not
+# be pushed as-is it travels as base64 text and is materialised here,
+# before XcodeGen/the build, so the folder resource contains the real
+# file. No-op when the binary is already present (normal trees).
+shortcut_dir="$repo_root/Seal/Resources/RenewalShortcuts/4c8e5550243f0c39d929d35b5e8496a9818739b9cabbf69cbffd693048e6bb4c"
+if [[ ! -s "$shortcut_dir/SealRenewal.shortcut" && -s "$shortcut_dir/SealRenewal.shortcut.b64" ]]; then
+  python3 -c 'import base64,pathlib,sys; p=pathlib.Path(sys.argv[1]); p.with_suffix("").write_bytes(base64.b64decode(p.read_text()))' \
+    "$shortcut_dir/SealRenewal.shortcut.b64"
+fi
+rm -f "$shortcut_dir/SealRenewal.shortcut.b64"
+
 # Fail before compiling if local Anisette resources cannot be packaged.
 anisette_src="$repo_root/Seal/Resources/Anisette"
 for library in libCoreADI.so libstoreservicescore.so; do
