@@ -771,6 +771,7 @@ static NSString *invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     // that its constructor will actually read (see above).
     [NSUserDefaults.standardUserDefaults setObject:boxGuestAppIdValue forKey:@"boxGuestAppId"];
     [NSUserDefaults.standardUserDefaults synchronize];
+    SecTaskGuestHooksInit();
     SecItemGuestHooksInit();
     NSFMGuestHooksInit();
     initDead10ccFix();
