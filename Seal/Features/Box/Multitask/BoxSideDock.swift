@@ -57,6 +57,20 @@ final class BoxSideDockView: UIView {
     /// is delivered like any other touch (the old host-overlay home
     /// button proved overlay touches work).
     private let edgeStripView = UIView()
+    private let rightStripView = UIView()
+    /// Which edge the dock lives on (MJ 2026-12-18: right-hand use).
+    /// Both edges pull the dock out on their own side; the last used
+    /// side is remembered and the handle sits there.
+    private enum DockSide { case left, right }
+    private var side: DockSide =
+        UserDefaults.standard.string(forKey: "box.dock.side") == "right"
+        ? .right : .left
+    private var sideSign: CGFloat { side == .left ? 1 : -1 }
+    private func setSide(_ newSide: DockSide) {
+        side = newSide
+        UserDefaults.standard.set(
+            newSide == .right ? "right" : "left", forKey: "box.dock.side")
+    }
     private let handleView = UIVisualEffectView(effect: nil)
     private let dockView = UIView()
     private let glassView = UIVisualEffectView(effect: nil)
@@ -166,6 +180,9 @@ final class BoxSideDockView: UIView {
         edgeStripView.backgroundColor = .clear
         edgeStripView.isOpaque = false
         addSubview(edgeStripView)
+        rightStripView.backgroundColor = .clear
+        rightStripView.isOpaque = false
+        addSubview(rightStripView)
         addSubview(handleView)
         // Strip stays below dock/name pill so open-dock touches hit
         // items, not the strip; hitTest routes collapsed edge
@@ -174,15 +191,17 @@ final class BoxSideDockView: UIView {
         bringSubviewToFront(namePill)
         bringSubviewToFront(handleView)
 
-        let edgePan = UIPanGestureRecognizer(
-            target: self, action: #selector(edgePanChanged(_:)))
-        edgePan.maximumNumberOfTouches = 1
-        edgePan.cancelsTouchesInView = true
-        edgePan.delaysTouchesBegan = false
-        edgeStripView.addGestureRecognizer(edgePan)
-
-        let handleTap = UITapGestureRecognizer(target: self, action: #selector(handleTapped))
-        edgeStripView.addGestureRecognizer(handleTap)
+        for strip in [edgeStripView, rightStripView] {
+            let edgePan = UIPanGestureRecognizer(
+                target: self, action: #selector(edgePanChanged(_:)))
+            edgePan.maximumNumberOfTouches = 1
+            edgePan.cancelsTouchesInView = true
+            edgePan.delaysTouchesBegan = false
+            strip.addGestureRecognizer(edgePan)
+            let handleTap = UITapGestureRecognizer(
+                target: self, action: #selector(handleTapped(_:)))
+            strip.addGestureRecognizer(handleTap)
+        }
 
         let dockPan = UIPanGestureRecognizer(target: self, action: #selector(dockPanChanged(_:)))
         dockPan.cancelsTouchesInView = true
@@ -214,6 +233,9 @@ final class BoxSideDockView: UIView {
         if point.x < 32 {
             return edgeStripView
         }
+        if point.x > bounds.width - 32 {
+            return rightStripView
+        }
         return nil
     }
 
@@ -223,13 +245,17 @@ final class BoxSideDockView: UIView {
         super.layoutSubviews()
         dimView.frame = bounds
         edgeStripView.frame = CGRect(x: 0, y: 0, width: 32, height: bounds.height)
+        rightStripView.frame = CGRect(
+            x: bounds.width - 32, y: 0, width: 32, height: bounds.height)
         if !loggedLayout, bounds.width > 0 {
             loggedLayout = true
             BoxLog.write("dock layout bounds=\(Int(bounds.width))x\(Int(bounds.height)) strip=32x\(Int(bounds.height))")
         }
         let handleHeight: CGFloat = 110
-        handleView.frame = CGRect(x: 0, y: (bounds.height - handleHeight) / 2,
-                                  width: 12, height: handleHeight)
+        handleView.frame = CGRect(
+            x: side == .left ? 0 : bounds.width - 12,
+            y: (bounds.height - handleHeight) / 2,
+            width: 12, height: handleHeight)
         layoutDock()
     }
 
@@ -351,7 +377,9 @@ final class BoxSideDockView: UIView {
         let centerY = min(max(bounds.height / 2, safe.top + height / 2 + 8),
                           bounds.height - safe.bottom - height / 2 - 8)
         // Reveal: slides in from off-edge with a slight scale settle.
-        let revealX = -dockWidth - 16 + (dockWidth + 24) * progress
+        let revealX = side == .left
+            ? -dockWidth - 16 + (dockWidth + 24) * progress
+            : bounds.width + 16 - (dockWidth + 24) * progress
         let settleScale = 0.94 + 0.06 * progress
         dockView.frame = CGRect(x: revealX, y: centerY - height / 2,
                                 width: dockWidth, height: height)
@@ -362,7 +390,7 @@ final class BoxSideDockView: UIView {
         dimView.isHidden = progress <= 0.01
         handleView.alpha = 1 - progress
         handleView.transform = CGAffineTransform(
-            translationX: -10 * progress, y: 0)
+            translationX: -10 * progress * sideSign, y: 0)
 
         var y = dockPaddingY
         for (index, view) in targets.enumerated() {
@@ -374,7 +402,7 @@ final class BoxSideDockView: UIView {
             }
             let size = baseIcon * view.scale
             // Magnified icons bulge right, out of the dock, like Mac.
-            let bulge = (view.scale - 1) * 20
+            let bulge = (view.scale - 1) * 20 * sideSign
             let iconX = (dockWidth - size) / 2 + bulge
             view.frame = CGRect(x: 0, y: y, width: dockWidth, height: size)
             view.iconView.frame = CGRect(x: iconX, y: 0, width: size, height: size)
@@ -414,7 +442,9 @@ final class BoxSideDockView: UIView {
         let pillHeight: CGFloat = 26
         let itemCenterY = dockView.frame.minY + view.frame.midY
         namePill.frame = CGRect(
-            x: dockView.frame.maxX + 18 + (1 - strength) * -8,
+            x: side == .left
+                ? dockView.frame.maxX + 18 + (1 - strength) * -8
+                : dockView.frame.minX - 18 - pillWidth + (1 - strength) * 8,
             y: itemCenterY - pillHeight - 14,
             width: pillWidth, height: pillHeight)
         namePill.alpha = strength * progress
@@ -506,7 +536,8 @@ final class BoxSideDockView: UIView {
         let location = gesture.location(in: self)
         switch gesture.state {
         case .began:
-            BoxLog.write("dock edge pan began")
+            setSide(gesture.view === rightStripView ? .right : .left)
+            BoxLog.write("dock edge pan began side=\(side == .right ? "right" : "left")")
             setGuestInteractionEnabled(false)
             rebuildItems()
             phase = .pulling
@@ -516,7 +547,7 @@ final class BoxSideDockView: UIView {
             startDisplayLinkIfNeeded()
         case .changed:
             // Finger owns reveal 1:1, rubber-banded past fully open.
-            let raw = translation.x / openThreshold
+            let raw = translation.x * sideSign / openThreshold
             progress = raw <= 1 ? max(0, raw) : 1 + (raw - 1) * 0.18
             progressTarget = progress
             if progress > 0.55 {
@@ -531,18 +562,19 @@ final class BoxSideDockView: UIView {
         case .ended, .cancelled, .failed:
             setGuestInteractionEnabled(true)
             let velocity = gesture.velocity(in: self)
-            let pulledBack = location.x < 26
+            let pulledBack = side == .left
+                ? location.x < 26 : location.x > bounds.width - 26
             if phase == .scrubbing, !pulledBack,
                let nearestIndex, allTargets.indices.contains(nearestIndex),
                nearestDistance() < 72 {
                 activate(allTargets[nearestIndex])
-            } else if pulledBack || (progress < 0.5 && velocity.x < 420) {
+            } else if pulledBack || (progress < 0.5 && velocity.x * sideSign < 420) {
                 closeDock(cancelled: phase == .scrubbing)
             } else {
                 // Released open without scrubbing: pin it, tap to pick.
                 phase = .settling
                 progressTarget = 1
-                progressVelocity = max(0, velocity.x / openThreshold) * 0.6
+                progressVelocity = max(0, velocity.x * sideSign / openThreshold) * 0.6
                 fingerY = nil
                 nearestIndex = nil
                 impactHaptic.impactOccurred(intensity: 0.6)
@@ -567,8 +599,8 @@ final class BoxSideDockView: UIView {
             fingerY = location.y - dockView.frame.minY
             // Dragging left off the dock = pull back to cancel.
             let translation = gesture.translation(in: self)
-            if translation.x < -30 {
-                progress = max(0, 1 + (translation.x + 30) / openThreshold)
+            if translation.x * sideSign < -30 {
+                progress = max(0, 1 + (translation.x * sideSign + 30) / openThreshold)
             } else {
                 progress = 1
             }
@@ -577,7 +609,8 @@ final class BoxSideDockView: UIView {
             layoutDock()
         case .ended, .cancelled, .failed:
             setGuestInteractionEnabled(true)
-            if location.x < 26 || progress < 0.5 {
+            if (side == .left ? location.x < 26
+                    : location.x > bounds.width - 26) || progress < 0.5 {
                 closeDock(cancelled: true)
             } else if let nearestIndex,
                       allTargets.indices.contains(nearestIndex),
@@ -595,8 +628,9 @@ final class BoxSideDockView: UIView {
         }
     }
 
-    @objc private func handleTapped() {
-        BoxLog.write("dock handle tapped")
+    @objc private func handleTapped(_ gesture: UITapGestureRecognizer) {
+        setSide(gesture.view === rightStripView ? .right : .left)
+        BoxLog.write("dock handle tapped side=\(side == .right ? "right" : "left")")
         rebuildItems()
         phase = .settling
         progressTarget = 1
