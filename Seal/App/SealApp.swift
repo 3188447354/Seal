@@ -237,3 +237,5 @@ enum SealRuntimeCapabilities {
         ].joined(separator: "，")
     }
 }
+
+// wd-box 1.1.3 packaging
