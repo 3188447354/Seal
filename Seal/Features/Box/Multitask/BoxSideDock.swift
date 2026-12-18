@@ -76,7 +76,10 @@ final class BoxSideDockView: UIView {
     private var progressVelocity: CGFloat = 0
     private var fingerY: CGFloat?              // in dock coords, scrubbing
     private var nearestIndex: Int?             // index into allTargets
-    private var displayLink: CADisplayLink?
+    /// nonisolated(unsafe)：deinit 是非隔离上下文，不能访问 @MainActor
+    /// 隔离的 non-Sendable 属性；CADisplayLink.invalidate() 线程安全，
+    /// 且 displayLink 只在主 actor 上赋值/置空，deinit 时无并发访问。
+    nonisolated(unsafe) private var displayLink: CADisplayLink?
     private var lastFrameTime: CFTimeInterval = 0
     private let selectionHaptic = UISelectionFeedbackGenerator()
     private let impactHaptic = UIImpactFeedbackGenerator(style: .medium)
