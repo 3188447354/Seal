@@ -23,6 +23,10 @@ public final class CodeSigner {
         password: String = "",
         teamID: String? = nil,
         options: CodeSigningOptions = [],
+        // Box 客签名（LiveContainer 模型）：整包每个 Mach-O 的 identifier 都用
+        // 宿主 bundle ID，覆盖各自 Info.plist 的 CFBundleIdentifier 与文件名。
+        // 默认 nil 时行为与原签名链完全一致。
+        identifierOverride: String? = nil,
         entitlementProvider: @escaping (String) -> String,
         onDiagnostic: @Sendable (String) -> Void = { _ in },
         progress: @escaping () -> Void
@@ -45,6 +49,7 @@ public final class CodeSigner {
                 customTeamID: teamID,
                 cmsSigner: cmsSigner,
                 options: options,
+                identifierOverride: identifierOverride,
                 entitlementProvider: entitlementProvider, onDiagnostic: onDiagnostic
             )
             progress()
@@ -58,6 +63,7 @@ public final class CodeSigner {
                 customTeamID: teamID,
                 cmsSigner: cmsSigner,
                 options: options,
+                identifierOverride: identifierOverride,
                 entitlementProvider: entitlementProvider, onDiagnostic: onDiagnostic
             )
             progress()
@@ -70,6 +76,7 @@ public final class CodeSigner {
             customTeamID: teamID,
             cmsSigner: cmsSigner,
             options: options,
+            identifierOverride: identifierOverride,
             entitlementProvider: entitlementProvider, onDiagnostic: onDiagnostic
         )
         progress()
@@ -179,6 +186,7 @@ public final class CodeSigner {
         customTeamID: String? = nil,
         cmsSigner: CMSSigner?,
         options: CodeSigningOptions = [],
+        identifierOverride: String? = nil,
         entitlementProvider: (String) -> String,
         onDiagnostic: @Sendable (String) -> Void = { _ in }
     ) throws {
@@ -236,6 +244,12 @@ public final class CodeSigner {
             try? fileManager.createDirectory(at: codeSigDir, withIntermediateDirectories: true)
             let codeResURL = codeSigDir.appendingPathComponent("CodeResources")
             try resData.write(to: codeResURL, options: .atomic)
+        }
+
+        // Box 客签名：identifierOverride 非空时覆盖 Info.plist 的
+        // CFBundleIdentifier 与文件名，整包统一为宿主 bundle ID。
+        if let override = identifierOverride, !override.isEmpty {
+            bundleID = override
         }
 
         // Query entitlements from provider
