@@ -38,6 +38,7 @@ enum BoxContainerAction: Equatable, Sendable {
     case importBackup
     case exportBackup(UUID)
     case clearCache(UUID)
+    case clearData(UUID)
     case delete(UUID)
 }
 
@@ -62,7 +63,7 @@ struct BoxContainerPresentation: Equatable, Sendable {
             return id != activeContainerID
                 && containers.contains { $0.id == id }
                 && (activeContainerID == nil || current?.isRunning == false)
-        case .clone(let id), .rename(let id), .exportBackup(let id), .clearCache(let id):
+        case .clone(let id), .rename(let id), .exportBackup(let id), .clearCache(let id), .clearData(let id):
             return current?.id == id && current?.isRunning == false
         case .delete(let id):
             return containers.count > 1 && current?.id == id && current?.isRunning == false

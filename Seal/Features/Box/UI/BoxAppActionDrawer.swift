@@ -159,7 +159,7 @@ struct BoxAppActionDrawer: View {
     private var operationDrawer: some View {
         SealDrawer(title: "应用操作", heightTier: .standard, appliesFixedHeight: false) {
             VStack(spacing: 14) {
-                SealAppOperationIdentity(name: app.name, subtitle: app.identitySubtitle) {
+                SealAppOperationIdentity(name: app.name, subtitle: app.identitySubtitle, isRunning: app.isRunning) {
                     AppIconThumbnail(primary: app.iconData, size: 56) {
                         Image(systemName: "app.fill")
                             .resizable()

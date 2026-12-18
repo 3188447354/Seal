@@ -5,6 +5,9 @@ import SwiftUI
 struct SealAppOperationIdentity<Icon: View>: View {
     let name: String
     let subtitle: String
+    /// Right-side status dot (Box drawer): green running, grey
+    /// stopped; nil hides it (signing drawer unchanged).
+    var isRunning: Bool? = nil
     @ViewBuilder let icon: () -> Icon
 
     var body: some View {
@@ -21,6 +24,14 @@ struct SealAppOperationIdentity<Icon: View>: View {
                     .singleLine()
             }
             Spacer(minLength: 8)
+            if let isRunning {
+                Circle()
+                    .fill(isRunning
+                          ? Color(red: 0.19, green: 0.82, blue: 0.35)
+                          : Color.secondary.opacity(0.45))
+                    .frame(width: 11, height: 11)
+                    .accessibilityLabel(isRunning ? "运行中" : "未运行")
+            }
         }
     }
 }

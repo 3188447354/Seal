@@ -56,9 +56,14 @@ struct BoxHomeView: View {
     var onIconSave: ((BoxAppRowModel, Data?) async -> Bool)? = nil
     var onShowLog: (() -> Void)? = nil
     var onAppManage: ((BoxAppRowModel) -> Void)? = nil
+    var onCloseGuest: ((BoxAppRowModel) -> Void)? = nil
+    var onClearData: ((BoxAppRowModel) -> Void)? = nil
+    var onDeleteApp: ((BoxAppRowModel) -> Void)? = nil
 
     @State private var query = ""
     @State private var selectedApp: BoxAppRowModel?
+    @State private var confirmingClear: BoxAppRowModel?
+    @State private var confirmingDelete: BoxAppRowModel?
     @State private var unavailable: UnavailableAction?
     @ScaledMetric(relativeTo: .largeTitle) private var titleSize = SealLayout.rootPageTitleSize
 
@@ -121,7 +126,10 @@ struct BoxHomeView: View {
                                                selectedApp = app
                                                onAppManage?(app)
                                            },
-                                           onLaunch: { if let onLaunch { onLaunch(app) } else { unavailable = .launching } })
+                                           onLaunch: { if let onLaunch { onLaunch(app) } else { unavailable = .launching } },
+                                           onClose: { onCloseGuest?(app) },
+                                           onClearData: { confirmingClear = app },
+                                           onDelete: { confirmingDelete = app })
                                 if app.id != filteredApps.last?.id { SealAppListDivider() }
                             }
                         }
@@ -168,6 +176,30 @@ struct BoxHomeView: View {
                 selectedApp = nil
             }
         }
+        .confirmationDialog("清除数据？", isPresented: Binding(
+            get: { confirmingClear != nil },
+            set: { if !$0 { confirmingClear = nil } }
+        ), titleVisibility: .visible) {
+            Button("清除数据", role: .destructive) {
+                if let app = confirmingClear { onClearData?(app) }
+                confirmingClear = nil
+            }
+            Button("取消", role: .cancel) { confirmingClear = nil }
+        } message: {
+            Text("清除「\(confirmingClear?.name ?? "")」的全部数据，应用保留，下次打开为全新状态。")
+        }
+        .confirmationDialog("删除应用？", isPresented: Binding(
+            get: { confirmingDelete != nil },
+            set: { if !$0 { confirmingDelete = nil } }
+        ), titleVisibility: .visible) {
+            Button("删除", role: .destructive) {
+                if let app = confirmingDelete { onDeleteApp?(app) }
+                confirmingDelete = nil
+            }
+            Button("取消", role: .cancel) { confirmingDelete = nil }
+        } message: {
+            Text("删除「\(confirmingDelete?.name ?? "")」将删除其 Box 应用记录及关联数据容器。")
+        }
         .alert(unavailable?.rawValue ?? "Box", isPresented: Binding(
             get: { unavailable != nil },
             set: { if !$0 { unavailable = nil } }
@@ -183,6 +215,9 @@ private struct BoxHomeRow: View {
     let app: BoxAppRowModel
     let onManage: () -> Void
     let onLaunch: () -> Void
+    let onClose: () -> Void
+    let onClearData: () -> Void
+    let onDelete: () -> Void
 
     var body: some View {
         SealAppListRow {
@@ -231,8 +266,15 @@ private struct BoxHomeRow: View {
             .accessibilityIdentifier("box-app-launch")
         }
         .contextMenu {
-            Button("启动应用", action: onLaunch)
-            Button("应用操作", action: onManage)
+            // MJ 2026-12-18: long-press keeps exactly four items.
+            Button("打开", action: onLaunch)
+                .disabled(app.isDamaged)
+            Button("关闭", action: onClose)
+                .disabled(!app.isRunning)
+            Button("清除数据", role: .destructive, action: onClearData)
+                .disabled(app.isRunning || app.isDamaged)
+            Button("删除", role: .destructive, action: onDelete)
+                .disabled(app.isRunning)
         }
     }
 }

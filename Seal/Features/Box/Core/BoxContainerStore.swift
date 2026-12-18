@@ -609,6 +609,31 @@ struct BoxContainerStore {
             for child in try fm.contentsOfDirectory(at: cache, includingPropertiesForKeys: nil) {
                 try fm.removeItem(at: child)
             }
+        case .clearData(let id):
+            try requireCurrent(id)
+            // Clear the guest's data in place: every child goes
+            // except the container metadata plist (rebuilt on next
+            // launch anyway) and a fresh tmp. Removing children
+            // removes links themselves, never their targets, so a
+            // guest-created symlink cannot brick clearing. The
+            // keychain group stays assigned to this container; its
+            // items are purged so login state clears with the data.
+            let container = path(id)
+            try checkedDirectory(container)
+            for child in try fm.contentsOfDirectory(at: container, includingPropertiesForKeys: nil) {
+                if child.lastPathComponent == "LCContainerInfo.plist" { continue }
+                try fm.removeItem(at: child)
+            }
+            try fm.createDirectory(
+                at: container.appendingPathComponent("tmp", isDirectory: true),
+                withIntermediateDirectories: true)
+            if let entry = index.entries.first(where: { $0.id == id }),
+               let group = entry.keychainGroupId,
+               Self.keychainGroupRange.contains(group),
+               let team = BoxKeychainGroups.currentTeamIdentifier() {
+                _ = BoxKeychainGroups.purge(teamIdentifier: team, suffix: group)
+            }
+            notice = "数据已清除，应用保留，下次打开为全新状态。"
         case .exportBackup(let id):
             try requireCurrent(id)
             exported = try exportBackup(id)

@@ -112,6 +112,58 @@ struct BoxLibraryHomeView: View {
                     throw error
                 }
             },
+            onCloseGuest: { app in
+                BoxMultitaskManager.shared.close(appID: app.id)
+                enqueueNotice("客应用已关闭，数据保留。")
+                Task { await refreshLibrary() }
+            },
+            onClearData: { app in
+                guard !busy else {
+                    enqueueNotice("正在处理其他操作，请等它完成后再清除数据。")
+                    return
+                }
+                if isRunning(app.id) {
+                    enqueueNotice("客应用正在运行。请先关闭客应用，再清除数据。")
+                    return
+                }
+                guard let activeID = containerSnapshots[app.id]?.activeContainerID else {
+                    enqueueNotice("容器状态未加载，数据未清除。")
+                    return
+                }
+                containerWork = true
+                Task {
+                    defer { containerWork = false }
+                    do {
+                        let result = try await library.performContainerAction(
+                            appID: app.id, action: .clearData(activeID),
+                            runningContainerIDs: runningContainerIDs)
+                        containerSnapshots[app.id] = result.presentation
+                        enqueueNotice(result.notice ?? "数据已清除。")
+                        await refreshLibrary()
+                    } catch { enqueueNotice(message(for: error)) }
+                }
+            },
+            onDeleteApp: { app in
+                guard !busy else {
+                    enqueueNotice("正在处理其他操作，请等它完成后再删除应用。")
+                    return
+                }
+                if isRunning(app.id) {
+                    enqueueNotice("客应用正在运行。请先关闭客应用，再删除应用。")
+                    return
+                }
+                containerWork = true
+                Task {
+                    defer { containerWork = false }
+                    do {
+                        try await library.deleteApp(app.id, runningContainerIDs: runningContainerIDs)
+                        records.removeAll { $0.id == app.id }
+                        damagedAppIDs.removeAll { $0 == app.id }
+                        containerSnapshots[app.id] = nil
+                        await refreshLibrary()
+                    } catch { enqueueNotice(message(for: error)) }
+                }
+            },
             onShowLog: { showingLog = true },
             onAppManage: { app in
                 // Fresh snapshot when the drawer opens: sizes, active
@@ -165,8 +217,7 @@ struct BoxLibraryHomeView: View {
             }
         }
         .overlay {
-            if let label = runtime.phase.progressTitle ?? progress
-                ?? (launchTask != nil ? "正在处理启动请求" : nil) {
+            if let label = runtime.phase.progressTitle ?? progress {
                 VStack(spacing: 16) {
                     ProgressView(label)
                         .accessibilityIdentifier(launchTask == nil ? "box-import-progress" : "box-launch-progress")

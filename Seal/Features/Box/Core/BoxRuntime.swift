@@ -13,7 +13,12 @@ enum BoxRuntimePhase: Equatable, Sendable {
     case failed(UUID, String)
 
     var progressTitle: String? {
-        if case let .preparing(_, stage) = self { return stage.rawValue }
+        // MJ 2026-12-18: an already-prepared guest opens directly
+        // with no "opening" copy; progress shows only while the
+        // first unpack/sign actually runs.
+        if case let .preparing(_, stage) = self, stage == .signingGuest {
+            return stage.rawValue
+        }
         return nil
     }
 
