@@ -239,3 +239,5 @@ enum SealRuntimeCapabilities {
 }
 
 // wd-box 1.1.3 packaging
+
+// wd-box build trigger 2
