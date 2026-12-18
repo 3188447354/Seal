@@ -15,6 +15,8 @@ public final class ALTAppID: NSObject, NSCopying {
     public var bundleIdentifier: String
     public var expirationDate: Date?
 
+    /// The portal may list disabled features separately from the active subset.
+    public private(set) var advertisedFeatures: Set<String> = []
     public var features: [ALTFeature: Any]
     public var entitlements: [ALTEntitlement: any Sendable]
     public var capabilities: [ALTCapability: Any] = [:]
@@ -81,6 +83,7 @@ public final class ALTAppID: NSObject, NSCopying {
             expirationDate: expirationDate,
             features: resolvedFeatures
         )
+        advertisedFeatures = Set(allFeatures.keys)
     }
 
     // MARK: NSObject
@@ -105,12 +108,14 @@ public final class ALTAppID: NSObject, NSCopying {
     // MARK: NSCopying
 
     public func copy(with zone: NSZone? = nil) -> Any {
-        ALTAppID(
+        let copy = ALTAppID(
             name: name,
             identifier: identifier,
             bundleIdentifier: bundleIdentifier,
             expirationDate: expirationDate,
             features: features
         )
+        copy.advertisedFeatures = advertisedFeatures
+        return copy
     }
 }

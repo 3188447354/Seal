@@ -37,26 +37,71 @@ public struct ALTPhoneVerificationChallenge: Sendable {
     public let loadPhones: @Sendable () async throws -> [ALTTrustedPhone]
     public let sendSMS: @Sendable (Int) async throws -> Void
 
-    fileprivate static func phones(in response: [String: Any]) -> [ALTTrustedPhone] {
-        let rows = (response["trustedPhoneNumbers"] as? [[String: Any]] ?? [])
-            + (response["phoneNumbers"] as? [[String: Any]] ?? [])
-            + ([response["phoneNumber"] as? [String: Any]].compactMap { $0 })
-        var seen = Set<Int>()
-        return rows.compactMap { row in
-            guard let id = (row["id"] as? Int) ?? (row["id"] as? String).flatMap(Int.init), id > 0,
-                  let number = row["lastTwoDigits"] as? String ?? row["obfuscatedNumber"] as? String
-                    ?? row["numberWithDialCode"] as? String else { return nil }
-            let digits = String(number.filter { $0.isASCII && $0.isNumber }.suffix(2))
-            guard digits.count == 2, seen.insert(id).inserted else { return nil }
-            return .init(id: id, lastDigits: digits)
+    // Use only phone records supplied by this authentication challenge. Never infer an ID.
+    static func phones(in response: [String: Any]) -> [ALTTrustedPhone] {
+        var containers = [response] + ["Response", "Status", "bootData"].compactMap {
+            response[$0] as? [String: Any]
         }
+        for key in ["direct", "trustedDeviceVerification", "phoneNumberVerification"] {
+            containers += containers.compactMap { $0[key] as? [String: Any] }
+        }
+        var seen = Set<Int>()
+        var result: [ALTTrustedPhone] = []
+        for container in containers {
+            var rows = (container["trustedPhoneNumbers"] as? [Any] ?? [])
+            rows += container["phoneNumbers"] as? [Any] ?? []
+            if let single = container["phoneNumber"] { rows.append(single) }
+            if let single = container["trustedPhoneNumber"] { rows.append(single) }
+            for case let row as [String: Any] in rows {
+                guard let id = (row["id"] as? Int) ?? (row["id"] as? String)
+                    .flatMap({ Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }),
+                    id > 0, !seen.contains(id) else { continue }
+                for key in ["lastTwoDigits", "obfuscatedNumber", "numberWithDialCode"] {
+                    guard let number = row[key] as? String else { continue }
+                    let digits = String(number.filter { $0.isASCII && $0.isNumber }.suffix(2))
+                    guard digits.count == 2 else { continue }
+                    seen.insert(id)
+                    result.append(.init(id: id, lastDigits: digits))
+                    break
+                }
+            }
+        }
+        return result
     }
+
+    static func phones(inPayload data: Data) -> [ALTTrustedPhone] {
+        let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+            ?? (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any]
+        if let object { return phones(in: object) }
+
+        // Some trusted-device replies embed the challenge in an inert JSON script.
+        // Only read that block. Never execute HTML or search display text for numbers.
+        guard data.count <= 2_000_000, let html = String(data: data, encoding: .utf8),
+              let tag = html.range(of: #"<script\b(?=[^>]*\sclass\s*=\s*["']boot_args["'])(?=[^>]*\stype\s*=\s*["']application/json["'])[^>]*>"#, options: [.regularExpression, .caseInsensitive]),
+              let end = html.range(of: "</script>", options: .caseInsensitive, range: tag.upperBound..<html.endIndex),
+              let embedded = try? JSONSerialization.jsonObject(with: Data(html[tag.upperBound..<end.lowerBound].utf8)) as? [String: Any]
+        else { return [] }
+        return phones(in: embedded)
+    }
+
 }
 
 private func phoneResponse(for request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+    let stage = request.httpMethod == "PUT" ? "发送短信" : (request.httpMethod == "POST" ? "校验短信" : "读取号码")
+    // Distinguish consecutive requests even when the log store coalesces identical messages.
+    let event = "[AltSign] \(stage) \(UUID().uuidString.prefix(8))"
+    verboseLog("\(event) 开始")
     let session = URLSession(configuration: .ephemeral)
     defer { session.finishTasksAndInvalidate() }
-    let (data, rawResponse) = try await session.data(for: request)
+    let data: Data
+    let rawResponse: URLResponse
+    do {
+        (data, rawResponse) = try await session.data(for: request)
+    } catch {
+        verboseLog("\(event) 传输错误 \((error as NSError).code)")
+        throw error
+    }
+    verboseLog("\(event) HTTP \((rawResponse as? HTTPURLResponse)?.statusCode ?? 0)")
     guard let response = rawResponse as? HTTPURLResponse, (200..<300).contains(response.statusCode) else {
         throw NSError(domain: "AltSign.PhoneVerification", code: (rawResponse as? HTTPURLResponse)?.statusCode ?? 0)
     }
@@ -369,7 +414,7 @@ private extension ALTAppleAPI {
                                            phonePrompt: (@MainActor @Sendable (ALTPhoneVerificationChallenge) async -> ALTPhoneVerificationChallenge.Answer)? = nil,
                                            verificationHandler: @escaping (@escaping (String?) -> Void) -> Void,
                                            completionHandler: @escaping (Result<Void, Error>) -> Void) {
-        verboseLog("[AltSign] requestTrustedDeviceTwoFactorCode starting for dsid: \(dsid)")
+        verboseLog("[AltSign] 开始双重认证")
         let requestURL = URL(string: "https://gsa.apple.com/auth/verify/trusteddevice")!
         let verifyURL = URL(string: "https://gsa.apple.com/grandslam/GsService2/validate")!
 
@@ -378,12 +423,7 @@ private extension ALTAppleAPI {
         let requestCodeHandler: (Data?, URLResponse?, Error?) -> Void = { data, response, error in
             let httpResponse = response as? HTTPURLResponse
             let statusCode = httpResponse?.statusCode ?? 0
-            let responseStr = data != nil ? self.formatPayloadJSON(data!) : "nil"
-            if let error {
-                verboseLog("[AltSign] requestTrustedDeviceTwoFactorCode request code task failed: \(error) (status: \(statusCode))")
-            } else {
-                verboseLog("[AltSign] requestTrustedDeviceTwoFactorCode request code task succeeded (status: \(statusCode), response: \(responseStr))")
-            }
+            if let httpResponse { verboseLog("[AltSign] trusted-device response HTTP \(httpResponse.statusCode)") }
             do {
                 let deviceCodeAvailable = !requiresSMS && (isCodeAlreadySent ||
                     (error == nil && (200..<300).contains(statusCode)))
@@ -408,7 +448,7 @@ private extension ALTAppleAPI {
 
                                 guard let responseDictionary = self.parsePlistOrJSON(data) else {
                                     let rawVerifyStr = self.formatPayloadJSON(data)
-                                    verboseLog("[AltSign] requestTrustedDeviceTwoFactorCode verify response is invalid: \(rawVerifyStr)")
+                                    verboseLog("[AltSign] 设备验证码响应格式异常")
                                     throw ALTServerError.invalidResponseFormat(rawPayload: rawVerifyStr)
                                 }
 
@@ -449,15 +489,30 @@ private extension ALTAppleAPI {
                 let phoneVerifyRequest = self.makeTwoFactorCodeRequest(
                     url: phoneURL.appendingPathComponent("securitycode"),
                     dsid: dsid, idmsToken: idmsToken, anisetteData: anisetteData)
+                // The trusted-device reply can carry the phone list even when the original
+                // login challenge did not. Reuse it before issuing another read-only request.
+                let devicePhones: [ALTTrustedPhone]
+                if error == nil, (200..<300).contains(statusCode), let data {
+                    devicePhones = ALTPhoneVerificationChallenge.phones(inPayload: data)
+                } else {
+                    devicePhones = []
+                }
                 let challenge = ALTPhoneVerificationChallenge(
                     requiresSMS: requiresSMS,
                     trustedDeviceCodeAvailable: deviceCodeAvailable,
                     loadPhones: {
-                        if !phoneNumbers.isEmpty { return phoneNumbers }
+                        if !devicePhones.isEmpty {
+                            verboseLog("[AltSign] 从设备验证响应读取号码")
+                            return devicePhones
+                        }
+                        if !phoneNumbers.isEmpty {
+                            verboseLog("[AltSign] 从登录响应读取号码")
+                            return phoneNumbers
+                        }
                         let (data, _) = try await phoneResponse(for: phoneRequest)
-                        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-                        let plist = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any]
-                        return ALTPhoneVerificationChallenge.phones(in: json ?? plist ?? [:])
+                        let phones = ALTPhoneVerificationChallenge.phones(inPayload: data)
+                        if phones.isEmpty { verboseLog("[AltSign] 未解析到可选号码") }
+                        return phones
                     },
                     sendSMS: { id in
                         var request = phoneRequest
@@ -517,7 +572,7 @@ private extension ALTAppleAPI {
                                  anisetteData: ALTAnisetteData,
                                  verificationHandler: @escaping (@escaping (String?) -> Void) -> Void,
                                  completionHandler: @escaping (Result<Void, Error>) -> Void) {
-        verboseLog("[AltSign] requestSMSTwoFactorCode starting for dsid: \(dsid)")
+        verboseLog("[AltSign] 开始旧版短信验证")
         let requestURL = URL(string: "https://gsa.apple.com/auth/verify/phone")!
         let verifyURL = URL(string: "https://gsa.apple.com/auth/verify/phone/securitycode")!
 
@@ -539,11 +594,10 @@ private extension ALTAppleAPI {
         let requestCodeTask = freshAuthenticationDataTask(with: request) { data, response, error in
             let httpResponse = response as? HTTPURLResponse
             let statusCode = httpResponse?.statusCode ?? 0
-            let responseStr = data != nil ? self.formatPayloadJSON(data!) : "nil"
             if let error {
                 verboseLog("[AltSign] requestSMSTwoFactorCode request code task failed: \(error) (status: \(statusCode))")
             } else {
-                verboseLog("[AltSign] requestSMSTwoFactorCode request code task succeeded (status: \(statusCode), response: \(responseStr))")
+                verboseLog("[AltSign] 旧版短信发送 HTTP \(statusCode)")
             }
             do {
                 guard error == nil else { throw error! }

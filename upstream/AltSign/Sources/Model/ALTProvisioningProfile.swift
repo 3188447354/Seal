@@ -21,6 +21,8 @@ public final class ALTProvisioningProfile: NSObject, NSCopying {
 
     public private(set) var creationDate: Date
     public private(set) var expirationDate: Date
+    /// Timestamp of this portal response, separate from the signed profile's CreationDate.
+    public internal(set) var portalResponseDate: Date?
 
     public private(set) var entitlements: [ALTEntitlement: any Sendable]
     public private(set) var certificates: [ALTX509Certificate]
@@ -129,6 +131,7 @@ public final class ALTProvisioningProfile: NSObject, NSCopying {
     public func copy(with zone: NSZone? = nil) -> Any {
         let profile = ALTProvisioningProfile(data: data)!
         profile.identifier = identifier
+        profile.portalResponseDate = portalResponseDate
         return profile
     }
 

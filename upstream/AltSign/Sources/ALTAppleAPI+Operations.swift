@@ -563,6 +563,14 @@ public extension ALTAppleAPI {
                 return nil
             }, error: &error) as? ALTProvisioningProfile
             
+            let timestamp = responseDictionary["creationTimestamp"]
+            if let date = timestamp as? Date {
+                profile?.portalResponseDate = date
+            } else if let text = timestamp as? String {
+                let formatter = ISO8601DateFormatter()
+                formatter.formatOptions.insert(.withFractionalSeconds)
+                profile?.portalResponseDate = formatter.date(from: text) ?? ISO8601DateFormatter().date(from: text)
+            }
             verboseLog("[AltSign] fetchProvisioningProfile completed: \(profile?.name ?? "nil") (error: \(error?.localizedDescription ?? "nil"))")
             completionHandler(profile, error)
         }
