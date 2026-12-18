@@ -46,6 +46,17 @@ final class BoxSideDockView: UIView {
     // MARK: - Subviews
 
     private let dimView = UIView()
+    /// Full-height transparent strip on the left edge carrying the
+    /// pull-out pan + tap. Entry must not depend on
+    /// UIScreenEdgePanGestureRecognizer: on device (1.1.3/1.1.4) the
+    /// edge recognizer never began — touches starting at the edge
+    /// are claimed by the system/hosted-scene path before a
+    /// screen-edge recognizer on an overlay view sees them, and the
+    /// dock gave zero reaction and zero log lines. A plain pan on a
+    /// real subview that hitTest returns for the whole edge strip
+    /// is delivered like any other touch (the old host-overlay home
+    /// button proved overlay touches work).
+    private let edgeStripView = UIView()
     private let handleView = UIVisualEffectView(effect: nil)
     private let dockView = UIView()
     private let glassView = UIVisualEffectView(effect: nil)
@@ -152,15 +163,24 @@ final class BoxSideDockView: UIView {
         handleView.layer.shadowRadius = 6
         handleView.accessibilityLabel = "切换客应用"
         handleView.accessibilityTraits = .button
+        edgeStripView.backgroundColor = .clear
+        edgeStripView.isOpaque = false
+        addSubview(edgeStripView)
         addSubview(handleView)
+        // Strip stays below dock/name pill so open-dock touches hit
+        // items, not the strip; hitTest routes collapsed edge
+        // touches to the strip explicitly.
+        bringSubviewToFront(dockView)
+        bringSubviewToFront(namePill)
+        bringSubviewToFront(handleView)
 
-        let edgePan = UIScreenEdgePanGestureRecognizer(
+        let edgePan = UIPanGestureRecognizer(
             target: self, action: #selector(edgePanChanged(_:)))
-        edgePan.edges = .left
-        addGestureRecognizer(edgePan)
+        edgePan.maximumNumberOfTouches = 1
+        edgeStripView.addGestureRecognizer(edgePan)
 
         let handleTap = UITapGestureRecognizer(target: self, action: #selector(handleTapped))
-        handleView.addGestureRecognizer(handleTap)
+        edgeStripView.addGestureRecognizer(handleTap)
 
         let dockPan = UIPanGestureRecognizer(target: self, action: #selector(dockPanChanged(_:)))
         dockView.addGestureRecognizer(dockPan)
@@ -182,26 +202,30 @@ final class BoxSideDockView: UIView {
             if phase == .pinned { return dimView }
             return nil
         }
-        // Collapsed: the whole left edge (24pt, full height) belongs
-        // to the dock so the screen-edge pan can begin anywhere;
-        // hit-testing only the handle strip starved the gesture
-        // (touches elsewhere fell through to the guest and the dock
-        // never opened on device). Everything right of the edge
-        // still passes through to the guest.
-        if point.x < 24 {
-            let strip = CGRect(x: 0, y: handleView.frame.minY - 30,
-                               width: 28, height: handleView.frame.height + 60)
-            return strip.contains(point) ? handleView : self
+        // Collapsed: the whole left edge strip (28pt, full height)
+        // belongs to the dock; hitTest returns the strip subview
+        // itself so its plain pan/tap recognizers are guaranteed
+        // delivery. Everything right of the strip passes through
+        // to the guest.
+        if point.x < 28 {
+            return edgeStripView
         }
         return nil
     }
 
+    private var loggedLayout = false
+
     override func layoutSubviews() {
         super.layoutSubviews()
         dimView.frame = bounds
-        let handleHeight: CGFloat = 72
+        edgeStripView.frame = CGRect(x: 0, y: 0, width: 28, height: bounds.height)
+        if !loggedLayout, bounds.width > 0 {
+            loggedLayout = true
+            BoxLog.write("dock layout bounds=\(Int(bounds.width))x\(Int(bounds.height)) strip=28x\(Int(bounds.height))")
+        }
+        let handleHeight: CGFloat = 84
         handleView.frame = CGRect(x: 0, y: (bounds.height - handleHeight) / 2,
-                                  width: 6, height: handleHeight)
+                                  width: 8, height: handleHeight)
         layoutDock()
     }
 
@@ -461,7 +485,7 @@ final class BoxSideDockView: UIView {
 
     // MARK: - Gestures
 
-    @objc private func edgePanChanged(_ gesture: UIScreenEdgePanGestureRecognizer) {
+    @objc private func edgePanChanged(_ gesture: UIPanGestureRecognizer) {
         let translation = gesture.translation(in: self)
         let location = gesture.location(in: self)
         switch gesture.state {

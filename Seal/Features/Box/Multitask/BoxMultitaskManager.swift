@@ -496,6 +496,7 @@ final class BoxMultitaskManager: NSObject, ObservableObject {
         }
         dockViews[containerID] = dock
         vc.hostOverlayView = dock
+        BoxLog.write("side dock installed container=\(containerID) frame=\(Int(dock.frame.width))x\(Int(dock.frame.height))")
     }
 
     private func dockItems(currentContainerID: UUID) -> [BoxDockItem] {
