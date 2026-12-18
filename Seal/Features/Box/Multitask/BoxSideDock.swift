@@ -175,6 +175,10 @@ final class BoxSideDockView: UIView {
         handleView.layer.shadowColor = UIColor.black.cgColor
         handleView.layer.shadowOpacity = 0.55
         handleView.layer.shadowRadius = 6
+        // MJ 2026-12-18: no visible handle bar. Both edge strips
+        // are full-height and pull the dock out from anywhere along
+        // either edge; the handle view stays hidden for good.
+        handleView.isHidden = true
         handleView.accessibilityLabel = "切换客应用"
         handleView.accessibilityTraits = .button
         edgeStripView.backgroundColor = .clear
