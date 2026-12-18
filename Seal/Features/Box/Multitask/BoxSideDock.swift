@@ -34,13 +34,13 @@ final class BoxSideDockView: UIView {
 
     // MARK: - Layout constants (Mac Dock proportions, vertical)
 
-    private let baseIcon: CGFloat = 44
-    private let maxMagnification: CGFloat = 0.62
-    private let magnificationSigma: CGFloat = 58
-    private let itemSpacing: CGFloat = 15
-    private let dockWidth: CGFloat = 78
-    private let dockPaddingY: CGFloat = 16
-    private let separatorHeight: CGFloat = 17
+    private let baseIcon: CGFloat = 38
+    private let maxMagnification: CGFloat = 0.95
+    private let magnificationSigma: CGFloat = 46
+    private let itemSpacing: CGFloat = 12
+    private let dockWidth: CGFloat = 66
+    private let dockPaddingY: CGFloat = 12
+    private let separatorHeight: CGFloat = 13
     private let openThreshold: CGFloat = 56
 
     // MARK: - Subviews
@@ -134,7 +134,7 @@ final class BoxSideDockView: UIView {
         dockView.alpha = 0
         addSubview(dockView)
 
-        namePill.font = .systemFont(ofSize: 13, weight: .semibold)
+        namePill.font = .systemFont(ofSize: 12, weight: .semibold)
         namePill.textColor = .white
         namePill.textAlignment = .center
         namePill.backgroundColor = UIColor(red: 0.12, green: 0.14, blue: 0.2, alpha: 0.92)
@@ -153,13 +153,13 @@ final class BoxSideDockView: UIView {
         } else {
             handleView.effect = UIBlurEffect(style: .systemUltraThinMaterialLight)
         }
-        handleView.backgroundColor = UIColor.white.withAlphaComponent(0.35)
-        handleView.layer.cornerRadius = 3
+        handleView.backgroundColor = UIColor.white.withAlphaComponent(0.88)
+        handleView.layer.cornerRadius = 6
         handleView.clipsToBounds = true
         handleView.layer.borderWidth = 0.7
-        handleView.layer.borderColor = UIColor.white.withAlphaComponent(0.55).cgColor
+        handleView.layer.borderColor = UIColor.black.withAlphaComponent(0.35).cgColor
         handleView.layer.shadowColor = UIColor.black.cgColor
-        handleView.layer.shadowOpacity = 0.35
+        handleView.layer.shadowOpacity = 0.55
         handleView.layer.shadowRadius = 6
         handleView.accessibilityLabel = "切换客应用"
         handleView.accessibilityTraits = .button
@@ -177,12 +177,16 @@ final class BoxSideDockView: UIView {
         let edgePan = UIPanGestureRecognizer(
             target: self, action: #selector(edgePanChanged(_:)))
         edgePan.maximumNumberOfTouches = 1
+        edgePan.cancelsTouchesInView = true
+        edgePan.delaysTouchesBegan = false
         edgeStripView.addGestureRecognizer(edgePan)
 
         let handleTap = UITapGestureRecognizer(target: self, action: #selector(handleTapped))
         edgeStripView.addGestureRecognizer(handleTap)
 
         let dockPan = UIPanGestureRecognizer(target: self, action: #selector(dockPanChanged(_:)))
+        dockPan.cancelsTouchesInView = true
+        dockPan.delaysTouchesBegan = false
         dockView.addGestureRecognizer(dockPan)
     }
 
@@ -207,7 +211,7 @@ final class BoxSideDockView: UIView {
         // itself so its plain pan/tap recognizers are guaranteed
         // delivery. Everything right of the strip passes through
         // to the guest.
-        if point.x < 28 {
+        if point.x < 32 {
             return edgeStripView
         }
         return nil
@@ -218,14 +222,14 @@ final class BoxSideDockView: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
         dimView.frame = bounds
-        edgeStripView.frame = CGRect(x: 0, y: 0, width: 28, height: bounds.height)
+        edgeStripView.frame = CGRect(x: 0, y: 0, width: 32, height: bounds.height)
         if !loggedLayout, bounds.width > 0 {
             loggedLayout = true
-            BoxLog.write("dock layout bounds=\(Int(bounds.width))x\(Int(bounds.height)) strip=28x\(Int(bounds.height))")
+            BoxLog.write("dock layout bounds=\(Int(bounds.width))x\(Int(bounds.height)) strip=32x\(Int(bounds.height))")
         }
-        let handleHeight: CGFloat = 84
+        let handleHeight: CGFloat = 110
         handleView.frame = CGRect(x: 0, y: (bounds.height - handleHeight) / 2,
-                                  width: 8, height: handleHeight)
+                                  width: 12, height: handleHeight)
         layoutDock()
     }
 
@@ -278,9 +282,9 @@ final class BoxSideDockView: UIView {
         view.iconView.layer.cornerCurve = .continuous
         if isHome {
             view.iconView.image = icon?.withRenderingMode(.alwaysTemplate)
-            view.iconView.tintColor = .white
+            view.iconView.tintColor = UIColor(red: 0.08, green: 0.1, blue: 0.16, alpha: 1)
             view.iconView.contentMode = .center
-            view.iconView.backgroundColor = UIColor.white.withAlphaComponent(0.2)
+            view.iconView.backgroundColor = UIColor.white.withAlphaComponent(0.96)
         } else if let icon {
             view.iconView.image = icon
         } else {
@@ -370,14 +374,14 @@ final class BoxSideDockView: UIView {
             }
             let size = baseIcon * view.scale
             // Magnified icons bulge right, out of the dock, like Mac.
-            let bulge = (view.scale - 1) * 14
+            let bulge = (view.scale - 1) * 20
             let iconX = (dockWidth - size) / 2 + bulge
             view.frame = CGRect(x: 0, y: y, width: dockWidth, height: size)
             view.iconView.frame = CGRect(x: iconX, y: 0, width: size, height: size)
             view.iconView.layer.cornerRadius = view.isHome ? size / 2 : size * 0.24
             if view.isHome {
                 view.iconView.preferredSymbolConfiguration =
-                    UIImage.SymbolConfiguration(pointSize: size * 0.44, weight: .semibold)
+                    UIImage.SymbolConfiguration(pointSize: size * 0.52, weight: .semibold)
             }
             view.fallbackLabel.frame = view.iconView.frame
             view.fallbackLabel.font = .systemFont(
@@ -407,11 +411,11 @@ final class BoxSideDockView: UIView {
         namePill.text = view.name
         namePill.sizeToFit()
         let pillWidth = namePill.bounds.width + 22
-        let pillHeight: CGFloat = 28
+        let pillHeight: CGFloat = 26
         let itemCenterY = dockView.frame.minY + view.frame.midY
         namePill.frame = CGRect(
-            x: dockView.frame.maxX + 12 + (1 - strength) * -8,
-            y: itemCenterY - pillHeight / 2,
+            x: dockView.frame.maxX + 18 + (1 - strength) * -8,
+            y: itemCenterY - pillHeight - 14,
             width: pillWidth, height: pillHeight)
         namePill.alpha = strength * progress
         namePill.transform = CGAffineTransform(
@@ -476,7 +480,7 @@ final class BoxSideDockView: UIView {
             } else {
                 view.targetScale = 1
             }
-            let lerp = 1 - exp(-CGFloat(dt) * 22)
+            let lerp = 1 - exp(-CGFloat(dt) * 30)
             view.scale += (view.targetScale - view.scale) * lerp
         }
         layoutDock()
@@ -485,12 +489,25 @@ final class BoxSideDockView: UIView {
 
     // MARK: - Gestures
 
+    /// While the dock owns a gesture the hosted guest must not also
+    /// receive it (device video 1.1.5: left-edge pull also dragged
+    /// the guest's own back-swipe, page overlapping the dock).
+    /// Sibling subviews of the overlay (the guest scene) stop taking
+    /// touches until the gesture ends; the dock subtree is exempt.
+    private func setGuestInteractionEnabled(_ enabled: Bool) {
+        guard let superview else { return }
+        for sibling in superview.subviews where sibling !== self {
+            sibling.isUserInteractionEnabled = enabled
+        }
+    }
+
     @objc private func edgePanChanged(_ gesture: UIPanGestureRecognizer) {
         let translation = gesture.translation(in: self)
         let location = gesture.location(in: self)
         switch gesture.state {
         case .began:
             BoxLog.write("dock edge pan began")
+            setGuestInteractionEnabled(false)
             rebuildItems()
             phase = .pulling
             progressVelocity = 0
@@ -512,6 +529,7 @@ final class BoxSideDockView: UIView {
             }
             layoutDock()
         case .ended, .cancelled, .failed:
+            setGuestInteractionEnabled(true)
             let velocity = gesture.velocity(in: self)
             let pulledBack = location.x < 26
             if phase == .scrubbing, !pulledBack,
@@ -539,6 +557,7 @@ final class BoxSideDockView: UIView {
         let location = gesture.location(in: self)
         switch gesture.state {
         case .began:
+            setGuestInteractionEnabled(false)
             phase = .scrubbing
             selectionHaptic.prepare()
             startDisplayLinkIfNeeded()
@@ -557,6 +576,7 @@ final class BoxSideDockView: UIView {
             updateNearest()
             layoutDock()
         case .ended, .cancelled, .failed:
+            setGuestInteractionEnabled(true)
             if location.x < 26 || progress < 0.5 {
                 closeDock(cancelled: true)
             } else if let nearestIndex,
@@ -650,6 +670,7 @@ final class BoxSideDockView: UIView {
     /// Manager calls this when the guest is hidden/switched away so a
     /// reopened guest never shows a stale half-open dock.
     func resetCollapsed() {
+        setGuestInteractionEnabled(true)
         phase = .collapsed
         progress = 0
         progressTarget = 0

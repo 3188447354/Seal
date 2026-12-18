@@ -544,13 +544,23 @@ final class BoxMultitaskManager: NSObject, ObservableObject {
             at: returnFlagURL(containerID: containerID))
         if let visible = visibleContainerID,
            let outgoing = controllers[visible],
-           let window = outgoing.view.window,
-           let snapshot = outgoing.view.snapshotView(afterScreenUpdates: false) {
-            snapshot.frame = window.bounds
-            snapshot.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            window.addSubview(snapshot)
-            switchSnapshot?.removeFromSuperview()
-            switchSnapshot = snapshot
+           let window = outgoing.view.window {
+            // Snapshot must not contain the dock overlay itself, or
+            // the closing dock ghosts over the incoming guest.
+            let outgoingDock = dockViews[visible]
+            outgoingDock?.alpha = 0
+            outgoing.view.layoutIfNeeded()
+            let snapshot = outgoing.view.snapshotView(afterScreenUpdates: false)
+            outgoingDock?.alpha = 1
+            if let snapshot {
+                snapshot.frame = window.bounds
+                snapshot.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+                snapshot.isOpaque = true
+                snapshot.backgroundColor = .black
+                window.addSubview(snapshot)
+                switchSnapshot?.removeFromSuperview()
+                switchSnapshot = snapshot
+            }
         }
         desiredVisibleContainerID = containerID
         reconcilePresentation()
@@ -559,10 +569,12 @@ final class BoxMultitaskManager: NSObject, ObservableObject {
     private func fadeSwitchSnapshot() {
         guard let snapshot = switchSnapshot else { return }
         switchSnapshot = nil
-        UIView.animate(withDuration: 0.28, delay: 0,
-                       options: [.curveEaseOut, .allowUserInteraction]) {
+        // Short plain fade, no scale: scaling the outgoing snapshot
+        // double-imaged text/edges over the incoming guest (1.1.5
+        // device video ghosting).
+        UIView.animate(withDuration: 0.16, delay: 0.03,
+                       options: [.curveEaseIn, .allowUserInteraction]) {
             snapshot.alpha = 0
-            snapshot.transform = CGAffineTransform(scaleX: 1.04, y: 1.04)
         } completion: { _ in
             snapshot.removeFromSuperview()
         }
