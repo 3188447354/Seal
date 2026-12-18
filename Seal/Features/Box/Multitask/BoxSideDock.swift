@@ -46,7 +46,7 @@ final class BoxSideDockView: UIView {
     // MARK: - Subviews
 
     private let dimView = UIView()
-    private let handleView = UIView()
+    private let handleView = UIVisualEffectView(effect: nil)
     private let dockView = UIView()
     private let glassView = UIVisualEffectView(effect: nil)
     private let namePill = UILabel()
@@ -135,8 +135,18 @@ final class BoxSideDockView: UIView {
         namePill.alpha = 0
         addSubview(namePill)
 
-        handleView.backgroundColor = UIColor.white.withAlphaComponent(0.85)
-        handleView.layer.cornerRadius = 2.5
+        if #available(iOS 26.0, *) {
+            let glass = UIGlassEffect(style: .regular)
+            glass.isInteractive = true
+            handleView.effect = glass
+        } else {
+            handleView.effect = UIBlurEffect(style: .systemUltraThinMaterialLight)
+        }
+        handleView.backgroundColor = UIColor.white.withAlphaComponent(0.35)
+        handleView.layer.cornerRadius = 3
+        handleView.clipsToBounds = true
+        handleView.layer.borderWidth = 0.7
+        handleView.layer.borderColor = UIColor.white.withAlphaComponent(0.55).cgColor
         handleView.layer.shadowColor = UIColor.black.cgColor
         handleView.layer.shadowOpacity = 0.35
         handleView.layer.shadowRadius = 6
@@ -172,19 +182,26 @@ final class BoxSideDockView: UIView {
             if phase == .pinned { return dimView }
             return nil
         }
-        // Collapsed: generous handle strip (28pt wide, handle height).
-        let strip = CGRect(x: 0, y: handleView.frame.minY - 30,
-                           width: 28, height: handleView.frame.height + 60)
-        if strip.contains(point) { return handleView }
+        // Collapsed: the whole left edge (24pt, full height) belongs
+        // to the dock so the screen-edge pan can begin anywhere;
+        // hit-testing only the handle strip starved the gesture
+        // (touches elsewhere fell through to the guest and the dock
+        // never opened on device). Everything right of the edge
+        // still passes through to the guest.
+        if point.x < 24 {
+            let strip = CGRect(x: 0, y: handleView.frame.minY - 30,
+                               width: 28, height: handleView.frame.height + 60)
+            return strip.contains(point) ? handleView : self
+        }
         return nil
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         dimView.frame = bounds
-        let handleHeight: CGFloat = 56
+        let handleHeight: CGFloat = 72
         handleView.frame = CGRect(x: 0, y: (bounds.height - handleHeight) / 2,
-                                  width: 5, height: handleHeight)
+                                  width: 6, height: handleHeight)
         layoutDock()
     }
 
@@ -449,6 +466,7 @@ final class BoxSideDockView: UIView {
         let location = gesture.location(in: self)
         switch gesture.state {
         case .began:
+            BoxLog.write("dock edge pan began")
             rebuildItems()
             phase = .pulling
             progressVelocity = 0
@@ -534,6 +552,7 @@ final class BoxSideDockView: UIView {
     }
 
     @objc private func handleTapped() {
+        BoxLog.write("dock handle tapped")
         rebuildItems()
         phase = .settling
         progressTarget = 1
@@ -577,6 +596,7 @@ final class BoxSideDockView: UIView {
     }
 
     private func activate(_ view: ItemView) {
+        BoxLog.write("dock activate home=\(view.isHome) name=\(view.name)")
         impactHaptic.impactOccurred(intensity: 0.8)
         // Dock springs away while the switch crossfade runs; the
         // action fires immediately so switching never waits on UI.

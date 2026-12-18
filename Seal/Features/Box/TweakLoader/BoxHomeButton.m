@@ -157,6 +157,11 @@ static const CGFloat BoxHomeButtonMargin = 16.0;
 
 __attribute__((constructor))
 static void BoxHomeButtonInit(void) {
+    // Removed 2026-12-18 (MJ): the in-guest house is gone; returning
+    // to Seal and switching guests go through the host side dock
+    // only. Its return channels were sandbox-dropped anyway
+    // (OSStatus -50 on device).
+    return;
     if (!BoxGuestAppId()) return;
     // Multitask guests already get the host-drawn home button overlay
     // (48pt, Seal process). Installing the in-guest 56pt button too
