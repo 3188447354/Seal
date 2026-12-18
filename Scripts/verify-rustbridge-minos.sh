@@ -4,6 +4,25 @@ set -euo pipefail
 FRAMEWORK_PATH="${1:-Vendor/Minimuxer/RustBridge/lib/RustBridge.xcframework}"
 MAX_IOS_VERSION="${MAX_IOS_VERSION:-17.4}"
 
+# The vendored RustBridge only needs to support the app's deployment
+# target (Config/Base.xcconfig, 17.4 for this tree). A caller asking
+# for a lower ceiling than the deployment target (e.g. Seal's ios.yml
+# MAX_IOS_VERSION=16.0 on the wd-box packaging branch) would reject a
+# correctly-built bridge, so floor the ceiling at the deployment target.
+DEPLOYMENT_TARGET="$(sed -n 's/^[[:space:]]*IPHONEOS_DEPLOYMENT_TARGET[[:space:]]*=[[:space:]]*\([0-9.]*\).*/\1/p' \
+  "$(dirname "$0")/../Config/Base.xcconfig" 2>/dev/null | head -1)"
+if [[ -n "$DEPLOYMENT_TARGET" ]] && python3 - "$DEPLOYMENT_TARGET" "$MAX_IOS_VERSION" <<'PY'
+import sys
+def parse(v):
+    parts = [int(p) for p in v.split('.')[:3]]
+    return tuple(parts + [0] * (3 - len(parts)))
+raise SystemExit(0 if parse(sys.argv[1]) > parse(sys.argv[2]) else 1)
+PY
+then
+  echo "MAX_IOS_VERSION=$MAX_IOS_VERSION is below deployment target $DEPLOYMENT_TARGET; using $DEPLOYMENT_TARGET."
+  MAX_IOS_VERSION="$DEPLOYMENT_TARGET"
+fi
+
 if [[ "$(uname -s)" != "Darwin" ]]; then
   echo "RustBridge minOS verification requires macOS/xcrun vtool." >&2
   exit 2
