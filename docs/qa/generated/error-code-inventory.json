@@ -3100,7 +3100,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 31,
+          "line": 36,
           "path": "Seal/Features/Box/Core/BoxRuntime.swift",
           "role": "executable_reference",
           "semanticFields": [],
@@ -3327,7 +3327,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 32,
+          "line": 37,
           "path": "Seal/Features/Box/Core/BoxRuntime.swift",
           "role": "executable_reference",
           "semanticFields": [],
@@ -3336,7 +3336,7 @@
         },
         {
           "identifierKind": "standard_error_code",
-          "line": 165,
+          "line": 176,
           "path": "Seal/Features/Box/Core/BoxRuntime.swift",
           "role": "comment_reference",
           "semanticFields": [],
@@ -3627,7 +3627,7 @@
       "locations": [
         {
           "identifierKind": "standard_error_code",
-          "line": 30,
+          "line": 35,
           "path": "Seal/Features/Box/Core/BoxRuntime.swift",
           "role": "executable_reference",
           "semanticFields": [],
