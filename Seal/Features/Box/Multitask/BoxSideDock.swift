@@ -208,8 +208,6 @@ final class BoxSideDockView: UIView {
             let edgePan = UIPanGestureRecognizer(
                 target: self, action: #selector(edgePanChanged(_:)))
             edgePan.maximumNumberOfTouches = 1
-            edgePan.cancelsTouchesInView = true
-            edgePan.delaysTouchesBegan = false
             strip.addGestureRecognizer(edgePan)
             let handleTap = UITapGestureRecognizer(
                 target: self, action: #selector(handleTapped(_:)))
@@ -217,8 +215,6 @@ final class BoxSideDockView: UIView {
         }
 
         let dockPan = UIPanGestureRecognizer(target: self, action: #selector(dockPanChanged(_:)))
-        dockPan.cancelsTouchesInView = true
-        dockPan.delaysTouchesBegan = false
         dockView.addGestureRecognizer(dockPan)
     }
 
@@ -231,34 +227,41 @@ final class BoxSideDockView: UIView {
     // touches; everything else passes through to the guest.
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        if phase == .pinned || phase == .scrubbing || progress > 0.05 {
+        if progress > 0.05 {
             if dockView.frame.insetBy(dx: -6, dy: -6).contains(point) {
                 return super.hitTest(point, with: event)
             }
             if phase == .pinned { return dimView }
             return nil
         }
-        // Collapsed: both edge strips (32pt, full height) belong
+        // Collapsed: both edge strips (28pt, full height) belong
         // to the dock; hitTest returns the strip subview itself
         // (1.1.5 proven path) so its plain pan/tap recognizers
         // are guaranteed delivery. Everything between the strips
         // passes through to the guest.
-        if point.x < 32 { return edgeStripView }
-        if point.x > bounds.width - 32 { return rightStripView }
+        if point.x < 28 || point.x > bounds.width - 28 {
+            if !loggedEdgeHit {
+                loggedEdgeHit = true
+                BoxLog.write("dock hitTest edge x=\(Int(point.x))")
+            }
+        }
+        if point.x < 28 { return edgeStripView }
+        if point.x > bounds.width - 28 { return rightStripView }
         return nil
     }
 
     private var loggedLayout = false
+    private var loggedEdgeHit = false
 
     override func layoutSubviews() {
         super.layoutSubviews()
         dimView.frame = bounds
-        edgeStripView.frame = CGRect(x: 0, y: 0, width: 32, height: bounds.height)
+        edgeStripView.frame = CGRect(x: 0, y: 0, width: 28, height: bounds.height)
         rightStripView.frame = CGRect(
-            x: bounds.width - 32, y: 0, width: 32, height: bounds.height)
+            x: bounds.width - 28, y: 0, width: 28, height: bounds.height)
         if !loggedLayout, bounds.width > 0 {
             loggedLayout = true
-            BoxLog.write("dock layout bounds=\(Int(bounds.width))x\(Int(bounds.height)) strip=32x\(Int(bounds.height))")
+            BoxLog.write("dock layout bounds=\(Int(bounds.width))x\(Int(bounds.height)) strip=28x\(Int(bounds.height))")
         }
         let handleHeight: CGFloat = 110
         handleView.frame = CGRect(
@@ -541,18 +544,6 @@ final class BoxSideDockView: UIView {
 
     // MARK: - Gestures
 
-    /// While the dock owns a gesture the hosted guest must not also
-    /// receive it (device video 1.1.5: left-edge pull also dragged
-    /// the guest's own back-swipe, page overlapping the dock).
-    /// Sibling subviews of the overlay (the guest scene) stop taking
-    /// touches until the gesture ends; the dock subtree is exempt.
-    private func setGuestInteractionEnabled(_ enabled: Bool) {
-        guard let superview else { return }
-        for sibling in superview.subviews where sibling !== self {
-            sibling.isUserInteractionEnabled = enabled
-        }
-    }
-
     @objc private func edgePanChanged(_ gesture: UIPanGestureRecognizer) {
         let translation = gesture.translation(in: self)
         let location = gesture.location(in: self)
@@ -560,7 +551,6 @@ final class BoxSideDockView: UIView {
         case .began:
             setSide(location.x > bounds.width / 2 ? .right : .left)
             BoxLog.write("dock edge pan began side=\(side == .right ? "right" : "left")")
-            setGuestInteractionEnabled(false)
             rebuildItems()
             phase = .pulling
             progressVelocity = 0
@@ -582,7 +572,6 @@ final class BoxSideDockView: UIView {
             }
             layoutDock()
         case .ended, .cancelled, .failed:
-            setGuestInteractionEnabled(true)
             let velocity = gesture.velocity(in: self)
             let pulledBack = side == .left
                 ? location.x < 26 : location.x > bounds.width - 26
@@ -611,7 +600,6 @@ final class BoxSideDockView: UIView {
         let location = gesture.location(in: self)
         switch gesture.state {
         case .began:
-            setGuestInteractionEnabled(false)
             phase = .scrubbing
             selectionHaptic.prepare()
             startDisplayLinkIfNeeded()
@@ -630,7 +618,6 @@ final class BoxSideDockView: UIView {
             updateNearest()
             layoutDock()
         case .ended, .cancelled, .failed:
-            setGuestInteractionEnabled(true)
             if (side == .left ? location.x < 26
                     : location.x > bounds.width - 26) || progress < 0.5 {
                 closeDock(cancelled: true)
@@ -726,7 +713,6 @@ final class BoxSideDockView: UIView {
     /// Manager calls this when the guest is hidden/switched away so a
     /// reopened guest never shows a stale half-open dock.
     func resetCollapsed() {
-        setGuestInteractionEnabled(true)
         phase = .collapsed
         progress = 0
         progressTarget = 0
