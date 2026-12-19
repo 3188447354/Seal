@@ -25,7 +25,7 @@ struct BoxDockItem {
 /// recomputed from the live magnification every frame, neighbours are
 /// pushed apart exactly like the Mac Dock.
 @MainActor
-final class BoxSideDockView: UIView, UIGestureRecognizerDelegate {
+final class BoxSideDockView: UIView {
     /// Fresh items each time the dock starts opening (running guests
     /// change while hidden).
     var itemsProvider: (() -> [BoxDockItem])?
@@ -195,29 +195,26 @@ final class BoxSideDockView: UIView, UIGestureRecognizerDelegate {
         bringSubviewToFront(namePill)
         bringSubviewToFront(handleView)
 
-        // 1.1.7 entry repair: recognizers live on the overlay view
-        // itself, not on the transparent strip subviews. 1.1.6
-        // (dual strips + hidden handle) gave zero edge-pan log
-        // lines on device while 1.1.5's single strip worked; the
-        // overlay is the one view proven to receive touches (old
-        // host home button, 1.1.5 dock). hitTest returns self for
-        // both edge zones and the delegate gates recognizers to
-        // those zones, so delivery no longer depends on a clear
-        // subview being the hit-test result. Strips stay as layout
-        // markers only and take no touches.
-        edgeStripView.isUserInteractionEnabled = false
-        rightStripView.isUserInteractionEnabled = false
-        let edgePan = UIPanGestureRecognizer(
-            target: self, action: #selector(edgePanChanged(_:)))
-        edgePan.maximumNumberOfTouches = 1
-        edgePan.cancelsTouchesInView = true
-        edgePan.delaysTouchesBegan = false
-        edgePan.delegate = self
-        addGestureRecognizer(edgePan)
-        let handleTap = UITapGestureRecognizer(
-            target: self, action: #selector(handleTapped(_:)))
-        handleTap.delegate = self
-        addGestureRecognizer(handleTap)
+        // Entry path restored to the 1.1.5 device-proven design
+        // (MJ pulled the dock out, scrubbed, switched, returned
+        // home on 1.1.5): a full-height transparent strip SUBVIEW
+        // on the edge carries a plain pan + tap, and hitTest
+        // returns that strip itself for edge touches. 1.1.6 dual
+        // strips and 1.1.7 overlay-own recognizers with delegate
+        // gating both gave zero reaction on device; no new entry
+        // path is invented here — the right edge is a second
+        // strip built exactly like the proven left one.
+        for strip in [edgeStripView, rightStripView] {
+            let edgePan = UIPanGestureRecognizer(
+                target: self, action: #selector(edgePanChanged(_:)))
+            edgePan.maximumNumberOfTouches = 1
+            edgePan.cancelsTouchesInView = true
+            edgePan.delaysTouchesBegan = false
+            strip.addGestureRecognizer(edgePan)
+            let handleTap = UITapGestureRecognizer(
+                target: self, action: #selector(handleTapped(_:)))
+            strip.addGestureRecognizer(handleTap)
+        }
 
         let dockPan = UIPanGestureRecognizer(target: self, action: #selector(dockPanChanged(_:)))
         dockPan.cancelsTouchesInView = true
@@ -241,14 +238,13 @@ final class BoxSideDockView: UIView, UIGestureRecognizerDelegate {
             if phase == .pinned { return dimView }
             return nil
         }
-        // Collapsed: the whole left edge strip (28pt, full height)
-        // belongs to the dock; hitTest returns the strip subview
-        // itself so its plain pan/tap recognizers are guaranteed
-        // delivery. Everything right of the strip passes through
-        // to the guest.
-        if point.x < 40 || point.x > bounds.width - 40 {
-            return self
-        }
+        // Collapsed: both edge strips (32pt, full height) belong
+        // to the dock; hitTest returns the strip subview itself
+        // (1.1.5 proven path) so its plain pan/tap recognizers
+        // are guaranteed delivery. Everything between the strips
+        // passes through to the guest.
+        if point.x < 32 { return edgeStripView }
+        if point.x > bounds.width - 32 { return rightStripView }
         return nil
     }
 
@@ -541,18 +537,6 @@ final class BoxSideDockView: UIView, UIGestureRecognizerDelegate {
             BoxLog.write("dock touch x=\(Int(point.x)) y=\(Int(point.y)) phase=\(phase)")
         }
         super.touchesBegan(touches, with: event)
-    }
-
-    func gestureRecognizer(
-        _ gestureRecognizer: UIGestureRecognizer,
-        shouldReceive touch: UITouch
-    ) -> Bool {
-        // Dock-item taps and dock pan are on subviews; only the
-        // overlay's own edge recognizers are gated here.
-        guard gestureRecognizer.view === self else { return true }
-        guard phase == .collapsed || phase == .pulling else { return false }
-        let point = touch.location(in: self)
-        return point.x < 40 || point.x > bounds.width - 40
     }
 
     // MARK: - Gestures
